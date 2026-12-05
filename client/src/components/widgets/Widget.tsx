@@ -29,6 +29,7 @@ const positionClasses: Record<WidgetPosition, string> = {
   'top-right':    'top-[env(safe-area-inset-top)] right-[env(safe-area-inset-right)]',
   'bottom-left':  'bottom-[env(safe-area-inset-bottom)] left-[env(safe-area-inset-left)]',
   'bottom-right': 'bottom-[env(safe-area-inset-bottom)] right-[env(safe-area-inset-right)]',
+  'top-center':   'top-[env(safe-area-inset-top)] left-1/2 -translate-x-1/2',
 }
 
 const expandOrigin: Record<WidgetPosition, string> = {
@@ -36,6 +37,7 @@ const expandOrigin: Record<WidgetPosition, string> = {
   'top-right':    'origin-top-right',
   'bottom-left':  'origin-bottom-left',
   'bottom-right': 'origin-bottom-right',
+  'top-center':   'origin-top',
 }
 
 export default function Widget({ position, collapsed, expanded, isOpen, onToggle, accent, pill = true }: WidgetProps) {
@@ -73,19 +75,25 @@ export default function Widget({ position, collapsed, expanded, isOpen, onToggle
         exact 230/290px they have today, while only genuinely narrow screens get
         the vw sizing. 34vw caps a phone pill at ~133px, which leaves a real
         gutter down the middle for the centre controls to live in.
+
+        The top two are narrower (200–230px) than the bottom pair because the
+        top-centre hub (work/rest switch plus clock, date, weather and next
+        event) has to fit between them: 720 − 2×230 leaves it ~240px on the
+        kiosk.
       */}
       {pill && <motion.button
         onClick={onToggle}
         onPointerDown={onPointerDown}
         className={`
           relative flex flex-col gap-1.5 p-3.5 sm:p-5
-          min-w-[30vw] max-w-[34vw] sm:min-w-[230px] sm:max-w-[290px]
+          min-w-[30vw] max-w-[34vw]
+          ${position.startsWith('top') ? 'sm:min-w-[200px] sm:max-w-[230px]' : 'sm:min-w-[230px] sm:max-w-[290px]'}
           bg-black/60 backdrop-blur-md border border-hairline
           rounded-3xl cursor-pointer active:scale-95
           transition-colors hover:bg-white/10
           ${position === 'top-right' || position === 'bottom-right' ? 'items-end' : 'items-start'}
           ${position.startsWith('top') ? 'rounded-t-none' : 'rounded-b-none'}
-          ${position.endsWith('right') ? 'rounded-r-none' : 'rounded-l-none'}
+          ${position.endsWith('right') ? 'rounded-r-none' : position.endsWith('left') ? 'rounded-l-none' : ''}
         `}
         style={{
           // Hairline accent edge + one soft halo — calmer than a full neon bloom

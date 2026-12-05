@@ -11,7 +11,8 @@
     "test:local-ai": "ts-node --transpile-only scripts/local-ai-test.ts",
     "test:prompt-options": "ts-node --transpile-only scripts/prompt-options-test.ts",
     "test:apps": "ts-node --transpile-only scripts/app-report-test.ts",
-    "test:animate": "ts-node --transpile-only scripts/animate-settings-test.ts"
+    "test:animate": "ts-node --transpile-only scripts/animate-settings-test.ts",
+    "test:agents": "ts-node --transpile-only scripts/agents-test.ts"
   },
   "keywords": [],
   "author": "",

@@ -30,6 +30,7 @@ import imageRouter from './routes/image'
 import plexRouter from './routes/plex'
 import hostRouter from './routes/host'
 import presenceRouter from './routes/presence'
+import agentsRouter from './routes/agents'
 import aiBoxRouter from './routes/ai-box'
 import aiDevicesRouter from './routes/ai-devices'
 import { describeService, ollamaUrlFor } from './ai-devices'
@@ -39,6 +40,7 @@ import { sweepInterrupted } from './guides'
 import { startPlexWatch } from './plex-watch'
 import { startAiBoxProbe } from './ai-box'
 import { startAppStoreSync } from './app-store'
+import { startAgentsSweep, flushAgents } from './agents'
 import { startAdsSync } from './ads'
 import { SEARCH_PROVIDERS } from './research'
 
@@ -128,6 +130,10 @@ startAiBoxProbe()
 // App Store Connect, hourly: a no-op until a key is saved in Settings → App Store.
 startAppStoreSync()
 startAdsSync()
+// Claude Code sessions reported by hooks: mark quiet ones, expire ended ones.
+startAgentsSweep()
+// Keep the last few seconds of agent state across a restart.
+for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { flushAgents(); process.exit(0) })
 
 // Fail fast if the required API key is missing
 if (!process.env['OPENWEATHER_API_KEY']) {
@@ -252,6 +258,17 @@ app.use('/api/host', dataLimiter, hostRouter)
 // The desk sensor on the Pi reports here (a change, plus a heartbeat every
 // 30 s) and the screen and the assistant read from it.
 app.use('/api/presence', dataLimiter, presenceRouter)
+// The Agents corner. Hooks post an event per tool call from every Claude Code
+// session on every machine, so a busy minute is hundreds of posts: its own
+// budget, well above the corners' 60.
+const agentsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 1800,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests, please try again later.' },
+})
+app.use('/api/agents', agentsLimiter, agentsRouter)
 // Settings → AI box. 404s wholesale without AI_BOXES (see ai-box.ts). No limiter,
 // like /api/system: every answer is in memory, a check shares one probe run, and
 // the 60/min data budget is easily spent by the corners while this tab is open.
