@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react'
 import Widget from './components/widgets/Widget'
 import ParticleSphere from './components/ParticleSphere/ParticleSphere'
-import { TimeCollapsed } from './components/widgets/TimeWidget/TimeWidget'
 import TimeExpanded from './components/widgets/TimeWidget/TimeExpanded'
 import { PlexCollapsed, usePlexSummary } from './components/widgets/PlexWidget/PlexWidget'
 import { Companion } from './components/Companion'
@@ -31,7 +30,7 @@ import { useVoice } from './hooks/useVoice'
 import { useWakeWord } from './hooks/useWakeWord'
 import { useTimers } from './hooks/useTimers'
 import { useStopwatch } from './hooks/useStopwatch'
-import { StatusBar } from './components/StatusBar'
+import { TopHub } from './components/TopHub'
 import { LockScreen } from './components/LockScreen'
 import { SettingsPanel } from './components/SettingsPanel'
 import { FocusTimer } from './components/FocusTimer'
@@ -414,18 +413,18 @@ function App() {
           expanded={<PlexExpanded status={plexStatus} />}
         />)}
 
-      {/* Top-Right — Time: calendar, clock and weather (yellow glow).
-          Calendar and clock were two corners until image generation needed
-          one; the weather joined when Plex needed another. All three answer
-          the same question from different sides — "what's today like, what's
-          next" — so one corner carries them without feeling crowded. */}
+      {/* Time: calendar, clock and weather (yellow glow). Its card is in the
+          top-centre hub with the work/rest switch now (TopHub, below), which
+          leaves the top-right corner free for the agents' status. This Widget
+          only carries the full-screen panel; the phone opens it from its tab
+          bar, the kiosk from the hub. */}
       <Widget
-        pill={!companion}
-        position="top-right"
+        pill={false}
+        position="top-center"
         accent={ACCENT.time}
         isOpen={open === 'time'}
         onToggle={() => toggle('time')}
-        collapsed={<TimeCollapsed timers={timers} stopwatch={stopwatch} />}
+        collapsed={null}
         expanded={<TimeExpanded timers={timers} stopwatch={stopwatch} />}
       />
 
@@ -548,12 +547,16 @@ function App() {
           mode bar, none of which fit or make sense on a remote. */}
       {companion && <Companion open={open} setOpen={setOpen} plexStatus={plexStatus} plexSummary={plexSummary} mailUnread={mail.counts.reduce((n, c) => n + c.unread, 0)} agent={agentView} setAgent={setAgentView} voice={voice} mode={mode} setMode={setMode} />}
 
-      {/* Top-Center — Status / Mode selector */}
-      {!companion && <StatusBar
+      {/* Top-Center — the work/rest switch with the clock, date, weather and
+          next event under it (beside it in landscape). */}
+      {!companion && <TopHub
         mode={mode}
         hasCred={hasCred}
         setMode={setMode}
         createPassword={createPassword}
+        timers={timers}
+        stopwatch={stopwatch}
+        onOpenTime={() => toggle('time')}
       />}
 
       {/* Work/rest timer — under the sphere, above Settings and the mic. Work

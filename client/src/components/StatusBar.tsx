@@ -10,6 +10,11 @@ interface Props {
   hasCred: boolean
   setMode: (m: AppMode) => void
   createPassword: (pw: string) => Promise<void>
+  /**
+   * Inside the top-centre hub (TopHub) rather than placed on its own: the pill
+   * flows in the hub's layout and the picker opens under the hub.
+   */
+  embedded?: boolean
 }
 
 const MODE_LABEL: Record<AppMode, string> = {
@@ -58,7 +63,7 @@ const MODE_ICON: Record<AppMode, React.ReactElement> = {
 
 type Step = 'idle' | 'picker' | 'create-pw' | 'confirm-pw'
 
-export function StatusBar({ mode, hasCred, setMode, createPassword }: Props) {
+export function StatusBar({ mode, hasCred, setMode, createPassword, embedded = false }: Props) {
   const [step, setStep] = useState<Step>('idle')
   const [pw, setPw] = useState('')
   const [pwConfirm, setPwConfirm] = useState('')
@@ -125,7 +130,9 @@ export function StatusBar({ mode, hasCred, setMode, createPassword }: Props) {
       <button
         onClick={() => setStep(s => s === 'idle' ? 'picker' : 'idle')}
         onPointerDown={pillPointerDown}
-        className={`absolute top-2 sm:top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 sm:gap-3 px-3.5 py-2 sm:px-7 sm:py-3.5 rounded-full border-2 text-sm sm:text-lg font-semibold backdrop-blur-md transition-colors active:scale-95 shadow-lg overflow-hidden ${MODE_COLORS[mode]}`}
+        className={`${embedded
+          ? 'relative flex items-center gap-2 px-5 py-2 text-base'
+          : 'absolute top-2 sm:top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 sm:gap-3 px-3.5 py-2 sm:px-7 sm:py-3.5 text-sm sm:text-lg'} rounded-full border-2 font-semibold backdrop-blur-md transition-colors active:scale-95 shadow-lg overflow-hidden ${MODE_COLORS[mode]}`}
       >
         {pillRipple}
         {MODE_ICON[mode]}
@@ -143,7 +150,7 @@ export function StatusBar({ mode, hasCred, setMode, createPassword }: Props) {
       {step === 'picker' && (
         <>
           <div className="fixed inset-0 z-[150]" onClick={closePicker} />
-          <div className="absolute top-20 left-1/2 -translate-x-1/2 z-[200] bg-black/90 border border-white/15 rounded-2xl p-2 flex flex-col gap-1 min-w-[200px] backdrop-blur-xl shadow-2xl">
+          <div className={`absolute ${embedded ? 'top-full mt-2' : 'top-20'} left-1/2 -translate-x-1/2 z-[200] bg-black/90 border border-white/15 rounded-2xl p-2 flex flex-col gap-1 min-w-[200px] backdrop-blur-xl shadow-2xl`}>
             {(['work', 'rest', 'locked'] as AppMode[]).map(m => (
               <button
                 key={m}
