@@ -279,3 +279,12 @@
     box-shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset;
   }
 }
+
+/* The Agents corner's "needs you" bar: the one solid fill on the wall, with a
+   slow breath so it is seen from across the room. Off for reduced motion. */
+@keyframes agents-needs {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 122, 69, 0.55); }
+  50%      { box-shadow: 0 0 18px 4px rgba(255, 122, 69, 0.35); }
+}
+.agents-needs { animation: agents-needs 2.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .agents-needs { animation: none; } }

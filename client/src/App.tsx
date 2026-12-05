@@ -18,6 +18,8 @@ import MailExpanded from './components/widgets/MailWidget/MailExpanded'
 import { AppStoreCollapsed } from './components/widgets/AppStoreWidget/AppStoreWidget'
 import AppStoreExpanded from './components/widgets/AppStoreWidget/AppStoreExpanded'
 import { useAppStore } from './hooks/useAppStore'
+import { AgentsCollapsed, AgentsExpanded } from './components/widgets/AgentsWidget/AgentsWidget'
+import { useAgents, AGENTS_ACCENT } from './hooks/useAgents'
 import { useMailUnread } from './hooks/useMail'
 import { NotionCollapsed } from './components/widgets/NotionWidget/NotionWidget'
 import NotionExpanded from './components/widgets/NotionWidget/NotionExpanded'
@@ -61,7 +63,7 @@ const Avatar = lazy(() => import('./components/Avatar/Avatar'))
 const Live2DAvatar = lazy(() => import('./components/Avatar/Live2DAvatar'))
 
 // 'time' is the merged calendar+clock corner; 'images' is the ComfyUI corner.
-type OpenWidget = 'time' | 'plex' | 'media' | 'notion' | 'images' | 'mail' | 'apps' | null
+type OpenWidget = 'time' | 'plex' | 'media' | 'notion' | 'images' | 'mail' | 'apps' | 'agents' | null
 
 // Distinct glowing accent colour per corner.
 const ACCENT = {
@@ -72,6 +74,7 @@ const ACCENT = {
   images:  '#ec4899', // pink (drawing)
   mail:    '#38bdf8', // sky (work mail)
   apps:    '#818cf8', // indigo (the App Store, work)
+  agents:  AGENTS_ACCENT, // orange (Claude agents, both modes)
 } as const
 
 function App() {
@@ -145,6 +148,9 @@ function App() {
   // The App Store corner is the work-mode bottom-left; a rest-mode kiosk
   // makes no App Store calls at all, the same rule.
   const appStore = useAppStore(mode === 'work')
+  // Claude Code sessions on every machine: in both modes, since sessions keep
+  // running while the wall is on rest and "something wants you" is the point.
+  const agents = useAgents(open === 'agents')
   const voice = useVoice()
   const muted = useMuted()
   // The assistant owns its own face: it names a model from the catalogue, so
@@ -428,6 +434,19 @@ function App() {
         expanded={<TimeExpanded timers={timers} stopwatch={stopwatch} />}
       />
 
+      {/* Top-Right — Claude agents (orange), in every mode: the Claude Code
+          sessions on Daniel's machines and the subagents they started, with a
+          solid orange bar when one is waiting for him. */}
+      <Widget
+        pill={!companion}
+        position="top-right"
+        accent={ACCENT.agents}
+        isOpen={open === 'agents'}
+        onToggle={() => toggle('agents')}
+        collapsed={<AgentsCollapsed view={agents.view} error={agents.error} />}
+        expanded={<AgentsExpanded agents={agents} />}
+      />
+
       {/* Bottom-Left — the App Store in work mode (indigo glow), Draw in rest
           (pink). The third corner to change with the mode: how the apps did
           is a working question, a picture is not. Draw's tap half of
@@ -545,7 +564,7 @@ function App() {
 
       {/* The phone's home screen — in place of the sphere, the corners and the
           mode bar, none of which fit or make sense on a remote. */}
-      {companion && <Companion open={open} setOpen={setOpen} plexStatus={plexStatus} plexSummary={plexSummary} mailUnread={mail.counts.reduce((n, c) => n + c.unread, 0)} agent={agentView} setAgent={setAgentView} voice={voice} mode={mode} setMode={setMode} />}
+      {companion && <Companion open={open} setOpen={setOpen} plexStatus={plexStatus} plexSummary={plexSummary} mailUnread={mail.counts.reduce((n, c) => n + c.unread, 0)} agents={agents} agent={agentView} setAgent={setAgentView} voice={voice} mode={mode} setMode={setMode} />}
 
       {/* Top-Center — the work/rest switch with the clock, date, weather and
           next event under it (beside it in landscape). */}

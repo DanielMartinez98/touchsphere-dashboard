@@ -73,6 +73,9 @@ COPY --from=server-builder /build/server/dist ./server/dist
 # Copy built client so the server can serve it as static files
 COPY --from=client-builder /build/client/dist ./client/dist
 
+# The Claude Code reporter the Agents corner hands out (GET /api/agents/*.cjs)
+COPY scripts/agents ./scripts/agents
+
 # Create the cache directory the app user can write to
 RUN mkdir -p /data/cache && chown -R app:app /data
 

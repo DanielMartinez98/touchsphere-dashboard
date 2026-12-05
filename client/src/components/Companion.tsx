@@ -17,14 +17,16 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Fragment } from 'react'
-import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, Smartphone, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail } from 'lucide-react'
+import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, Smartphone, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail, Asterisk, ChevronRight } from 'lucide-react'
 import { TouchInput } from './TouchInput'
 import type { AppMode } from '../hooks/useAppMode'
 import { openPlexPlayer, plexApi, plexImg, type PlexItem, type PlexStatus } from '../hooks/usePlex'
 import { onServerEvent } from '../hooks/useServerEvents'
 import type { PlexSummary } from './widgets/PlexWidget/PlexWidget'
+import { AGENTS_ACCENT, doingLine, needsYou, ago, type AgentsState } from '../hooks/useAgents'
+import { useAssistant } from '../config/assistant'
 
-type OpenWidget = 'time' | 'plex' | 'media' | 'notion' | 'images' | 'mail' | 'apps' | null
+type OpenWidget = 'time' | 'plex' | 'media' | 'notion' | 'images' | 'mail' | 'apps' | 'agents' | null
 
 export interface NowPlaying {
   key: string
@@ -79,13 +81,15 @@ function nextLine(i: PlexItem): string {
   return i.title
 }
 
-export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, agent, setAgent, voice, mode, setMode }: {
+export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, agents, agent, setAgent, voice, mode, setMode }: {
   open: OpenWidget
   setOpen: (w: OpenWidget) => void
   plexStatus: PlexStatus | null
   plexSummary: PlexSummary | null
   /** Primary-inbox unread across the Gmail accounts, for the Mail tab's badge. */
   mailUnread?: number
+  /** Claude Code sessions, for the Agents tab and the home screen's card. */
+  agents: AgentsState
   /** The Agent tab: App renders the avatar/sphere and the voice UI behind this layout while it is on. */
   agent: boolean
   setAgent: (on: boolean) => void
@@ -125,11 +129,16 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
   // an SSE frame is fresh by definition.
   const live = now && now.state !== 'stopped' ? now : null
 
-  // Two tabs either side of the Agent button in the middle — the layout a
+  // Two tabs either side of the assistant button in the middle — the layout a
   // camera app uses for its shutter, because talking to the assistant is the
   // one thing here that isn't "open a panel". Time went: the clock is on the
   // phone's own screen, and its corner is reachable from Settings if wanted.
-  const TABS: { id: OpenWidget | 'settings'; label: string; icon: React.ReactElement; badge?: number }[] = [
+  const waiting = needsYou(agents.view)
+  const assistant = useAssistant()
+  const TABS: { id: OpenWidget; label: string; icon: React.ReactElement; badge?: number; badgeColor?: string }[] = [
+    // Claude agents: the kiosk's top-right corner, in every mode. Its badge is
+    // the "needs you" count, in the corner's orange.
+    { id: 'agents', label: 'Agents', icon: <Asterisk size={20} />, ...(waiting.length ? { badge: waiting.length, badgeColor: AGENTS_ACCENT } : {}) },
     // The kiosk's top-left rule: Mail while working, Plex while resting. The
     // Plex tab used to stay here in work mode, where App closes the Plex panel
     // the moment it opens, so the tab did nothing.
@@ -146,7 +155,6 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
     mode === 'work'
       ? { id: 'notion', label: 'Tasks', icon: <ClipboardCheck size={20} /> }
       : { id: 'media',  label: 'List',  icon: <ListChecks size={20} /> },
-    { id: 'settings', label: 'Settings', icon: <Settings size={20} /> },
   ]
   const rest = mode === 'rest'
 
@@ -173,7 +181,12 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
         {/* The kiosk's mode. Work and Rest are one shared setting, so this
             switches the wall as well as this screen's colours. Locked is not
             offered from here: unlocking wants the PIN, on the kiosk. */}
-        <div className="ml-auto shrink-0">
+        <div className="ml-auto shrink-0 flex items-center gap-2">
+          {/* Settings moved here from the tab bar when Agents took a tab. */}
+          <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('ts:open-settings'))} aria-label="Settings"
+            className="w-10 h-10 rounded-full bg-white/5 border border-hairline flex items-center justify-center text-white/70 active:scale-90">
+            <Settings size={18} />
+          </button>
           {mode === 'locked' ? (
             <span className="h-10 px-3 rounded-full bg-white/5 border border-hairline flex items-center gap-1.5 text-[12px] text-white/50">
               <Lock size={13} />Kiosk locked
@@ -227,6 +240,43 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
         </div>
       ) : (
       <div className="flex-1 min-h-0 overflow-y-auto px-5 pb-4 flex flex-col gap-4">
+        {/* Claude agents: what wants you, then what is running. Absent until a
+            computer has ever reported. */}
+        {agents.view && (agents.view.seen || agents.view.machines.length > 0) && (
+          <section>
+            <h3 className="text-[11px] uppercase tracking-widest font-semibold mb-2 flex items-center" style={{ color: AGENTS_ACCENT }}>
+              Claude agents
+              <span className="ml-auto normal-case tracking-normal font-normal text-white/45 text-[12px]">
+                {agents.view.totals.working} working · {agents.view.totals.subagents} subagent{agents.view.totals.subagents === 1 ? '' : 's'}
+              </span>
+            </h3>
+            <button type="button" onClick={() => setOpen('agents')}
+              className="w-full text-left rounded-2xl border p-4 flex flex-col gap-2 active:scale-[0.99] transition"
+              style={waiting.length
+                ? { borderColor: `${AGENTS_ACCENT}99`, background: `${AGENTS_ACCENT}14`, boxShadow: `0 0 20px ${AGENTS_ACCENT}26` }
+                : { borderColor: 'rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.05)' }}>
+              {waiting.slice(0, 2).map(s => (
+                <div key={s.key} className="min-w-0">
+                  <p className="text-[11px] uppercase tracking-widest font-semibold" style={{ color: AGENTS_ACCENT }}>
+                    Needs you · {ago(agents.now - (s.waiting?.since ?? s.stateSince))}
+                  </p>
+                  <p className="text-[16px] font-semibold leading-snug truncate">{s.project}</p>
+                  <p className="text-[13px] text-white/60 leading-snug line-clamp-2">{s.machine} · {doingLine(s)}</p>
+                </div>
+              ))}
+              {agents.view.machines.flatMap(m => m.sessions).filter(s => s.state !== 'waiting' && s.state !== 'error' && s.state !== 'ended').slice(0, 4).map(s => (
+                <div key={s.key} className={`flex items-center gap-2.5 min-w-0 ${s.quiet ? 'opacity-50' : ''}`}>
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: s.state === 'idle' ? '#4ade80' : '#fdba74' }} />
+                  <span className="text-[14px] truncate flex-1 min-w-0">{s.project}<span className="text-white/45"> · {doingLine(s)}</span></span>
+                  <span className="text-[12px] text-white/45 shrink-0">{s.machine}{s.subagents.some(a => a.state === 'running') ? ` · ${s.subagents.filter(a => a.state === 'running').length} sub` : ''}</span>
+                </div>
+              ))}
+              {agents.view.totals.sessions === 0 && <p className="text-[14px] text-white/45">All quiet.</p>}
+              <span className="text-[12px] text-white/40 flex items-center gap-1">Open <ChevronRight size={13} /></span>
+            </button>
+          </section>
+        )}
+
         {/* Now on the kiosk */}
         <section>
           <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2">On the kiosk</h3>
@@ -304,13 +354,13 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
       </div>
       )}
 
-      {/* Tab bar: two tabs, the Agent button, two tabs. */}
+      {/* Tab bar: Agents and Mail/Plex, the assistant, Apps/Draw and Tasks/List. */}
       <div className="shrink-0 border-t border-hairline bg-black/90 px-2 pt-2 pb-1 flex items-end pointer-events-auto">
         {TABS.map((t, i) => (
           <Fragment key={t.id}>
             {i === 2 && (
               <div className="flex-1 flex flex-col items-center justify-end -mt-7">
-                <button type="button" onClick={() => setAgent(!agent)} aria-pressed={agent} aria-label="Agent"
+                <button type="button" onClick={() => setAgent(!agent)} aria-pressed={agent} aria-label={assistant.name}
                   className={`w-[68px] h-[68px] rounded-full flex items-center justify-center border-2 transition active:scale-95 shadow-lg ${
                     agent
                       ? rest ? 'bg-violet-500/30 border-violet-300 text-violet-100 shadow-violet-500/30'
@@ -320,18 +370,16 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
                     <Sparkles size={26} />
                   </span>
                 </button>
-                <span className={`text-[11px] font-medium mt-1 ${agent ? (rest ? 'text-violet-200' : 'text-cyan-200') : 'text-white/60'}`}>Agent</span>
+                {/* Named after the assistant: with an Agents tab beside it, "Agent" meant two things. */}
+                <span className={`text-[11px] font-medium mt-1 ${agent ? (rest ? 'text-violet-200' : 'text-cyan-200') : 'text-white/60'}`}>{assistant.name}</span>
               </div>
             )}
             <button type="button"
-              onClick={() => {
-                if (t.id === 'settings') window.dispatchEvent(new CustomEvent('ts:open-settings'))
-                else setOpen(t.id as OpenWidget)
-              }}
+              onClick={() => setOpen(t.id)}
               className={`flex-1 h-14 rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium relative active:bg-white/10 ${
                 activeTab === t.id ? (rest ? 'text-violet-200' : 'text-cyan-200') : 'text-white/60'}`}>
               {t.icon}{t.label}
-              {t.badge ? <span className="absolute top-1 right-3 min-w-[18px] h-[18px] px-1 rounded-full bg-[#e5a00d] text-black text-[10px] font-bold flex items-center justify-center">{t.badge}</span> : null}
+              {t.badge ? <span className="absolute top-1 right-3 min-w-[18px] h-[18px] px-1 rounded-full text-black text-[10px] font-bold flex items-center justify-center" style={{ background: t.badgeColor ?? '#e5a00d' }}>{t.badge}</span> : null}
             </button>
           </Fragment>
         ))}
