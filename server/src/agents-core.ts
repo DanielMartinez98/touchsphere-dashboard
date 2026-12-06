@@ -300,11 +300,13 @@ const DROP_FILE_IDLE_MS = 6 * 3_600_000      // no SessionEnd ever comes from a 
 export interface SessionView extends AgentSession { quiet: boolean }
 export interface AgentsView {
   at: number
-  totals: { sessions: number; working: number; waiting: number; subagents: number }
+  /** yourTurn: finished its turn and waiting for the user's next prompt (idle), as against `waiting`, which is blocked on an answer. */
+  totals: { sessions: number; working: number; waiting: number; yourTurn: number; subagents: number }
   machines: { machine: string; lastEventAt: number; connectedAt?: number; sessions: SessionView[] }[]
 }
 
-const ORDER: SessionState[] = ['waiting', 'error', 'working', 'background', 'idle', 'ended']
+// What wants the user first: blocked, then finished and waiting for a reply, then busy.
+const ORDER: SessionState[] = ['waiting', 'error', 'idle', 'working', 'background', 'ended']
 
 /** Drop what is over, and return what a screen draws. */
 export function sweepAndView(store: Store, now: number): AgentsView {
@@ -340,6 +342,7 @@ export function sweepAndView(store: Store, now: number): AgentsView {
       sessions: all.length,
       working: all.filter(s => (s.state === 'working' || s.state === 'background') && !s.quiet).length,
       waiting: all.filter(s => s.state === 'waiting' || s.state === 'error').length,
+      yourTurn: all.filter(s => s.state === 'idle').length,
       subagents: all.reduce((n, s) => n + s.subagents.filter(a => a.state === 'running').length, 0),
     },
     machines,
