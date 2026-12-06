@@ -26,6 +26,10 @@ services:
     # http://<server-ip>:3001 (and http://localhost:3001 on the Pi itself).
     ports:
       - "3001:3001"
+      # The Agents corner's events-only listener, on loopback alone: Tailscale
+      # Funnel publishes it (`tailscale funnel --bg --https=8443 3004`) so cloud
+      # Claude Code sessions can report. Nothing else is on that port.
+      - "127.0.0.1:3004:3004"
     env_file:
       - .env             # put your real secrets here (never committed)
     environment:
@@ -49,6 +53,8 @@ services:
       # runs ComfyUI there under the same `gpu` profile as Kokoro and RVC):
       #   COMFYUI_URL=http://<gpu-box-ip>:8188
       COMFYUI_URL: ${COMFYUI_URL:-}
+      # The events-only listener above (see .env.example, Claude agents corner).
+      AGENTS_FUNNEL_PORT: ${AGENTS_FUNNEL_PORT:-3004}
     # host.docker.internal resolves on Docker Desktop but not on Linux unless
     # mapped; this maps it, so the AI stack started on THIS box by
     # scripts/local-ai/install.sh (its own compose project, ports on the host)

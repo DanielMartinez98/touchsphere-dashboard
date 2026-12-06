@@ -30,7 +30,7 @@ import imageRouter from './routes/image'
 import plexRouter from './routes/plex'
 import hostRouter from './routes/host'
 import presenceRouter from './routes/presence'
-import agentsRouter from './routes/agents'
+import agentsRouter, { agentsPublicRouter } from './routes/agents'
 import aiBoxRouter from './routes/ai-box'
 import aiDevicesRouter from './routes/ai-devices'
 import { describeService, ollamaUrlFor } from './ai-devices'
@@ -356,6 +356,32 @@ if (isProd) {
       return res.status(404).json({ error: 'not found', path: req.path })
     }
     res.sendFile(path.join(clientDist, 'index.html'))
+  })
+}
+
+// The Agents corner's public door (AGENTS_FUNNEL_PORT): a second listener that
+// carries ONLY the token-checked event post and the reporter scripts, for
+// Tailscale Funnel to publish, so Claude Code sessions in Anthropic's cloud can
+// report. Same idea as smart-calendar's sign-in-only listener: Funnel publishes
+// a port, never a path, so the port itself must carry nothing else.
+const agentsFunnelPort = Number(process.env['AGENTS_FUNNEL_PORT'] ?? 0)
+if (agentsFunnelPort > 0) {
+  const pub = express()
+  pub.set('trust proxy', 1)
+  pub.disable('x-powered-by')
+  pub.use(helmet())
+  pub.use(rateLimit({
+    windowMs: 60 * 1000,
+    max: 1800,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many requests, please try again later.' },
+  }))
+  pub.use(express.json({ limit: '64kb' }))
+  pub.use('/api/agents', agentsPublicRouter)
+  pub.use((_req, res) => { res.status(404).json({ error: 'not found' }) })
+  pub.listen(agentsFunnelPort, () => {
+    console.log(`[startup] agents event listener (public, events only) on :${agentsFunnelPort}`)
   })
 }
 

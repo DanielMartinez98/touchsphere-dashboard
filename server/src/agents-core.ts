@@ -32,6 +32,8 @@ export interface AgentEvent {
   background_tasks?: { type?: string; status?: string; agent_type?: string }[]
   error?: string                   // StopFailure
   reason?: string                  // SessionEnd
+  /** Set by agents-watch.cjs, which reads Claude Code's session files instead of hooking them. */
+  via?: 'transcript'
 }
 
 export interface Activity { tool: string; label?: string; since: number }
@@ -77,13 +79,32 @@ export interface AgentSession {
   lastTs: number                   // reporter clock of the newest event applied
   endedAt?: number
   endReason?: string
+  /** Heard from the hooks at least once: the session file watcher is then ignored for it. */
+  hooked?: boolean
+  /** Known only from its session file, which never says the session was closed. */
+  fromFile?: boolean
 }
 
 /** A launch seen on PreToolUse(Agent) that no SubagentStart has claimed yet. */
 interface Launch { toolUseId?: string; type: string; label?: string; parentId: string | null; background: boolean; at: number; claimedBy?: string }
 
-export interface Store { sessions: Map<string, AgentSession>; launches: Map<string, Launch[]> }
-export const newStore = (): Store => ({ sessions: new Map(), launches: new Map() })
+/** A machine that has reported at least once, kept after its sessions are gone. */
+export interface KnownMachine { name: string; firstSeen: number; lastSeen: number }
+
+export interface Store { sessions: Map<string, AgentSession>; launches: Map<string, Launch[]>; machines: Map<string, KnownMachine> }
+export const newStore = (): Store => ({ sessions: new Map(), launches: new Map(), machines: new Map() })
+
+/**
+ * The installer's hello (and every hook event) lands here: a machine that has
+ * been connected stays listed with no sessions, so connecting one shows up at
+ * once instead of only when a session started after the install does.
+ */
+export function noteMachine(store: Store, name: string, now: number): void {
+  const m = store.machines.get(name)
+  if (m) m.lastSeen = now
+  else store.machines.set(name, { name, firstSeen: now, lastSeen: now })
+}
+export const CONNECTED_EVENT = 'Connected'
 
 const MAX_SUBAGENTS = 40
 const LAUNCH_TTL_MS = 120_000
@@ -113,9 +134,14 @@ function sub(s: AgentSession, ev: AgentEvent, now: number): Subagent {
 
 /** Apply one event. Returns the session it touched, or null when the event was ignored. */
 export function applyEvent(store: Store, ev: AgentEvent, now: number): AgentSession | null {
+  noteMachine(store, ev.machine, now)
+  if (ev.hook_event_name === CONNECTED_EVENT) return null
   const key = `${ev.machine}:${ev.session_id}`
   const name = ev.hook_event_name
   let s = store.sessions.get(key)
+  // The hooks know more (permission prompts) and report in real time: once a
+  // session has been heard from them, its file is only a second, worse copy.
+  if (ev.via === 'transcript' && s?.hooked) return null
 
   // An end for a session never seen is not worth a row.
   if (!s && name === 'SessionEnd') return null
@@ -127,6 +153,8 @@ export function applyEvent(store: Store, ev: AgentEvent, now: number): AgentSess
     }
     store.sessions.set(key, s)
   }
+  if (ev.via === 'transcript') s.fromFile = true
+  else if (!s.hooked) { s.hooked = true; delete s.fromFile; s.lastTs = 0 }   // the two clocks are not comparable
   // Hooks run async, so two events can land out of order. A late one still
   // counts and still updates subagents, but may not move the session's state.
   const late = ev.ts < s.lastTs
@@ -266,12 +294,14 @@ const DROP_ENDED_MS = 5 * 60_000
 const DROP_IDLE_MS = 72 * 3_600_000
 const DROP_QUIET_MS = 12 * 3_600_000
 const DONE_SUBAGENT_MS = 10 * 60_000
+const FORGET_MACHINE_MS = 30 * 24 * 3_600_000
+const DROP_FILE_IDLE_MS = 6 * 3_600_000      // no SessionEnd ever comes from a file
 
 export interface SessionView extends AgentSession { quiet: boolean }
 export interface AgentsView {
   at: number
   totals: { sessions: number; working: number; waiting: number; subagents: number }
-  machines: { machine: string; lastEventAt: number; sessions: SessionView[] }[]
+  machines: { machine: string; lastEventAt: number; connectedAt?: number; sessions: SessionView[] }[]
 }
 
 const ORDER: SessionState[] = ['waiting', 'error', 'working', 'background', 'idle', 'ended']
@@ -285,15 +315,22 @@ export function sweepAndView(store: Store, now: number): AgentsView {
     const limit = s.state === 'working' && (s.activity || running) ? IN_TOOL_QUIET_MS : QUIET_MS[s.state]
     const quiet = silent > limit
     if ((s.state === 'ended' && silent > DROP_ENDED_MS) || (s.endReason === 'clear' || s.endReason === 'resume') ||
-        (quiet && silent > DROP_QUIET_MS) || silent > DROP_IDLE_MS) { store.sessions.delete(key); store.launches.delete(key); continue }
+        (quiet && silent > DROP_QUIET_MS) || silent > DROP_IDLE_MS ||
+        (s.fromFile && s.state !== 'working' && s.state !== 'waiting' && silent > DROP_FILE_IDLE_MS)) { store.sessions.delete(key); store.launches.delete(key); continue }
     s.subagents = s.subagents.filter(a => a.state === 'running' || now - (a.endedAt ?? now) < DONE_SUBAGENT_MS)
     const list = byMachine.get(s.machine) ?? []
     list.push({ ...s, quiet })
     byMachine.set(s.machine, list)
   }
+  for (const [name, m] of store.machines) {
+    if (byMachine.has(name)) continue
+    if (now - m.lastSeen > FORGET_MACHINE_MS) { store.machines.delete(name); continue }
+    byMachine.set(name, [])
+  }
   const machines = [...byMachine].map(([machine, sessions]) => ({
     machine,
-    lastEventAt: Math.max(...sessions.map(s => s.lastEventAt)),
+    lastEventAt: Math.max(store.machines.get(machine)?.lastSeen ?? 0, ...sessions.map(s => s.lastEventAt)),
+    connectedAt: store.machines.get(machine)?.firstSeen,
     sessions: sessions.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || b.lastEventAt - a.lastEventAt),
   })).sort((a, b) => a.machine.localeCompare(b.machine))
   const all = machines.flatMap(m => m.sessions).filter(s => s.state !== 'ended')

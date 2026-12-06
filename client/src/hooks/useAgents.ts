@@ -54,7 +54,7 @@ export interface AgentSession {
 export interface AgentsView {
   at: number
   totals: { sessions: number; working: number; waiting: number; subagents: number }
-  machines: { machine: string; lastEventAt: number; sessions: AgentSession[] }[]
+  machines: { machine: string; lastEventAt: number; connectedAt?: number; sessions: AgentSession[] }[]
   /** Has any machine ever reported? "Not set up" against "all quiet". */
   seen?: boolean
 }
@@ -66,6 +66,7 @@ export interface AgentsState {
   /** The server's clock, as far as this screen can tell: for "0:42" and "3 min". */
   now: number
   dismiss: (key: string) => Promise<void>
+  forget: (machine: string) => Promise<void>
 }
 
 export function useAgents(ticking = false): AgentsState {
@@ -103,11 +104,16 @@ export function useAgents(ticking = false): AgentsState {
   }, [ticking])
 
   const dismiss = useCallback(async (key: string) => {
-    setView(v => v && { ...v, machines: v.machines.map(m => ({ ...m, sessions: m.sessions.filter(s => s.key !== key) })).filter(m => m.sessions.length) })
+    setView(v => v && { ...v, machines: v.machines.map(m => ({ ...m, sessions: m.sessions.filter(s => s.key !== key) })) })
     await fetch(`/api/agents/sessions/${encodeURIComponent(key)}`, { method: 'DELETE' }).catch(() => {})
   }, [])
 
-  return { view, error, now: now + skew, dismiss }
+  const forget = useCallback(async (machine: string) => {
+    setView(v => v && { ...v, machines: v.machines.filter(m => m.machine !== machine) })
+    await fetch(`/api/agents/machines/${encodeURIComponent(machine)}`, { method: 'DELETE' }).catch(() => {})
+  }, [])
+
+  return { view, error, now: now + skew, dismiss, forget }
 }
 
 export async function fetchAgentsSetup(): Promise<AgentsSetup> {

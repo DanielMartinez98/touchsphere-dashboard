@@ -10,7 +10,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { broadcast } from './routes/system'
-import { applyEvent, newStore, sweepAndView, type AgentEvent, type AgentSession, type AgentsView } from './agents-core'
+import { applyEvent, newStore, noteMachine, CONNECTED_EVENT, type KnownMachine, sweepAndView, type AgentEvent, type AgentSession, type AgentsView } from './agents-core'
 
 const MAX_SESSIONS = 200
 const BROADCAST_EVERY_MS = 1000
@@ -71,16 +71,21 @@ function load(): void {
   if (loaded) return
   loaded = true
   try {
-    const raw = JSON.parse(fs.readFileSync(storePath(), 'utf8')) as { sessions?: AgentSession[] }
+    const raw = JSON.parse(fs.readFileSync(storePath(), 'utf8')) as { sessions?: AgentSession[]; machines?: KnownMachine[] }
     for (const s of raw.sessions ?? []) {
       if (s && typeof s.key === 'string' && Array.isArray(s.subagents)) store.sessions.set(s.key, s)
     }
+    for (const m of raw.machines ?? []) {
+      if (m && typeof m.name === 'string' && typeof m.lastSeen === 'number') store.machines.set(m.name, m)
+    }
+    // A store saved before machines were kept: every machine with a session is known.
+    for (const s of store.sessions.values()) if (!store.machines.has(s.machine)) noteMachine(store, s.machine, s.lastEventAt)
   } catch { /* first boot */ }
 }
 
 function save(): void {
   saveTimer = null
-  writeAtomic(storePath(), JSON.stringify({ sessions: [...store.sessions.values()] }))
+  writeAtomic(storePath(), JSON.stringify({ sessions: [...store.sessions.values()], machines: [...store.machines.values()] }))
 }
 
 function scheduleSave(): void {
@@ -115,7 +120,10 @@ function cap(): void {
 
 export function ingest(ev: AgentEvent): void {
   load()
-  if (!applyEvent(store, ev, Date.now())) return
+  const isNew = !store.machines.has(ev.machine)
+  const touched = applyEvent(store, ev, Date.now())
+  if (ev.hook_event_name === CONNECTED_EVENT || isNew) { dirty = true; scheduleBroadcast(); scheduleSave() }
+  if (!touched) return
   cap()
   dirty = true
   scheduleBroadcast()
@@ -135,10 +143,19 @@ export function dismissSession(key: string): boolean {
   return had
 }
 
+/** Forget a connected machine and its rows (it comes back on its next event). */
+export function forgetMachine(name: string): boolean {
+  load()
+  let had = store.machines.delete(name)
+  for (const [key, s] of store.sessions) if (s.machine === name) { store.sessions.delete(key); store.launches.delete(key); had = true }
+  if (had) { scheduleBroadcast(); scheduleSave() }
+  return had
+}
+
 /** Has any machine ever reported? Decides "not set up" against "all quiet". */
 export function agentsSeen(): boolean {
   load()
-  return store.sessions.size > 0 || fs.existsSync(storePath())
+  return store.sessions.size > 0 || store.machines.size > 0 || fs.existsSync(storePath())
 }
 
 /**

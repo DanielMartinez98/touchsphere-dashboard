@@ -47,4 +47,85 @@ for (const ev of [...ASYNC, 'SessionEnd']) {
 const tmp = settingsPath + '.tmp'
 fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n')
 fs.renameSync(tmp, settingsPath)
-console.log(`reporter: ${script}\nhooks:    ${settingsPath}\nmachine:  ${machine || os.hostname()}\nNew Claude Code sessions report from now on; run /hooks in one to see them.`)
+const name = machine || os.hostname()
+
+// The watcher: reads Claude Code's own session files, so sessions the hooks
+// cannot see (open before this install, or started by another app) show too.
+// It runs in the background and starts at login. Not in a cloud session,
+// which ends with its container.
+const watchSrc = path.join(__dirname, 'agents-watch.cjs')
+const watchScript = path.join(dir, 'agents-watch.cjs')
+let watchNote = ''
+async function installWatcher() {
+  if (process.env.CLAUDE_CODE_REMOTE === 'true') return 'watcher: skipped in a cloud session'
+  if (fs.existsSync(watchSrc)) fs.copyFileSync(watchSrc, watchScript)
+  else if (typeof fetch === 'function') {
+    try {
+      const r = await fetch(url.replace(/\/+$/, '') + '/api/agents/agents-watch.cjs', { signal: AbortSignal.timeout(10000) })
+      if (!r.ok) return `watcher: not installed (the dashboard answered ${r.status} for agents-watch.cjs)`
+      fs.writeFileSync(watchScript, await r.text())
+    } catch (err) { return `watcher: not installed (${err.message})` }
+  } else return 'watcher: not installed (agents-watch.cjs missing beside the installer)'
+  if (process.env.TS_AGENTS_NO_AUTOSTART === '1') return `watcher: copied to ${watchScript}, not started (TS_AGENTS_NO_AUTOSTART)`
+  const cp = require('child_process')
+  const node = process.execPath
+  let how = ''
+  try {
+    if (process.platform === 'win32') {
+      const startup = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
+      fs.mkdirSync(startup, { recursive: true })
+      // A .vbs starts node with no window; a .cmd would leave a console open.
+      fs.writeFileSync(path.join(startup, 'touchsphere-agents.vbs'),
+        `CreateObject("WScript.Shell").Run """${node}"" ""${watchScript}""", 0, False\r\n`)
+      how = 'starts at sign-in (Startup folder)'
+    } else if (process.platform === 'darwin') {
+      const agents = path.join(os.homedir(), 'Library', 'LaunchAgents')
+      fs.mkdirSync(agents, { recursive: true })
+      const plist = path.join(agents, 'com.touchsphere.agents.plist')
+      fs.writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.touchsphere.agents</string>
+<key>ProgramArguments</key><array><string>${node}</string><string>${watchScript}</string></array>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>
+`)
+      cp.spawnSync('launchctl', ['unload', plist], { stdio: 'ignore' })
+      if (cp.spawnSync('launchctl', ['load', plist], { stdio: 'ignore' }).status === 0) return 'watcher: running, starts at login (launchd)'
+      how = 'starts at login (launchd)'
+    } else {
+      const units = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'systemd', 'user')
+      fs.mkdirSync(units, { recursive: true })
+      fs.writeFileSync(path.join(units, 'touchsphere-agents.service'),
+        `[Unit]\nDescription=TouchSphere Claude agents watcher\n\n[Service]\nExecStart=${node} ${watchScript}\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n`)
+      const sc = (...a) => cp.spawnSync('systemctl', ['--user', ...a], { stdio: 'ignore' }).status === 0
+      if (sc('daemon-reload') && sc('enable', '--now', 'touchsphere-agents.service') && sc('restart', 'touchsphere-agents.service')) return 'watcher: running, starts at login (systemd user service)'
+      how = 'not set to start at login (no systemd user session)'
+    }
+  } catch (err) { how = `not set to start at login (${err.message})` }
+  // Start it now; a copy already running keeps going and this one exits.
+  try { const c = cp.spawn(node, [watchScript], { detached: true, stdio: 'ignore', windowsHide: true }); c.unref() } catch { /* reported below */ }
+  return `watcher: running, ${how}`
+}
+console.log(`reporter: ${script}\nhooks:    ${settingsPath}\nmachine:  ${name}`)
+
+// Say hello, so the computer appears on the dashboard now and a wrong address
+// or token shows up here rather than as an empty corner later.
+const done = async (ok, msg) => {
+  console.log(msg)
+  console.log(await installWatcher())
+  console.log(ok
+    ? 'Every Claude Code session on this computer shows on the dashboard, including ones already open.'
+    : 'The hooks are installed, but this computer could not reach the dashboard, so its sessions will not appear until it can.')
+}
+if (typeof fetch !== 'function') done(true, 'dashboard: not checked (this Node has no fetch)')
+else {
+  fetch(url.replace(/\/+$/, '') + '/api/agents/event', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-agents-token': token || '' },
+    body: JSON.stringify({ v: 1, machine: name, ts: Date.now(), hook_event_name: 'Connected', session_id: 'install' }),
+    signal: AbortSignal.timeout(10000),
+  }).then(async r => {
+    if (r.ok) done(true, `dashboard: connected, "${name}" is listed in the Claude corner`)
+    else if (r.status === 401) done(false, 'dashboard: refused the token (401). Copy the command again from "Connect a computer".')
+    else done(false, `dashboard: answered ${r.status} ${(await r.text().catch(() => '')).slice(0, 120)}`)
+  }).catch(err => done(false, `dashboard: unreachable at ${url} (${err && err.cause ? err.cause.code || err.cause.message : err.message}). Is Tailscale on?`))
+}
