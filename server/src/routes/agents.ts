@@ -5,7 +5,7 @@ import os from 'os'
 import fs from 'fs'
 import path from 'path'
 import { Router, type Request, type Response } from 'express'
-import { agentsToken, agentsSeen, agentsView, dismissSession, ingest, tokenOk } from '../agents'
+import { agentsToken, agentsSeen, agentsView, dismissSession, forgetMachine, ingest, tokenOk } from '../agents'
 import type { AgentEvent } from '../agents-core'
 
 const router = Router()
@@ -87,7 +87,7 @@ router.post('/event', (req: Request, res: Response) => {
   const ev = sanitize((req.body ?? {}) as Record<string, unknown>, req.query['machine'])
   if (!ev) { res.status(400).json({ error: 'session_id and hook_event_name are required' }); return }
   ingest(ev)
-  res.json({ ok: true })
+  res.json({ ok: true, machine: ev.machine })
 })
 
 // GET /api/agents → the board.
@@ -99,6 +99,11 @@ router.get('/', (_req: Request, res: Response) => {
 // DELETE /api/agents/sessions/:key — dismiss a row by hand.
 router.delete('/sessions/:key', (req: Request, res: Response) => {
   res.json({ ok: dismissSession(String(req.params['key'] ?? '')) })
+})
+
+// DELETE /api/agents/machines/:name — forget a connected computer.
+router.delete('/machines/:name', (req: Request, res: Response) => {
+  res.json({ ok: forgetMachine(String(req.params['name'] ?? '')) })
 })
 
 // GET /api/agents/setup → how to connect a machine. The dashboard is only

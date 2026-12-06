@@ -209,12 +209,13 @@ function Setup({ open }: { open: boolean }) {
 }
 
 export function AgentsExpanded({ agents }: { agents: AgentsState }) {
-  const { view, error, now, dismiss } = agents
+  const { view, error, now, dismiss, forget } = agents
   const [showSetup, setShowSetup] = useState(false)
   // A machine with something waiting goes first; the rest stay alphabetical.
   const wants = (m: AgentsView['machines'][number]) => m.sessions.some(s => s.state === 'waiting' || s.state === 'error')
   const machines = [...(view?.machines ?? [])].sort((a, b) => Number(wants(b)) - Number(wants(a)))
   const empty = machines.length === 0
+  const noSessions = machines.every(m => m.sessions.length === 0)
   const t = view?.totals
   const waiting = needsYou(view)
 
@@ -232,7 +233,7 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
         </div>
       </header>
 
-      {t && !empty && (
+      {t && !noSessions && (
         <div className="grid grid-cols-3 gap-2">
           {([['Need you', t.waiting, AGENTS_ACCENT], ['Working', t.working, '#fdba74'], ['Subagents', t.subagents, '#fcd34d']] as const).map(([label, n, c]) => (
             <div key={label} className="rounded-2xl bg-white/5 border border-hairline px-3 py-2.5">
@@ -250,9 +251,22 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
             {m.machine}
             <span className="ml-auto normal-case tracking-normal font-normal text-white/35">last heard {ago(now - m.lastEventAt)}{ago(now - m.lastEventAt) === 'just now' ? '' : ' ago'}</span>
           </h3>
-          <ul className="flex flex-col gap-2">
-            {m.sessions.map(s => <SessionRow key={s.key} s={s} now={now} onDismiss={() => void dismiss(s.key)} />)}
-          </ul>
+          {m.sessions.length > 0 ? (
+            <ul className="flex flex-col gap-2">
+              {m.sessions.map(s => <SessionRow key={s.key} s={s} now={now} onDismiss={() => void dismiss(s.key)} />)}
+            </ul>
+          ) : (
+            <div className="flex items-center gap-3 rounded-2xl bg-white/[0.03] border border-hairline px-4 py-3">
+              <p className="flex-1 text-[15px] text-white/55 leading-snug">
+                Connected, no Claude Code session open. A session that was already open when this computer was connected
+                reports once it is closed and started again.
+              </p>
+              <button type="button" onClick={() => void forget(m.machine)} aria-label={`Forget ${m.machine}`}
+                className="shrink-0 min-h-11 px-3 rounded-full bg-white/5 border border-hairline text-[14px] text-white/60">
+                Forget
+              </button>
+            </div>
+          )}
         </section>
       ))}
 

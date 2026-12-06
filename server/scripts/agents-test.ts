@@ -103,6 +103,10 @@ async function main(): Promise<void> {
     fs.writeFileSync(path.join(pre, 'settings.json'), JSON.stringify({ model: 'opus', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }))
     const inst = spawnSync(process.execPath, [path.join(home, 'ts-agents-install.cjs'), base, token, 'test-box'], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' })
     check('the installer runs', inst.status === 0, inst.stderr || inst.stdout)
+    check('…and says the dashboard took its hello', inst.stdout.includes('dashboard: connected'), inst.stdout)
+    const listed = (await view()).machines.find(m => m.machine === 'test-box')
+    check('the computer is listed at once, with no session yet', !!listed && listed.sessions.length === 0, JSON.stringify((await view()).machines))
+    check('…and counts nothing', (await view()).totals.sessions === 0)
     const settings = JSON.parse(fs.readFileSync(path.join(pre, 'settings.json'), 'utf8'))
     reporter = path.join(home, '.touchsphere', 'agents-report.cjs')
     const events = ['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PermissionRequest', 'Notification', 'SubagentStart', 'SubagentStop', 'Stop']
@@ -112,6 +116,8 @@ async function main(): Promise<void> {
     check('a backup was kept', fs.existsSync(path.join(pre, 'settings.json.before-touchsphere')))
     const again = spawnSync(process.execPath, [path.join(home, 'ts-agents-install.cjs'), base, token, 'test-box'], { env: { ...process.env, HOME: home, USERPROFILE: home } })
     const twice = JSON.parse(fs.readFileSync(path.join(pre, 'settings.json'), 'utf8'))
+    const wrong = spawnSync(process.execPath, [path.join(home, 'ts-agents-install.cjs'), base, 'not-the-token', 'test-box'], { env: { ...process.env, HOME: path.join(home, 'other'), USERPROFILE: path.join(home, 'other') }, encoding: 'utf8' })
+    check('an install with a wrong token says so', wrong.stdout.includes('refused the token'), wrong.stdout)
     check('running it twice does not add the hooks twice', again.status === 0 && JSON.stringify(twice.hooks.PreToolUse).split('agents-report').length === 2)
 
     console.log('\nOne session, through the reporter')
@@ -176,6 +182,9 @@ async function main(): Promise<void> {
     const key = (await session(S))!.key
     const del = await fetch(`${base}/api/agents/sessions/${encodeURIComponent(key)}`, { method: 'DELETE' })
     check('it can be dismissed', del.ok && !(await session(S)))
+    check('…leaving the computer listed', (await view()).machines.some(m => m.machine === 'test-box'))
+    const gone = await fetch(`${base}/api/agents/machines/test-box`, { method: 'DELETE' })
+    check('a computer can be forgotten', gone.ok && !(await view()).machines.some(m => m.machine === 'test-box'))
 
     if (SERVE) {
       fleet(token, base)

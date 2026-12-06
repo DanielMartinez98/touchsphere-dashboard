@@ -47,4 +47,27 @@ for (const ev of [...ASYNC, 'SessionEnd']) {
 const tmp = settingsPath + '.tmp'
 fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n')
 fs.renameSync(tmp, settingsPath)
-console.log(`reporter: ${script}\nhooks:    ${settingsPath}\nmachine:  ${machine || os.hostname()}\nNew Claude Code sessions report from now on; run /hooks in one to see them.`)
+const name = machine || os.hostname()
+console.log(`reporter: ${script}\nhooks:    ${settingsPath}\nmachine:  ${name}`)
+
+// Say hello, so the computer appears on the dashboard now and a wrong address
+// or token shows up here rather than as an empty corner later.
+const done = (ok, msg) => {
+  console.log(msg)
+  console.log(ok
+    ? 'Claude Code sessions you open from now on report. One already open keeps running without reporting: close it and start a new one.'
+    : 'The hooks are installed, but this computer could not reach the dashboard, so its sessions will not appear until it can.')
+}
+if (typeof fetch !== 'function') done(true, 'dashboard: not checked (this Node has no fetch)')
+else {
+  fetch(url.replace(/\/+$/, '') + '/api/agents/event', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-agents-token': token || '' },
+    body: JSON.stringify({ v: 1, machine: name, ts: Date.now(), hook_event_name: 'Connected', session_id: 'install' }),
+    signal: AbortSignal.timeout(10000),
+  }).then(async r => {
+    if (r.ok) done(true, `dashboard: connected, "${name}" is listed in the Claude corner`)
+    else if (r.status === 401) done(false, 'dashboard: refused the token (401). Copy the command again from "Connect a computer".')
+    else done(false, `dashboard: answered ${r.status} ${(await r.text().catch(() => '')).slice(0, 120)}`)
+  }).catch(err => done(false, `dashboard: unreachable at ${url} (${err && err.cause ? err.cause.code || err.cause.message : err.message}). Is Tailscale on?`))
+}
