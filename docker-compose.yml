@@ -21,7 +21,11 @@ services:
         # still answers "am I out of date?" correctly.
         GIT_SHA: ${GIT_SHA:-}
     container_name: touchsphere
-    restart: on-failure
+    # unless-stopped, not on-failure: the app exits 0 on SIGTERM (it flushes
+    # the agents store first), so when apt upgrades Docker and the daemon
+    # restarts, on-failure left the dashboard stopped while everything else
+    # came back (2026-12-06).
+    restart: unless-stopped
     # Expose the Node app directly on the host so it's reachable at
     # http://<server-ip>:3001 (and http://localhost:3001 on the Pi itself).
     ports:
