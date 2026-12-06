@@ -1,5 +1,6 @@
 // The Agents corner (top-right, in both modes): Claude Code sessions on every
-// machine that reports, and the subagents they started.
+// machine that reports, project threads in the cloud included, and the
+// subagents they started, grouped by the project (folder) they work in.
 //
 // The pill answers the walking-past question in this order: something wants
 // you (a solid orange bar, the one solid fill on the screen, naming the first
@@ -10,11 +11,13 @@
 // on another machine, so it is only ever rendered as text.
 
 import { useEffect, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, Cloud, Copy, Laptop, Monitor, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Cloud, Copy, Folder, Laptop, Monitor, X } from 'lucide-react'
 import {
-  AGENTS_ACCENT, ago, doingLine, elapsed, fetchAgentsSetup, needsYou, wantLine,
+  AGENTS_ACCENT, ago, byProject, doingLine, elapsed, fetchAgentsSetup, needsYou, placeName, wantLine,
   type AgentSession, type AgentsSetup, type AgentsState, type AgentsView, type Subagent,
 } from '../../../hooks/useAgents'
+
+const YOUR_TURN = '#4ade80'
 
 const DOT: Record<AgentSession['state'], string> = {
   waiting: AGENTS_ACCENT,
@@ -44,7 +47,7 @@ export function AgentsCollapsed({ view, error }: { view: AgentsView | null; erro
             {waiting.length} need{waiting.length === 1 ? 's' : ''} you
           </span>
           <span className="text-[13px] text-white/70 leading-tight text-right line-clamp-2">
-            {waiting[0].project} · {waiting[0].machine}
+            {waiting[0].title ?? waiting[0].project} · {waiting[0].project && waiting[0].title ? `${waiting[0].project} · ` : ''}{placeName(waiting[0])}
           </span>
         </>
       ) : t && t.working > 0 ? (
@@ -56,6 +59,15 @@ export function AgentsCollapsed({ view, error }: { view: AgentsView | null; erro
           <span className="text-[13px] leading-tight tabular-nums" style={{ color: '#fdba74' }}>
             {t.subagents} subagent{t.subagents === 1 ? '' : 's'} running
           </span>
+          {t.yourTurn ? <span className="text-[13px] leading-tight tabular-nums" style={{ color: YOUR_TURN }}>{t.yourTurn} your turn</span> : null}
+        </>
+      ) : t && t.yourTurn ? (
+        <>
+          <span className="flex items-baseline gap-2">
+            <span className="text-2xl font-bold font-display tabular-nums leading-none" style={{ color: YOUR_TURN }}>{t.yourTurn}</span>
+            <span className="text-sm text-ink-mid leading-none">your turn</span>
+          </span>
+          <span className="text-[13px] text-white/55 leading-tight text-right">finished, waiting for you</span>
         </>
       ) : (
         <span className="text-sm text-ink-dim leading-tight text-right">
@@ -99,11 +111,12 @@ function SessionRow({ s, now, onDismiss }: { s: AgentSession; now: number; onDis
   const running = s.subagents.filter(a => a.state === 'running')
   const done = s.subagents.filter(a => a.state === 'done')
   const wants = s.state === 'waiting' || s.state === 'error'
+  const yourTurn = s.state === 'idle' && !s.quiet
   const clock = wants
     ? `waiting ${ago(now - (s.waiting?.since ?? s.stateSince))}`
     : s.state === 'working' && s.activity ? elapsed(now - s.activity.since)
     : s.state === 'working' ? elapsed(now - s.stateSince)
-    : ago(now - s.lastEventAt)
+    : `${ago(now - s.lastEventAt)}${ago(now - s.lastEventAt) === 'just now' ? '' : ' ago'}`
   const canDismiss = s.quiet || s.state === 'ended' || s.state === 'idle'
 
   return (
@@ -115,10 +128,13 @@ function SessionRow({ s, now, onDismiss }: { s: AgentSession; now: number; onDis
         <span className={`mt-2 w-3 h-3 rounded-full shrink-0 ${s.state === 'working' && !s.quiet ? 'animate-pulse' : ''}`} style={{ background: DOT[s.state] }} />
         <div className="min-w-0 flex-1">
           <p className="text-[18px] font-semibold leading-snug text-white break-words">
-            {s.project}{s.title ? <span className="font-normal text-white/60"> · {s.title}</span> : null}
+            {s.title ?? (s.remote || s.machine === 'cloud' ? 'Cloud thread' : 'Session')}
+            <span className="inline-flex items-center gap-1 ml-2 align-[2px] text-[12px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-white/60">
+              <MachineIcon name={s.machine} remote={s.remote} />{placeName(s)}
+            </span>
           </p>
-          <p className={`text-[16px] leading-snug mt-0.5 break-words ${wants ? 'font-semibold' : 'text-white/70'}`}
-             style={wants ? { color: '#ffb38f' } : undefined}>
+          <p className={`text-[16px] leading-snug mt-0.5 break-words ${wants || yourTurn ? 'font-semibold' : 'text-white/70'}`}
+             style={wants ? { color: '#ffb38f' } : yourTurn ? { color: YOUR_TURN } : undefined}>
             {wants ? wantLine(s) : doingLine(s)}
           </p>
           <p className="text-[14px] text-white/45 leading-snug mt-0.5 tabular-nums">
@@ -129,7 +145,7 @@ function SessionRow({ s, now, onDismiss }: { s: AgentSession; now: number; onDis
           </p>
         </div>
         {canDismiss && (
-          <button type="button" onClick={onDismiss} aria-label={`Dismiss ${s.project}`}
+          <button type="button" onClick={onDismiss} aria-label={`Dismiss ${s.title ?? s.project}`}
             className="w-11 h-11 -mr-1 -mt-1 rounded-full bg-white/5 border border-hairline flex items-center justify-center text-white/60 active:scale-90 shrink-0">
             <X size={18} />
           </button>
@@ -211,11 +227,9 @@ function Setup({ open }: { open: boolean }) {
 export function AgentsExpanded({ agents }: { agents: AgentsState }) {
   const { view, error, now, dismiss, forget } = agents
   const [showSetup, setShowSetup] = useState(false)
-  // A machine with something waiting goes first; the rest stay alphabetical.
-  const wants = (m: AgentsView['machines'][number]) => m.sessions.some(s => s.state === 'waiting' || s.state === 'error')
-  const machines = [...(view?.machines ?? [])].sort((a, b) => Number(wants(b)) - Number(wants(a)))
+  const machines = view?.machines ?? []
   const empty = machines.length === 0
-  const noSessions = machines.every(m => m.sessions.length === 0)
+  const projects = byProject(view)
   const t = view?.totals
   const waiting = needsYou(view)
 
@@ -227,15 +241,16 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
           <h2 className="text-[26px] font-bold font-display text-white leading-tight">
             {!view ? (error ? 'Server offline' : 'Loading…')
               : waiting.length ? `${waiting.length} need${waiting.length === 1 ? 's' : ''} you`
+              : t && t.yourTurn ? `${t.yourTurn} waiting for your reply`
               : t && t.working ? `${t.working} working`
               : empty ? (view.seen ? 'All quiet' : 'Not set up yet') : 'All quiet'}
           </h2>
         </div>
       </header>
 
-      {t && !noSessions && (
-        <div className="grid grid-cols-3 gap-2">
-          {([['Need you', t.waiting, AGENTS_ACCENT], ['Working', t.working, '#fdba74'], ['Subagents', t.subagents, '#fcd34d']] as const).map(([label, n, c]) => (
+      {t && projects.length > 0 && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {([['Need you', t.waiting, AGENTS_ACCENT], ['Your turn', t.yourTurn ?? 0, YOUR_TURN], ['Working', t.working, '#fdba74'], ['Subagents', t.subagents, '#fcd34d']] as const).map(([label, n, c]) => (
             <div key={label} className="rounded-2xl bg-white/5 border border-hairline px-3 py-2.5">
               <span className="block text-[28px] font-bold font-display tabular-nums leading-none" style={{ color: n ? c : 'rgba(255,255,255,0.35)' }}>{n}</span>
               <span className="block text-[14px] text-white/55 mt-1">{label}</span>
@@ -244,31 +259,45 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
         </div>
       )}
 
-      {machines.map(m => (
-        <section key={m.machine} className="flex flex-col gap-2">
-          <h3 className="flex items-center gap-2 px-1 text-[14px] uppercase tracking-widest text-white/50 font-semibold">
-            <MachineIcon name={m.machine} remote={m.sessions.some(s => s.remote)} />
-            {m.machine}
-            <span className="ml-auto normal-case tracking-normal font-normal text-white/35">last heard {ago(now - m.lastEventAt)}{ago(now - m.lastEventAt) === 'just now' ? '' : ' ago'}</span>
+      {projects.map(p => (
+        <section key={p.project} className="flex flex-col gap-2">
+          <h3 className="flex items-center gap-2 px-1 text-[15px] font-semibold text-white/80">
+            <Folder size={17} className="text-white/50" />
+            <span className="min-w-0 break-words">{p.project}</span>
+            <span className="ml-auto shrink-0 text-[13px] font-normal tabular-nums text-white/45">
+              {[p.waiting ? `${p.waiting} need${p.waiting === 1 ? 's' : ''} you` : '', p.yourTurn ? `${p.yourTurn} your turn` : '', p.working ? `${p.working} working` : '']
+                .filter(Boolean).join(' · ') || `${p.sessions.length} session${p.sessions.length === 1 ? '' : 's'}`}
+            </span>
           </h3>
-          {m.sessions.length > 0 ? (
-            <ul className="flex flex-col gap-2">
-              {m.sessions.map(s => <SessionRow key={s.key} s={s} now={now} onDismiss={() => void dismiss(s.key)} />)}
-            </ul>
-          ) : (
-            <div className="flex items-center gap-3 rounded-2xl bg-white/[0.03] border border-hairline px-4 py-3">
-              <p className="flex-1 text-[15px] text-white/55 leading-snug">
-                Connected, no Claude Code session open. A session that was already open when this computer was connected
-                reports once it is closed and started again.
-              </p>
-              <button type="button" onClick={() => void forget(m.machine)} aria-label={`Forget ${m.machine}`}
-                className="shrink-0 min-h-11 px-3 rounded-full bg-white/5 border border-hairline text-[14px] text-white/60">
-                Forget
-              </button>
-            </div>
-          )}
+          <ul className="flex flex-col gap-2">
+            {p.sessions.map(s => <SessionRow key={s.key} s={s} now={now} onDismiss={() => void dismiss(s.key)} />)}
+          </ul>
         </section>
       ))}
+
+      {machines.length > 0 && (
+        <section className="flex flex-col gap-1.5">
+          <h3 className="px-1 text-[13px] uppercase tracking-widest text-white/40 font-semibold">Reporting</h3>
+          <ul className="flex flex-col rounded-2xl bg-white/[0.03] border border-hairline divide-y divide-white/5">
+            {machines.map(m => (
+              <li key={m.machine} className="flex items-center gap-2.5 px-4 min-h-12">
+                <MachineIcon name={m.machine} remote={m.sessions.some(s => s.remote)} />
+                <span className="text-[15px] text-white/75">{m.machine === 'cloud' ? 'Cloud (project threads, claude.ai/code)' : m.machine}</span>
+                <span className="ml-auto text-[13px] text-white/40 tabular-nums">
+                  {m.sessions.length ? `${m.sessions.length} session${m.sessions.length === 1 ? '' : 's'} · ` : 'no session open · '}
+                  {ago(now - m.lastEventAt)}{ago(now - m.lastEventAt) === 'just now' ? '' : ' ago'}
+                </span>
+                {m.sessions.length === 0 && (
+                  <button type="button" onClick={() => void forget(m.machine)} aria-label={`Forget ${m.machine}`}
+                    className="shrink-0 min-h-10 px-3 rounded-full bg-white/5 border border-hairline text-[13px] text-white/60">
+                    Forget
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {view && empty && !showSetup && (
         <p className="text-[16px] text-white/55 leading-relaxed px-1">

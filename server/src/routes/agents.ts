@@ -24,7 +24,10 @@ function toolLabel(name: string | undefined, input: unknown): string | undefined
     case 'Bash': case 'PowerShell': case 'Agent': return str(i['description'], 80)
     case 'Read': case 'Edit': case 'Write': case 'NotebookEdit': return base(i['file_path'] ?? i['notebook_path'])
     case 'WebFetch': try { return new URL(String(i['url'])).hostname } catch { return undefined }
-    default: return undefined
+    default:
+      if (name && /(^|__)rename_thread$/.test(name)) return str(i['title'], 80)
+      if (name && /(^|__)request_decision$/.test(name)) return str(i['question'], 120)
+      return undefined
   }
 }
 
@@ -59,7 +62,7 @@ function sanitize(b: Record<string, unknown>, machineQ: unknown): AgentEvent | n
     prompt_preview: str(b['prompt_preview'], 200),
     tool_name: toolName,
     tool_use_id: str(b['tool_use_id'], 80),
-    tool_label: str(b['tool_label'], 80) ?? toolLabel(toolName, ti),
+    tool_label: str(b['tool_label'], 120) ?? toolLabel(toolName, ti),
     subagent_type: str(b['subagent_type'], 80) ?? (toolName === 'Agent' ? str(ti?.['subagent_type'], 80) : undefined),
     run_in_background: b['run_in_background'] === true || (toolName === 'Agent' && ti?.['run_in_background'] === true) || undefined,
     agent_result: res ? {

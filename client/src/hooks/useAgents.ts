@@ -9,7 +9,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { onServerEvent } from './useServerEvents'
 
 export type SessionState = 'working' | 'waiting' | 'background' | 'idle' | 'error' | 'ended'
-export type WaitKind = 'permission' | 'question' | 'plan' | 'input'
+export type WaitKind = 'permission' | 'question' | 'plan' | 'input' | 'decision'
 
 export interface Activity { tool: string; label?: string; since: number }
 export interface Subagent {
@@ -53,7 +53,7 @@ export interface AgentSession {
 }
 export interface AgentsView {
   at: number
-  totals: { sessions: number; working: number; waiting: number; subagents: number }
+  totals: { sessions: number; working: number; waiting: number; yourTurn?: number; subagents: number }
   machines: { machine: string; lastEventAt: number; connectedAt?: number; sessions: AgentSession[] }[]
   /** Has any machine ever reported? "Not set up" against "all quiet". */
   seen?: boolean
@@ -134,6 +134,43 @@ export function needsYou(view: AgentsView | null): AgentSession[] {
     .sort((a, b) => (a.waiting?.since ?? a.stateSince) - (b.waiting?.since ?? b.stateSince))
 }
 
+export interface ProjectGroup {
+  project: string
+  sessions: AgentSession[]
+  waiting: number
+  yourTurn: number
+  working: number
+  lastEventAt: number
+}
+
+const RANK: Record<AgentSession['state'], number> = { waiting: 0, error: 0, idle: 1, working: 2, background: 2, ended: 3 }
+
+/**
+ * Every session grouped by the folder it works in (a repository's name, for a
+ * project thread as for a PC), what wants the person first: a group with
+ * something waiting, then one whose turn it is, then the busiest, newest first.
+ */
+export function byProject(view: AgentsView | null): ProjectGroup[] {
+  if (!view) return []
+  const groups = new Map<string, AgentSession[]>()
+  for (const s of view.machines.flatMap(m => m.sessions)) {
+    const name = s.project || 'No folder'
+    groups.set(name, [...(groups.get(name) ?? []), s])
+  }
+  const rank = (g: ProjectGroup) => (g.waiting ? 0 : g.yourTurn ? 1 : g.working ? 2 : 3)
+  return [...groups].map(([project, sessions]) => ({
+    project,
+    sessions: sessions.sort((a, b) => RANK[a.state] - RANK[b.state] || b.lastEventAt - a.lastEventAt),
+    waiting: sessions.filter(s => s.state === 'waiting' || s.state === 'error').length,
+    yourTurn: sessions.filter(s => s.state === 'idle' && !s.quiet).length,
+    working: sessions.filter(s => (s.state === 'working' || s.state === 'background') && !s.quiet).length,
+    lastEventAt: Math.max(...sessions.map(s => s.lastEventAt)),
+  })).sort((a, b) => rank(a) - rank(b) || b.lastEventAt - a.lastEventAt)
+}
+
+/** Where a session runs, in words: a project thread or claude.ai/code is "Cloud". */
+export const placeName = (s: AgentSession) => (s.remote || s.machine === 'cloud' ? 'Cloud' : s.machine)
+
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000))
   if (s < 60) return `0:${String(s).padStart(2, '0')}`
@@ -156,6 +193,7 @@ const KIND: Record<WaitKind, string> = {
   question: 'Has a question',
   plan: 'Has a plan to approve',
   input: 'Waiting for you',
+  decision: 'Asked you',
 }
 
 /** What a waiting session wants, in a few words. */
@@ -172,7 +210,7 @@ export function doingLine(s: AgentSession): string {
   switch (s.state) {
     case 'waiting': case 'error': return wantLine(s)
     case 'background': return `Waiting on ${s.backgroundTasks || 'its'} background task${s.backgroundTasks === 1 ? '' : 's'}`
-    case 'idle': return 'Done, ready for the next prompt'
+    case 'idle': return 'Your turn: finished, waiting for your reply'
     case 'ended': return 'Ended'
     default: {
       const a = s.activity

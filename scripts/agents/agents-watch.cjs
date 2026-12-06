@@ -116,7 +116,13 @@ function toolLabel(name, input) {
     case 'Bash': case 'PowerShell': case 'Agent': case 'Task': return str(input.description, 80)
     case 'Read': case 'Edit': case 'Write': case 'NotebookEdit': return base(input.file_path || input.notebook_path)
     case 'WebFetch': try { return new URL(input.url).hostname } catch { return undefined }
-    default: return undefined
+    default:
+      // A project thread's own name, and the question on a decision card: words
+      // Claude wrote for the person, which the corner shows as the thread's title
+      // and as what it is waiting on.
+      if (/(^|__)rename_thread$/.test(name)) return str(input.title, 80)
+      if (/(^|__)request_decision$/.test(name)) return str(input.question, 120)
+      return undefined
   }
 }
 
