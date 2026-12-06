@@ -35,6 +35,7 @@ import { GUIDE_VIEW_TOOLS, GUIDE_VIEW_MUTATING, runGuideViewTool } from './guide
 import { IMAGE_TOOLS, imagePromptGuidance, runImageTool } from './image-tools'
 import { PLEX_TOOLS, runPlexTool } from './plex-tools'
 import { APP_STORE_TOOLS, runAppStoreTool } from './app-store-tools'
+import { CLAUDE_TOOLS, runClaudeTool } from './claude-tools'
 import { addMemory, formatForPrompt as formatMemoryForPrompt } from '../memory'
 import { presenceForPrompt } from '../presence'
 import {
@@ -549,7 +550,7 @@ const TURN_CONTROL_TOOLS = [
 // a picture machine is configured — unlike TTS there is no fallback renderer, so
 // a model that can see the tool would promise a picture no configured box can
 // draw. Per request, because that machine can be picked in Settings after boot.
-const STATIC_TOOLS = [...DASHBOARD_TOOLS, ...BROWSE_TOOLS, ...GUIDE_VIEW_TOOLS, ...PLEX_TOOLS, ...APP_STORE_TOOLS, ...TURN_CONTROL_TOOLS, ...WEB_TOOLS]
+const STATIC_TOOLS = [...DASHBOARD_TOOLS, ...BROWSE_TOOLS, ...GUIDE_VIEW_TOOLS, ...PLEX_TOOLS, ...APP_STORE_TOOLS, ...CLAUDE_TOOLS, ...TURN_CONTROL_TOOLS, ...WEB_TOOLS]
 function toolsNow(): (typeof STATIC_TOOLS[number] | typeof IMAGE_TOOLS[number])[] {
   return imagesEnabled() ? [...STATIC_TOOLS, ...IMAGE_TOOLS] : STATIC_TOOLS
 }
@@ -627,6 +628,8 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
   }
   const appStore = runAppStoreTool(name, args)
   if (appStore !== null) return appStore
+  const claude = await runClaudeTool(name, args)
+  if (claude !== null) return claude
   const dashboard = await runDashboardTool(name, args)
   if (dashboard !== null) return dashboard
   return `Unknown tool: ${name}`
@@ -978,12 +981,12 @@ router.post('/', async (req: Request, res: Response) => {
     // "Renaming it now!", "Got it, your colour is teal", "Let me check the weather"
     // and "The screen is now clear" without calling anything, for thirteen of
     // forty-two tools in a row, and the nudge only fired on search words.
-    String.raw`|rename|remove|delete|star|unstar|pin|unpin|mark|remember|forget|clear|close|set (a |an |the )?(timer|alarm)|cancel|switch|read (me )?(the |my )?|tell me|what(s| is| are)? (the |my )?(time|weather|forecast|temperature|air|calendar|timers?|alarms?|downloads?|requests?)|how (hot|warm|cold)|check|what do you (remember|know)|add)\b`,
+    String.raw`|rename|remove|delete|star|unstar|pin|unpin|mark|remember|forget|clear|close|set (a |an |the )?(timer|alarm)|cancel|switch|read (me )?(the |my )?|tell me|what(s| is| are)? (the |my )?(time|weather|forecast|temperature|air|calendar|timers?|alarms?|downloads?|requests?)|how (hot|warm|cold)|check|what do you (remember|know)|add|ask claude|tell claude|have claude|send (it |that |a prompt )?to claude)\b`,
     'i',
   ).test(last.content)
   // And the reply itself: a model that narrates an action it did not perform.
   const claimsAction = (text: string) =>
-    /\b(let me (check|look|see)|i'?ll (check|look|get|find|do that)|checking|looking (that )?up|got it[!.]|renaming|removing|deleting|forgetting|remembering|marking|starring|pinning|setting|cancel(l)?ing|clearing|switching|is now (clear|set|on|off|done)|all set|is all set|noted[!.])\b/i
+    /\b(let me (check|look|see)|i'?ll (check|look|get|find|do that)|checking|looking (that )?up|got it[!.]|renaming|removing|deleting|forgetting|remembering|marking|starring|pinning|setting|cancel(l)?ing|clearing|switching|sent (it |that )?to claude|sending (it |that )?to claude|is now (clear|set|on|off|done)|all set|is all set|noted[!.])\b/i
       .test(text)
   /**
    * Stronger than wantsAction: the user asked for something to be ON THE

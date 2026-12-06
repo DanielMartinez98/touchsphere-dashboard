@@ -17,7 +17,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   AlertTriangle, Check, ChevronDown, ChevronRight, Pause, Play, RefreshCw,
-  Search, Trash2, Wifi, HardDrive, Gauge, Activity, Layers, ListFilter, Download,
+  Search, Trash2, Wifi, HardDrive, Gauge, Activity, Layers, ListFilter, Download, Sparkles,
 } from 'lucide-react'
 import {
   plexApi,
@@ -25,6 +25,7 @@ import {
   type StackAdvice, type StackHealth, type Torrent, type TorrentDetail,
 } from '../../../hooks/usePlex'
 import { onServerEvent } from '../../../hooks/useServerEvents'
+import { askClaudeAboutDownload } from '../../../hooks/useClaudePrompts'
 import { MissingView } from './MissingView'
 import { fmtBytes } from './items'
 
@@ -450,6 +451,8 @@ function Detail({ hash, fallback, canControl, onDone }: {
         </div>
       ) : <p className="text-white/40 text-sm">Looking at it…</p>}
 
+      <ClaudeLook hash={hash} />
+
       {err && <p className="text-amber-300 text-[13px] flex items-center gap-2"><AlertTriangle size={14} />{err}</p>}
 
       {/* What to do about it */}
@@ -663,6 +666,39 @@ function ReleaseSearch({ hash, kind, onDone }: { hash: string; kind: 'show' | 'm
           </p>
         </div>
       )}
+    </div>
+  )
+}
+
+/**
+ * "Have Claude look at it": sends this download, with everything the dashboard
+ * knows about it, to Claude Code on a computer (the prompt is Settings →
+ * Prompts → "Have Claude look at a download"). Claude only looks; the answer
+ * shows in the Claude corner under "Sent from here".
+ */
+function ClaudeLook({ hash }: { hash: string }) {
+  const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle')
+  const [note, setNote] = useState<string | null>(null)
+  const send = async () => {
+    setState('sending'); setNote(null)
+    try {
+      const job = await askClaudeAboutDownload(hash)
+      setState('sent')
+      setNote(`Sent to Claude on ${job.machine}. Its answer shows in the Claude corner (top right) under "Sent from here".`)
+    } catch (e) {
+      setState('idle')
+      setNote(e instanceof Error ? e.message : String(e))
+    }
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      <button type="button" onClick={() => void send()} disabled={state !== 'idle'}
+        className="self-start h-11 px-3 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 disabled:opacity-50 text-black"
+        style={{ background: '#ff7a45' }}>
+        {state === 'sending' ? <RefreshCw size={14} className="animate-spin" /> : <Sparkles size={14} />}
+        {state === 'sent' ? 'Claude is looking' : 'Have Claude look at it'}
+      </button>
+      {note && <p className="text-[13px] text-white/60 leading-snug">{note}</p>}
     </div>
   )
 }

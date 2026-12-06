@@ -19,6 +19,9 @@ export interface AgentEvent {
   source?: string                  // SessionStart
   model?: string
   prompt_preview?: string          // UserPromptSubmit, only when the machine opted in
+  prompt_at?: number               // when it was typed, from a transcript line
+  prompt_replay?: boolean          // a past prompt the watcher found on first reading a file: record it, change nothing else
+  prompt?: string                  // UserPromptSubmit, the whole prompt, when the machine sends prompts (agents-prompts.ts keeps it)
   tool_name?: string
   tool_use_id?: string
   tool_label?: string
@@ -73,6 +76,8 @@ export interface AgentSession {
   backgroundTasks: number
   subagents: Subagent[]
   turns: number
+  /** How many prompts the prompt log holds for it (agents-prompts.ts), when its computer sends them. */
+  prompts?: number
   tools: number
   startedAt: number
   lastEventAt: number              // server clock
@@ -109,6 +114,12 @@ export const CONNECTED_EVENT = 'Connected'
 const MAX_SUBAGENTS = 40
 const LAUNCH_TTL_MS = 120_000
 const normId = (id?: string) => (id ?? '').replace(/^agent-/, '')
+/** A prompt's first line, short enough for a row. */
+export function firstLine(text: string): string {
+  const line = text.split('\n').map(l => l.trim()).find(Boolean) ?? ''
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line
+}
+
 const project = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).pop() ?? ''
 const NEEDS_USER: Record<string, WaitKind> = { AskUserQuestion: 'question', ExitPlanMode: 'plan' }
 /**
@@ -187,8 +198,17 @@ export function applyEvent(store: Store, ev: AgentEvent, now: number): AgentSess
       break
 
     case 'UserPromptSubmit':
+      if (ev.prompt_replay) {
+        if (ev.prompt && !inSub && !s.title && !s.remote) s.title = firstLine(ev.prompt)
+        break
+      }
       s.turns++
       if (ev.prompt_preview && !s.title) s.title = ev.prompt_preview
+      if (ev.prompt && !inSub) {
+        s.prompts = (s.prompts ?? 0) + 1
+        // A computer session has no title of its own: its first prompt's first line names it.
+        if (!s.title && !s.remote) s.title = firstLine(ev.prompt)
+      }
       if (!late) setState(s, 'working', now)
       break
 

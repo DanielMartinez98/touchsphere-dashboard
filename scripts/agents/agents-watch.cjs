@@ -37,6 +37,10 @@ function config() {
     token: env.TS_AGENTS_TOKEN || file.token || '',
     machine: env.TS_AGENTS_MACHINE || file.machine || os.hostname(),
     promptChars: Number(file.promptChars) > 0 ? Math.min(Number(file.promptChars), 200) : 0,
+    prompts: env.TS_AGENTS_PROMPTS ? env.TS_AGENTS_PROMPTS === '1' : file.prompts === true,
+    run: env.TS_AGENTS_RUN ? env.TS_AGENTS_RUN === '1' : file.run === true,
+    claude: env.TS_AGENTS_CLAUDE || file.claude || '',
+    runMode: file.runMode || 'auto',
   }
 }
 const cfg = config()
@@ -152,6 +156,7 @@ function events(f, line, replay) {
   f.session = sid
   const agent = f.agentId || (line.isSidechain && line.agentId) || undefined
   const common = { session_id: sid, cwd: str(line.cwd, 300), agent_id: agent }
+  if (line.cwd && !agent && typeof line.cwd === 'string') { folders.delete(line.cwd); folders.add(line.cwd) }
 
   if (line.type === 'summary' || line.type === 'custom-title' || line.type === 'ai-title') {
     const t = str(line.summary || line.customTitle || line.aiTitle || line.title, 120)
@@ -205,6 +210,11 @@ function events(f, line, replay) {
     if (agent) { out.push({ ...common, hook_event_name: 'SubagentStart', agent_type: str(f.agentType, 80) }); return out }
     const ev = { ...common, hook_event_name: 'UserPromptSubmit' }
     if (cfg.promptChars) ev.prompt_preview = text.replace(/\s+/g, ' ').trim().slice(0, cfg.promptChars)
+    if (cfg.prompts && text.trim()) {
+      ev.prompt = text.trim().slice(0, 8000)
+      const at = Date.parse(line.timestamp)
+      if (Number.isFinite(at)) ev.prompt_at = at
+    }
     out.push(ev)
     return out
   }
@@ -235,6 +245,9 @@ function settle(f, evs) {
     return
   }
   send({ ...common, hook_event_name: 'SessionStart', source: 'resume', model: f.model, session_title: title })
+  // The last few prompts, so a session already open shows what was asked of it.
+  // Already-known ones are not stored twice (the server matches the text).
+  for (const e of evs.filter(e => e.hook_event_name === 'UserPromptSubmit' && e.prompt).slice(-5)) send({ ...e, prompt_replay: true })
   if (working) { send({ ...common, hook_event_name: 'UserPromptSubmit' }); for (const e of open.values()) send(e) }
   else send({ ...common, hook_event_name: 'Stop' })
 }
@@ -316,6 +329,109 @@ function scan() {
   for (const [file, f] of files) if (now - f.seenAt > FORGET_MS) files.delete(file)
 }
 
+
+// ── Claude jobs: prompts the dashboard sends to this computer ─────────────────
+//
+// Only with "run": true in ~/.touchsphere/agents.json (the installer writes it
+// unless TS_AGENTS_NO_RUN=1). Every few seconds this asks the dashboard for
+// work; a job runs as `claude -p` in the folder it names, in Auto mode with
+// nobody to answer a prompt (anything Auto mode would ask about is refused,
+// not waited on), with the prompt on stdin so no shell ever sees it. One job
+// at a time. The session reports to the Claude corner through the hooks like
+// any other; the answer goes back to the job.
+
+const POLL_MS = 5000
+const JOB_TIMEOUT_MS = 90 * 60_000
+let running = null
+const folders = new Set()
+
+function claudeCandidates() {
+  if (cfg.claude) return [cfg.claude]
+  const home = os.homedir()
+  const win = process.platform === 'win32'
+  return [
+    'claude',
+    path.join(home, '.local', 'bin', win ? 'claude.exe' : 'claude'),
+    path.join(home, '.claude', 'local', win ? 'claude.exe' : 'claude'),
+    ...(win ? [path.join(process.env.APPDATA || '', 'npm', 'claude.cmd')] : ['/usr/local/bin/claude', '/opt/homebrew/bin/claude']),
+  ]
+}
+
+function report(id, body) {
+  return fetch(`${cfg.url}/api/agents/jobs/${id}/result`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-agents-token': cfg.token },
+    body: JSON.stringify({ machine: cfg.machine, ...body }),
+    signal: AbortSignal.timeout(15000),
+  }).catch(err => log(`could not report job ${id}: ${err.message}`))
+}
+
+function spawnClaude(bin, args, cwd) {
+  const cp = require('child_process')
+  // A .cmd needs a shell on Windows. The arguments are fixed and the prompt is
+  // on stdin, so nothing from the job reaches that shell.
+  return cp.spawn(bin, args, { cwd, windowsHide: true, shell: process.platform === 'win32' && /\.cmd$/i.test(bin), env: { ...process.env, TS_AGENTS_JOB: '1' } })
+}
+
+async function runJob(job) {
+  const home = os.homedir()
+  let cwd = job.cwd ? job.cwd.replace(/^~(?=$|[\\/])/, home) : home
+  if (!fs.existsSync(cwd)) { await report(job.id, { ok: false, error: `The folder ${job.cwd} does not exist on ${cfg.machine}.` }); return }
+  const baseArgs = ['-p', '--output-format', 'json', '--permission-mode', cfg.runMode]
+  const tries = []
+  for (const bin of claudeCandidates()) { tries.push([bin, [...baseArgs, '--permission-prompts', 'none']]); tries.push([bin, baseArgs]) }
+  log(`job ${job.id}: running "${job.title}" in ${cwd}`)
+  for (const [bin, args] of tries) {
+    const out = await new Promise(resolve => {
+      let child
+      try { child = spawnClaude(bin, args, cwd) } catch (err) { resolve({ missing: true, err }); return }
+      let stdout = '', stderr = ''
+      const timer = setTimeout(() => { try { child.kill('SIGINT') } catch { /* gone */ } }, JOB_TIMEOUT_MS)
+      child.on('error', err => { clearTimeout(timer); resolve({ missing: err.code === 'ENOENT', err }) })
+      child.stdout.on('data', d => { if (stdout.length < 4e6) stdout += d })
+      child.stderr.on('data', d => { if (stderr.length < 1e5) stderr += d })
+      child.on('close', code => { clearTimeout(timer); resolve({ code, stdout, stderr }) })
+      child.stdin.on('error', () => { /* closed early */ })
+      child.stdin.end(job.prompt)
+    })
+    if (out.missing) continue
+    if (out.code !== 0 && /unknown option.*permission-prompts/i.test(out.stderr)) continue   // an older Claude Code
+    let json = null
+    try { json = JSON.parse(out.stdout.trim().split('\n').pop() || '') } catch { /* not json */ }
+    if (json && typeof json === 'object') {
+      const ok = out.code === 0 && json.is_error !== true
+      await report(job.id, {
+        ok, result: typeof json.result === 'string' ? json.result : '',
+        error: ok ? undefined : (typeof json.result === 'string' && json.result) || out.stderr.trim().slice(-500) || `claude exited ${out.code}`,
+        session_id: json.session_id, cost_usd: json.total_cost_usd,
+      })
+    } else {
+      await report(job.id, { ok: false, error: (out.stderr.trim() || out.stdout.trim() || `claude exited ${out.code}`).slice(-600) })
+    }
+    log(`job ${job.id}: finished (exit ${out.code})`)
+    return
+  }
+  await report(job.id, { ok: false, error: `Claude Code was not found on ${cfg.machine}. Set "claude" in ~/.touchsphere/agents.json to its full path.` })
+}
+
+async function pollJobs() {
+  if (running) return
+  try {
+    const r = await fetch(`${cfg.url}/api/agents/jobs/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-agents-token': cfg.token },
+      body: JSON.stringify({ machine: cfg.machine, folders: [...folders].slice(-30) }),
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!r.ok) return
+    const { job } = await r.json()
+    if (!job) return
+    running = job.id
+    try { await runJob(job) } catch (err) { await report(job.id, { ok: false, error: `the watcher failed: ${err.message}` }) }
+    finally { running = null }
+  } catch { /* the dashboard is away; the next poll tries again */ }
+}
+
 // ── main ────────────────────────────────────────────────────────────────────
 
 if (!cfg.url && !DRY) { log('no dashboard url in ~/.touchsphere/agents.json; exiting'); process.exit(0) }
@@ -327,3 +443,4 @@ process.on('uncaughtException', err => log(`error: ${err && err.stack || err}`))
 send({ session_id: 'install', hook_event_name: 'Connected' })
 scan()
 setInterval(scan, SCAN_MS)
+if (cfg.run) { log('running Claude jobs from the dashboard (run: true)'); pollJobs(); setInterval(pollJobs, POLL_MS) }

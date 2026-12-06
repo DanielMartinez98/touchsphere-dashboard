@@ -10,6 +10,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { broadcast } from './routes/system'
+import { forgetMachinePrompts, forgetPrompts, notePrompt, noteTitle } from './agents-prompts'
 import { applyEvent, newStore, noteMachine, CONNECTED_EVENT, type KnownMachine, sweepAndView, type AgentEvent, type AgentSession, type AgentsView } from './agents-core'
 
 const MAX_SESSIONS = 200
@@ -122,6 +123,11 @@ export function ingest(ev: AgentEvent): void {
   load()
   const isNew = !store.machines.has(ev.machine)
   const touched = applyEvent(store, ev, Date.now())
+  const s = touched
+  if (s) {
+    if (ev.hook_event_name === 'UserPromptSubmit' && ev.prompt && !ev.agent_id) notePrompt(s.key, s.machine, s.project, s.title, ev.prompt, ev.prompt_at)
+    else noteTitle(s.key, s.title)
+  }
   if (ev.hook_event_name === CONNECTED_EVENT || isNew) { dirty = true; scheduleBroadcast(); scheduleSave() }
   if (!touched) return
   cap()
@@ -148,6 +154,7 @@ export function forgetMachine(name: string): boolean {
   load()
   let had = store.machines.delete(name)
   for (const [key, s] of store.sessions) if (s.machine === name) { store.sessions.delete(key); store.launches.delete(key); had = true }
+  forgetMachinePrompts(name)
   if (had) { scheduleBroadcast(); scheduleSave() }
   return had
 }

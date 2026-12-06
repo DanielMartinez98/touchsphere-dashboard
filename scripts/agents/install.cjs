@@ -16,8 +16,15 @@ const dir = path.join(os.homedir(), '.touchsphere')
 const script = path.join(dir, 'agents-report.cjs')
 fs.mkdirSync(dir, { recursive: true })
 fs.copyFileSync(path.join(__dirname, 'agents-report.cjs'), script)
+// Keep what was set by hand (the path to claude, the run mode) across a re-install.
+let before = {}
+try { before = JSON.parse(fs.readFileSync(path.join(dir, 'agents.json'), 'utf8')) } catch { /* first install */ }
+// prompts: send each prompt typed into a session, so the Claude corner can show it.
+// run: let the dashboard start Claude Code here (Ask Claude, the download button, the voice assistant).
+const prompts = process.env.TS_AGENTS_NO_PROMPTS !== '1'
+const run = process.env.TS_AGENTS_NO_RUN !== '1' && process.env.CLAUDE_CODE_REMOTE !== 'true'
 fs.writeFileSync(path.join(dir, 'agents.json'),
-  JSON.stringify({ url, token: token || '', machine: machine || os.hostname(), promptChars: 0 }, null, 2), { mode: 0o600 })
+  JSON.stringify({ ...before, url, token: token || '', machine: machine || os.hostname(), promptChars: 0, prompts, run }, null, 2), { mode: 0o600 })
 
 const settingsPath = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json')
 let settings = {}
@@ -69,6 +76,16 @@ async function installWatcher() {
   if (process.env.TS_AGENTS_NO_AUTOSTART === '1') return `watcher: copied to ${watchScript}, not started (TS_AGENTS_NO_AUTOSTART)`
   const cp = require('child_process')
   const node = process.execPath
+  // An older watcher still running would keep its old code and settings until
+  // the next sign-in; stop it so the one started below takes over now.
+  try {
+    const old = Number(fs.readFileSync(path.join(dir, 'watch.pid'), 'utf8'))
+    // Only if that pid is still a watcher (a pid can be reused by anything).
+    const isWatcher = process.platform === 'win32'
+      ? /node\.exe/i.test(cp.spawnSync('tasklist', ['/FI', `PID eq ${old}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8' }).stdout || '')
+      : /agents-watch/.test(cp.spawnSync('ps', ['-p', String(old), '-o', 'command='], { encoding: 'utf8' }).stdout || '')
+    if (old && old !== process.pid && isWatcher) process.kill(old)
+  } catch { /* none running */ }
   let how = ''
   try {
     if (process.platform === 'win32') {
@@ -105,7 +122,7 @@ async function installWatcher() {
   try { const c = cp.spawn(node, [watchScript], { detached: true, stdio: 'ignore', windowsHide: true }); c.unref() } catch { /* reported below */ }
   return `watcher: running, ${how}`
 }
-console.log(`reporter: ${script}\nhooks:    ${settingsPath}\nmachine:  ${name}`)
+console.log(`reporter: ${script}\nhooks:    ${settingsPath}\nmachine:  ${name}\nprompts:  ${prompts ? 'sent to the dashboard (TS_AGENTS_NO_PROMPTS=1 to keep them here)' : 'kept on this computer'}\nrun:      ${run ? 'the dashboard can start Claude Code here (TS_AGENTS_NO_RUN=1 to turn off)' : 'off'}`)
 
 // Say hello, so the computer appears on the dashboard now and a wrong address
 // or token shows up here rather than as an empty corner later.
