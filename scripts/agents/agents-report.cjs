@@ -4,8 +4,10 @@
 // stdin, keeps a few fields, POSTs them to the dashboard, exits 0. Always 0:
 // a status light must never block, slow or fail a tool call.
 //
-// Config: ~/.touchsphere/agents.json  { "url": "...", "token": "...", "machine": "...", "promptChars": 0 }
-// or env TS_AGENTS_URL / TS_AGENTS_TOKEN / TS_AGENTS_MACHINE (env wins).
+// Config: ~/.touchsphere/agents.json  { "url": "...", "token": "...", "machine": "...", "prompts": true }
+// or env TS_AGENTS_URL / TS_AGENTS_TOKEN / TS_AGENTS_MACHINE / TS_AGENTS_PROMPTS=1|0 (env wins).
+// "prompts": true sends each prompt typed into a session (up to 8,000 characters),
+// so the Claude corner can show what was asked; without it no prompt leaves the computer.
 // Debug: TS_AGENTS_DUMP=<dir> also writes each raw hook input there (local only).
 
 const fs = require('fs')
@@ -30,6 +32,7 @@ function config() {
     token:       env.TS_AGENTS_TOKEN || file.token || '',
     machine:     env.TS_AGENTS_MACHINE || file.machine || (env.CLAUDE_CODE_REMOTE === 'true' ? 'cloud' : os.hostname()),
     promptChars: Number(file.promptChars) > 0 ? Math.min(Number(file.promptChars), 200) : 0,
+    prompts:     env.TS_AGENTS_PROMPTS ? env.TS_AGENTS_PROMPTS === '1' : file.prompts === true,
   }
 }
 
@@ -74,6 +77,7 @@ function trim(h, cfg) {
       out.source = str(h.source, 20); out.model = str(h.model, 60); break
     case 'UserPromptSubmit':
       if (cfg.promptChars && typeof h.prompt === 'string') out.prompt_preview = h.prompt.replace(/\s+/g, ' ').trim().slice(0, cfg.promptChars)
+      if (cfg.prompts && typeof h.prompt === 'string' && h.prompt.trim()) out.prompt = h.prompt.trim().slice(0, 8000)
       break
     case 'PreToolUse': case 'PostToolUse': case 'PostToolUseFailure': case 'PermissionRequest': case 'PermissionDenied': {
       out.tool_name = str(h.tool_name, 80)

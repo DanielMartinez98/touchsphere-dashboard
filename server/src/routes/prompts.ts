@@ -28,6 +28,7 @@ import {
 import { readOverrides, writeOverride } from '../prompt-overrides'
 import { ASSISTANT_PROFILES, getSelectedProfile } from '../config/assistant'
 import { broadcast } from './system'
+import { claudeModel, claudeSystemPrompt, claudeTemplate, DEFAULT_CLAUDE_TEMPLATE, downloadTemplate, DEFAULT_DOWNLOAD_TEMPLATE } from '../claude-jobs'
 
 const router = Router()
 
@@ -81,6 +82,38 @@ async function view() {
           selected: p.id === selected.id,
         })),
         text: assistantSystemPrompt(),
+      },
+      {
+        id: 'claude',
+        group: 'conversation',
+        label: 'Writing a prompt for Claude',
+        what: 'Ask Claude (the Claude corner, or asking the assistant to send Claude something): turns ' +
+              'what you typed or said into the prompt Claude Code is sent on your computer.',
+        model: claudeModel(),
+        modelFrom: 'OLLAMA_MODEL',
+        template: claudeTemplate(),
+        defaultTemplate: DEFAULT_CLAUDE_TEMPLATE,
+        overridden: overrides.claude !== null,
+        placeholders: [{ name: 'project', means: 'a line naming the project, when one is picked' }],
+        text: claudeSystemPrompt('<project>'),
+        followedBy: '<what you typed or said>',
+      },
+      {
+        id: 'claudeDownload',
+        group: 'conversation',
+        label: 'Have Claude look at a download',
+        what: 'The button on a stuck download in Plex → Downloads: this is sent to Claude Code as it is, ' +
+              'with the download filled in.',
+        model: 'Claude Code',
+        template: downloadTemplate(),
+        defaultTemplate: DEFAULT_DOWNLOAD_TEMPLATE,
+        overridden: overrides.claudeDownload !== null,
+        placeholders: [
+          { name: 'download', means: 'the download: its name, state, what Sonarr or Radarr says, the diagnosis' },
+          { name: 'dashboard', means: 'this dashboard’s address' },
+          { name: 'hash', means: 'the download’s hash' },
+        ],
+        text: downloadTemplate(),
       },
       {
           id: 'improver',
@@ -193,6 +226,8 @@ router.post('/:id', async (req: Request, res: Response) => {
       else writeOverride('assistant', text)
     } else if (id === 'planner' && text !== undefined) {
       writeOverride('planner', text)
+    } else if ((id === 'claude' || id === 'claudeDownload') && text !== undefined) {
+      writeOverride(id, text)
     } else if (id === 'improver' || id === 'vision' || id === 'edit' || id === 'animate') {
       const field = id === 'improver' ? 'template' : id === 'vision' ? 'visionTemplate'
         : id === 'animate' ? 'animateTemplate' : 'editTemplate'

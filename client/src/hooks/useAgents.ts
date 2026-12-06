@@ -44,6 +44,8 @@ export interface AgentSession {
   backgroundTasks: number
   subagents: Subagent[]
   turns: number
+  /** Prompts kept for it (GET /api/agents/prompts/:key), when its computer sends them. */
+  prompts?: number
   tools: number
   startedAt: number
   lastEventAt: number

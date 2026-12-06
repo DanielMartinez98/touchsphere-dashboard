@@ -24,6 +24,10 @@ export interface PromptOverrides {
   personas:  Record<string, string>
   /** The edit planner's guidance, with {{tools}} {{styles}} {{answer}}. */
   planner:   string | null
+  /** "Ask Claude" in the Claude corner: how a request is written up, with {{project}}. */
+  claude:    string | null
+  /** The "Have Claude look at it" prompt for a download, with {{download}} {{dashboard}} {{hash}}. */
+  claudeDownload: string | null
 }
 
 const MAX_LEN = 40_000
@@ -49,9 +53,9 @@ export function readOverrides(): PromptOverrides {
         if (t && /^[a-z0-9_-]{1,40}$/.test(id)) personas[id] = t
       }
     }
-    return { assistant: clean(raw.assistant), personas, planner: clean(raw.planner) }
+    return { assistant: clean(raw.assistant), personas, planner: clean(raw.planner), claude: clean(raw.claude), claudeDownload: clean(raw.claudeDownload) }
   } catch {
-    return { assistant: null, personas: {}, planner: null }
+    return { assistant: null, personas: {}, planner: null, claude: null, claudeDownload: null }
   }
 }
 
@@ -60,7 +64,7 @@ export function readOverrides(): PromptOverrides {
  * Write-then-rename, the memory.ts pattern.
  */
 export function writeOverride(
-  field: 'assistant' | 'planner' | 'persona', text: string | null, profile?: string,
+  field: 'assistant' | 'planner' | 'persona' | 'claude' | 'claudeDownload', text: string | null, profile?: string,
 ): PromptOverrides {
   const next = readOverrides()
   const value = clean(text)

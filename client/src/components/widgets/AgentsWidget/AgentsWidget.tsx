@@ -11,11 +11,13 @@
 // on another machine, so it is only ever rendered as text.
 
 import { useEffect, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, Cloud, Copy, Folder, Laptop, Monitor, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Cloud, Copy, Folder, Laptop, MessageSquareText, Monitor, Send, X } from 'lucide-react'
 import {
   AGENTS_ACCENT, ago, byProject, doingLine, elapsed, fetchAgentsSetup, needsYou, placeName, wantLine,
   type AgentSession, type AgentsSetup, type AgentsState, type AgentsView, type Subagent,
 } from '../../../hooks/useAgents'
+import { useClaudeJobs, usePromptLogs } from '../../../hooks/useClaudePrompts'
+import { AskClaude, JobsSection, PromptList, RecentPrompts } from './ClaudeJobs'
 
 const YOUR_TURN = '#4ade80'
 
@@ -108,6 +110,7 @@ function SubagentRow({ a, now }: { a: Subagent; now: number }) {
 
 function SessionRow({ s, now, onDismiss }: { s: AgentSession; now: number; onDismiss: () => void }) {
   const [showDone, setShowDone] = useState(false)
+  const [showPrompts, setShowPrompts] = useState(false)
   const running = s.subagents.filter(a => a.state === 'running')
   const done = s.subagents.filter(a => a.state === 'done')
   const wants = s.state === 'waiting' || s.state === 'error'
@@ -151,6 +154,16 @@ function SessionRow({ s, now, onDismiss }: { s: AgentSession; now: number; onDis
           </button>
         )}
       </div>
+      {s.prompts ? (
+        <div className="mt-1 ml-6">
+          <button type="button" onClick={() => setShowPrompts(v => !v)}
+            className="min-h-11 flex items-center gap-1.5 text-[14px] text-white/60 active:text-white/85">
+            {showPrompts ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+            <MessageSquareText size={15} />{s.prompts === 1 ? 'The prompt' : `The ${s.prompts} prompts`}
+          </button>
+          {showPrompts && <PromptList sessionKey={s.key} now={now} />}
+        </div>
+      ) : null}
       {(running.length > 0 || done.length > 0) && (
         <div className="mt-2 ml-6 pl-3 border-l" style={{ borderColor: `${AGENTS_ACCENT}40` }}>
           {running.length > 0 && <ul>{running.map(a => <SubagentRow key={a.id} a={a} now={now} />)}</ul>}
@@ -208,7 +221,10 @@ function Setup({ open }: { open: boolean }) {
       <p className="text-[16px] text-white/65 leading-relaxed">
         Run this once on each computer that uses Claude Code. It adds a few hooks to Claude Code's settings
         (your own are kept, with a backup beside them) that report each session's state here: the project,
-        the tool it is using, and what it is waiting for. Prompts, commands and file contents never leave the computer.
+        the tool it is using, what it is waiting for, and the prompts typed into it. It also lets this screen send
+        prompts to Claude Code there (Ask Claude). Commands and file contents never leave the computer. To keep
+        a computer's prompts on it, or stop this screen sending it prompts, set "prompts" or "run" to false in
+        .touchsphere\agents.json in its home folder.
       </p>
       {err && <p className="text-[15px] text-red-300">Could not read the setup: {err}</p>}
       {setup && (
@@ -232,6 +248,10 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
   const projects = byProject(view)
   const t = view?.totals
   const waiting = needsYou(view)
+  const claude = useClaudeJobs(true)
+  const promptLogs = usePromptLogs(true)
+  const [asking, setAsking] = useState(false)
+  const liveKeys = new Set(machines.flatMap(m => m.sessions.map(s => s.key)))
 
   return (
     <div className="relative flex flex-col gap-4 p-4 pt-20 w-full max-w-[900px] mx-auto">
@@ -246,7 +266,17 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
               : empty ? (view.seen ? 'All quiet' : 'Not set up yet') : 'All quiet'}
           </h2>
         </div>
+        {!asking && (
+          <button type="button" onClick={() => setAsking(true)}
+            className="ml-auto min-h-12 px-4 rounded-full font-semibold text-[15px] text-black flex items-center gap-2 active:scale-95 shrink-0"
+            style={{ background: AGENTS_ACCENT }}>
+            <Send size={17} />Ask Claude
+          </button>
+        )}
       </header>
+
+      {asking && <AskClaude runners={claude.runners} now={now} onSend={claude.create} onClose={() => setAsking(false)} />}
+      <JobsSection jobs={claude.jobs} now={now} onCancel={id => void claude.cancel(id)} onRemove={id => void claude.remove(id)} />
 
       {t && projects.length > 0 && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -274,6 +304,8 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
           </ul>
         </section>
       ))}
+
+      <RecentPrompts logs={promptLogs} liveKeys={liveKeys} now={now} />
 
       {machines.length > 0 && (
         <section className="flex flex-col gap-1.5">

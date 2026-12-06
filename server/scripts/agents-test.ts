@@ -103,7 +103,7 @@ async function main(): Promise<void> {
     const pre = path.join(home, '.claude')
     fs.mkdirSync(pre, { recursive: true })
     fs.writeFileSync(path.join(pre, 'settings.json'), JSON.stringify({ model: 'opus', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] } }))
-    const inst = spawnSync(process.execPath, [path.join(home, 'ts-agents-install.cjs'), base, token, 'test-box'], { env: { ...process.env, HOME: home, USERPROFILE: home, TS_AGENTS_NO_AUTOSTART: '1', CLAUDE_CODE_REMOTE: '' }, encoding: 'utf8' })
+    const inst = spawnSync(process.execPath, [path.join(home, 'ts-agents-install.cjs'), base, token, 'test-box'], { env: { ...process.env, HOME: home, USERPROFILE: home, TS_AGENTS_NO_AUTOSTART: '1', TS_AGENTS_NO_PROMPTS: '1', CLAUDE_CODE_REMOTE: '' }, encoding: 'utf8' })
     check('the installer runs', inst.status === 0, inst.stderr || inst.stdout)
     check('…and says the dashboard took its hello', inst.stdout.includes('dashboard: connected'), inst.stdout)
     const listed = (await view()).machines.find(m => m.machine === 'test-box')
@@ -116,7 +116,7 @@ async function main(): Promise<void> {
     check('the user\'s own settings and hooks are kept', settings.model === 'opus' && JSON.stringify(settings.hooks.Stop).includes('echo mine'))
     check('only SessionEnd is synchronous', settings.hooks.SessionEnd[0].hooks[0].async !== true && settings.hooks.PreToolUse.at(-1).hooks[0].async === true)
     check('a backup was kept', fs.existsSync(path.join(pre, 'settings.json.before-touchsphere')))
-    const again = spawnSync(process.execPath, [path.join(home, 'ts-agents-install.cjs'), base, token, 'test-box'], { env: { ...process.env, HOME: home, USERPROFILE: home, TS_AGENTS_NO_AUTOSTART: '1', CLAUDE_CODE_REMOTE: '' } })
+    const again = spawnSync(process.execPath, [path.join(home, 'ts-agents-install.cjs'), base, token, 'test-box'], { env: { ...process.env, HOME: home, USERPROFILE: home, TS_AGENTS_NO_AUTOSTART: '1', TS_AGENTS_NO_PROMPTS: '1', CLAUDE_CODE_REMOTE: '' } })
     const twice = JSON.parse(fs.readFileSync(path.join(pre, 'settings.json'), 'utf8'))
     const wrong = spawnSync(process.execPath, [path.join(home, 'ts-agents-install.cjs'), base, 'not-the-token', 'test-box'], { env: { ...process.env, HOME: path.join(home, 'other'), USERPROFILE: path.join(home, 'other'), TS_AGENTS_NO_AUTOSTART: '1', CLAUDE_CODE_REMOTE: '' }, encoding: 'utf8' })
     check('an install with a wrong token says so', wrong.stdout.includes('refused the token'), wrong.stdout)
@@ -236,11 +236,75 @@ async function main(): Promise<void> {
     check('the answer clears it, and a finished turn counts as your turn', (await session('thread-1'))?.state === 'idle' && (v2.totals.yourTurn ?? 0) >= 1, JSON.stringify(v2.totals))
     await fetch(`${base}/api/agents/sessions/${encodeURIComponent('test-box:thread-1')}`, { method: 'DELETE' })
 
+    console.log('\nWhat was asked: the prompt log')
+    const cfgFile = path.join(home, '.touchsphere', 'agents.json')
+    const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'))
+    check('the installer turned prompts off when asked, and running jobs on', cfg.prompts === false && cfg.run === true, JSON.stringify(cfg))
+    fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, prompts: true }))
+    const P = { session_id: 'prompted-1', cwd: '/home/daniel/canicas', transcript_path: '/x' }
+    hook({ ...P, hook_event_name: 'SessionStart', source: 'startup' }, { CLAUDE_CODE_REMOTE: '' })
+    hook({ ...P, hook_event_name: 'UserPromptSubmit', prompt: 'Fix the login page\nand add a test for it' }, { CLAUDE_CODE_REMOTE: '' })
+    await new Promise(r => setTimeout(r, 1300))
+    const ps = await session('prompted-1') as unknown as { title?: string; prompts?: number; state: string; turns: number; key: string }
+    check('a session from a computer that sends prompts counts them, and is named by its first line', ps?.prompts === 1 && ps.title === 'Fix the login page', JSON.stringify(ps))
+    check('…but the board never carries the text', !JSON.stringify(await view()).includes('add a test for it'))
+    const logs = await (await fetch(`${base}/api/agents/prompts`)).json() as { sessions: { key: string; count: number; latest: { text: string } }[] }
+    check('the prompt list has it', logs.sessions.some(l => l.key === ps.key && l.latest.text.includes('add a test for it')), JSON.stringify(logs))
+    const one = await (await fetch(`${base}/api/agents/prompts/${encodeURIComponent(ps.key)}`)).json() as { prompts: { text: string }[] }
+    check('…and so does the session\'s own log', one.prompts?.length === 1, JSON.stringify(one))
+    await fetch(`${base}/api/agents/event`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-agents-token': token },
+      body: JSON.stringify({ v: 1, ts: Date.now(), machine: 'test-box', ...P, hook_event_name: 'UserPromptSubmit', prompt: 'Fix the login page\nand add a test for it', prompt_replay: true, via: 'transcript' }) })
+    const again2 = await (await fetch(`${base}/api/agents/prompts/${encodeURIComponent(ps.key)}`)).json() as { prompts: unknown[] }
+    check('a prompt seen again (a watcher re-reading a file) is not stored twice', again2.prompts.length === 1)
+    hook({ ...P, hook_event_name: 'SessionEnd', reason: 'other' }, { CLAUDE_CODE_REMOTE: '' })
+    await fetch(`${base}/api/agents/sessions/${encodeURIComponent(ps.key)}`, { method: 'DELETE' })
+    const after = await (await fetch(`${base}/api/agents/prompts`)).json() as { sessions: { key: string }[] }
+    check('an ended, dismissed session\'s prompts are still there to read', after.sessions.some(l => l.key === ps.key))
+
+    console.log('\nClaude jobs: a prompt sent from the dashboard to a computer')
+    const jobsGet = async () => await (await fetch(`${base}/api/agents/jobs`)).json() as { jobs: { id: string; state: string; result?: string; error?: string; why?: string; prompt: string; sessionId?: string; costUsd?: number }[]; runners: { machine: string; online: boolean }[] }
+    const newJob = (b: Record<string, unknown>) => fetch(`${base}/api/agents/jobs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) })
+    const noPc = await newJob({ request: 'hello', machine: 'nobody-pc' })
+    check('a job for a computer that never asked for work is refused with a sentence', noPc.status === 400 && /never asked/i.test(((await noPc.json()) as { error: string }).error))
+    const claimNoToken = await fetch(`${base}/api/agents/jobs/claim`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ machine: 'test-box' }) })
+    check('a computer asking for work without the token is refused', claimNoToken.status === 401)
+    // A stand-in for Claude Code: reads the prompt on stdin, answers in -p's JSON shape.
+    const fake = path.join(home, 'fake-claude')
+    fs.writeFileSync(fake, `#!${process.execPath}\nlet t='';process.stdin.on('data',d=>t+=d).on('end',()=>{const a=process.argv.slice(2).join(' ');const ok=a.includes('-p')&&a.includes('--permission-mode auto')&&a.includes('--output-format json');process.stdout.write(JSON.stringify({type:'result',is_error:!ok,result:ok?('Looked at: '+t.split('\\n')[0]+' in '+process.cwd()):('bad args '+a),session_id:'fake-sess',total_cost_usd:0.02})+'\\n')})\n`)
+    fs.chmodSync(fake, 0o755)
+    // The earlier section's session files would come back as rows with a new watcher.
+    fs.rmSync(path.join(home, '.claude', 'projects'), { recursive: true, force: true })
+    const runnerProc = spawn(process.execPath, [path.join(home, '.touchsphere', 'agents-watch.cjs')], { env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CODE_REMOTE: '', TS_AGENTS_CLAUDE: fake }, stdio: 'ignore' })
+    try {
+      const until = async (ok: () => Promise<boolean>, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await ok()) return true; await new Promise(r => setTimeout(r, 300)) } return false }
+      check('the watcher asks for work, so the computer is listed as listening', await until(async () => (await jobsGet()).runners.some(r => r.machine === 'test-box' && r.online)))
+      const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-job-cwd-'))
+      const j1 = await (await newJob({ request: 'Check the build', machine: 'test-box', cwd: work, write: false })).json() as { id: string; state: string }
+      check('a job is queued for that computer', !!j1.id, JSON.stringify(j1))
+      check('the computer runs it in Claude Code and the answer comes back', await until(async () => (await jobsGet()).jobs.find(j => j.id === j1.id)?.state === 'done'), JSON.stringify((await jobsGet()).jobs[0]))
+      const d1 = (await jobsGet()).jobs.find(j => j.id === j1.id)!
+      check('…with the prompt sent on stdin, in the folder asked for', d1.result === `Looked at: Check the build in ${fs.realpathSync(work)}` || d1.result === `Looked at: Check the build in ${work}`, d1.result ?? d1.error)
+      check('…and its session and cost recorded', d1.sessionId === 'fake-sess' && d1.costUsd === 0.02, JSON.stringify(d1))
+      const j2 = await (await newJob({ request: 'make the corner orange', machine: 'test-box', write: true })).json() as { id: string }
+      check('a write-up with no language model still sends the words as they were, and says why', await until(async () => { const j = (await jobsGet()).jobs.find(x => x.id === j2.id); return j?.state === 'done' && j.prompt === 'make the corner orange' && !!j.why }), JSON.stringify((await jobsGet()).jobs.find(x => x.id === j2.id)))
+      const j3 = await (await newJob({ request: 'x', machine: 'test-box', cwd: '/no/such/folder', write: false })).json() as { id: string }
+      check('a folder the computer does not have fails the job with a sentence', await until(async () => { const j = (await jobsGet()).jobs.find(x => x.id === j3.id); return j?.state === 'failed' && /does not exist/.test(j.error ?? '') }))
+      const dl = await fetch(`${base}/api/agents/jobs/download/${'a'.repeat(40)}`, { method: 'POST' })
+      check('the download button says when qBittorrent is not set up', dl.status === 404)
+    } finally { runnerProc.kill() }
+    await new Promise(r => setTimeout(r, 300))
+    const j4 = await (await newJob({ request: 'later', machine: 'test-box', write: false })).json() as { id: string }
+    const c4 = await (await fetch(`${base}/api/agents/jobs/${j4.id}/cancel`, { method: 'POST' })).json() as { state: string }
+    check('a job nobody has picked up can be cancelled', c4.state === 'cancelled', JSON.stringify(c4))
+    check('…and removed', (await fetch(`${base}/api/agents/jobs/${j4.id}`, { method: 'DELETE' })).ok && !(await jobsGet()).jobs.some(j => j.id === j4.id))
+    const relPub = await fetch(`${pub}/api/agents/jobs`)
+    check('jobs are not on the public listener', relPub.status === 404)
+
     console.log('\nEnding')
     hook({ ...common, hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' })
     await new Promise(r => setTimeout(r, 1300))
     v = await view()
-    check('the session ends and leaves the counts', (await session(S))?.state === 'ended' && v.totals.sessions === 0, JSON.stringify(v.totals))
+    check('the session ends and leaves the counts', (await session(S))?.state === 'ended' && v.totals.sessions === 0, JSON.stringify(v.machines.flatMap(m => m.sessions.map(x => `${x.key} ${x.state}`))))
     const key = (await session(S))!.key
     const del = await fetch(`${base}/api/agents/sessions/${encodeURIComponent(key)}`, { method: 'DELETE' })
     check('it can be dismissed', del.ok && !(await session(S)))
@@ -256,7 +320,7 @@ async function main(): Promise<void> {
     check('takes an event with the token', (await pubPost(token)).ok && !!(await session('C1', 'cloud')))
     check('refuses an event without it', (await pubPost('nope')).status === 401)
     check('serves the reporter', (await fetch(`${pub}/api/agents/agents-report.cjs`)).ok)
-    for (const p of ['/api/agents', '/api/agents/setup', '/api/agents/sessions/x', '/api/weather', '/', '/api/system/version']) {
+    for (const p of ['/api/agents', '/api/agents/setup', '/api/agents/prompts', '/api/agents/sessions/x', '/api/weather', '/', '/api/system/version']) {
       const r = await fetch(`${pub}${p}`, { method: p.includes('sessions') ? 'DELETE' : 'GET' })
       check(`answers nothing else (${p} → ${r.status})`, r.status === 404)
     }
@@ -283,7 +347,7 @@ function fleet(token: string, base: string): void {
     const S = (machine: string, id: string, cwd: string, title?: string) => ({ machine, session_id: id, cwd, session_title: title })
     const a = S('lokloComputer', 'f-1', 'C:\\Users\\mmdan\\touchsphere-dashboard', 'Agents corner')
     await post({ ...a, hook_event_name: 'SessionStart', model: 'claude-opus-5-5' })
-    await post({ ...a, hook_event_name: 'UserPromptSubmit' })
+    await post({ ...a, hook_event_name: 'UserPromptSubmit', prompt: 'Add a "Have Claude look at it" button to stuck downloads.\nIt should send the diagnosis to Claude Code on my PC and show the answer in the Claude corner.' })
     await post({ ...a, hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: 'x1', tool_label: 'Review the corner layout', subagent_type: 'Explore' })
     await post({ ...a, hook_event_name: 'SubagentStart', agent_id: 'a1', agent_type: 'Explore' })
     await post({ ...a, hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: 'x2', tool_label: 'Write the server test', subagent_type: 'general-purpose' })
@@ -303,7 +367,19 @@ function fleet(token: string, base: string): void {
     await post({ ...d, hook_event_name: 'UserPromptSubmit' })
     await post({ ...d, hook_event_name: 'Stop' })
   }
+  const jobs = async () => {
+    const h = { 'content-type': 'application/json', 'x-agents-token': token }
+    const claim = () => fetch(`${base}/api/agents/jobs/claim`, { method: 'POST', headers: h, body: JSON.stringify({ machine: 'lokloComputer', folders: ['C:\\Users\\mmdan\\touchsphere-dashboard', 'C:\\Users\\mmdan\\smart-calendar'] }) }).then(r => r.json()) as Promise<{ job: { id: string } | null }>
+    await claim()
+    await fetch(`${base}/api/agents/jobs/claim`, { method: 'POST', headers: h, body: JSON.stringify({ machine: 'LOKLO_PC', folders: [] }) })
+    await fetch(`${base}/api/agents/jobs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ request: 'Why did Frieren S02E05 not import?', machine: 'lokloComputer', write: false }) })
+    const c = await claim()
+    if (c.job) await fetch(`${base}/api/agents/jobs/${c.job.id}/result`, { method: 'POST', headers: h, body: JSON.stringify({ machine: 'lokloComputer', ok: true, session_id: 's', cost_usd: 0.41,
+      result: 'Sonarr refused the import: the file is 23 minutes long but its title card says episode 4, which is already in the library.\n\nThe release is mislabelled. Fix: in Plex → Downloads, use "Pick another release" and grab the SubsPlease one.' }) })
+    setInterval(() => { void claim() }, 20_000)
+  }
   void run()
+  void jobs()
   setInterval(() => { void run() }, 60_000)
 }
 
