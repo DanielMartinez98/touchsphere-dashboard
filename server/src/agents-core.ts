@@ -2,7 +2,7 @@
 // No imports, no clock of its own (now is passed in), so it runs in a test as is.
 
 export type SessionState = 'working' | 'waiting' | 'background' | 'idle' | 'error' | 'ended'
-export type WaitKind = 'permission' | 'question' | 'plan' | 'input'
+export type WaitKind = 'permission' | 'question' | 'plan' | 'input' | 'decision'
 
 export interface AgentEvent {
   v: 1
@@ -111,6 +111,17 @@ const LAUNCH_TTL_MS = 120_000
 const normId = (id?: string) => (id ?? '').replace(/^agent-/, '')
 const project = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).pop() ?? ''
 const NEEDS_USER: Record<string, WaitKind> = { AskUserQuestion: 'question', ExitPlanMode: 'plan' }
+/**
+ * A project thread (a cloud session in a Claude project) asks with a decision
+ * card: the tool returns at once and the turn ends, but the thread is waiting
+ * for the person until their next message, so that wait outlives its tool call
+ * and the Stop after it. Matched on the tool's tail, since an MCP tool's name
+ * carries its server's prefix.
+ */
+const STICKY_ASK = /(^|__)request_decision$/
+const THREAD_TITLE = /(^|__)rename_thread$/
+const waitKind = (tool?: string): WaitKind | undefined =>
+  tool ? (NEEDS_USER[tool] ?? (STICKY_ASK.test(tool) ? 'decision' : undefined)) : undefined
 
 function setState(s: AgentSession, state: SessionState, now: number): void {
   if (s.state !== state) { s.state = state; s.stateSince = now }
@@ -190,9 +201,10 @@ export function applyEvent(store: Store, ev: AgentEvent, now: number): AgentSess
         store.launches.get(key)!.push({ toolUseId: ev.tool_use_id, type: ev.subagent_type ?? 'general-purpose', label: ev.tool_label,
           parentId: ev.agent_id ? normId(ev.agent_id) : null, background: ev.run_in_background === true, at: now })
       }
-      const kind = NEEDS_USER[ev.tool_name ?? '']
+      const kind = waitKind(ev.tool_name)
+      if (!inSub && ev.tool_label && THREAD_TITLE.test(ev.tool_name ?? '')) s.title = ev.tool_label
       if (late) break
-      if (kind) { setState(s, 'waiting', now); s.waiting = { kind, tool: ev.tool_name, agentId: ev.agent_id && normId(ev.agent_id), since: now } }
+      if (kind) { setState(s, 'waiting', now); s.waiting = { kind, tool: kind === 'decision' ? undefined : ev.tool_name, label: kind === 'decision' ? ev.tool_label : undefined, agentId: ev.agent_id && normId(ev.agent_id), since: now } }
       else if (s.state !== 'waiting') setState(s, 'working', now)
       break
     }
@@ -222,7 +234,7 @@ export function applyEvent(store: Store, ev: AgentEvent, now: number): AgentSess
       if (late) break
       if (ev.is_interrupt) { setState(s, 'idle', now); delete s.activity; break }   // Esc: no Stop will follow
       const w = s.waiting
-      if (s.state === 'waiting' && w && (!w.tool || w.tool === ev.tool_name) && (w.agentId ?? '') === (ev.agent_id ? normId(ev.agent_id) : '')) setState(s, 'working', now)
+      if (s.state === 'waiting' && w && w.kind !== 'decision' && (!w.tool || w.tool === ev.tool_name) && (w.agentId ?? '') === (ev.agent_id ? normId(ev.agent_id) : '')) setState(s, 'working', now)
       break
     }
 
@@ -264,7 +276,7 @@ export function applyEvent(store: Store, ev: AgentEvent, now: number): AgentSess
       s.backgroundTasks = ev.background_tasks?.length ?? 0
       delete s.activity
       // Finished, or paused until background work wakes it: Stop says which.
-      if (!late) setState(s, s.backgroundTasks > 0 ? 'background' : 'idle', now)
+      if (!late && s.waiting?.kind !== 'decision') setState(s, s.backgroundTasks > 0 ? 'background' : 'idle', now)
       break
 
     case 'StopFailure':
@@ -300,7 +312,7 @@ const DROP_FILE_IDLE_MS = 6 * 3_600_000      // no SessionEnd ever comes from a 
 export interface SessionView extends AgentSession { quiet: boolean }
 export interface AgentsView {
   at: number
-  totals: { sessions: number; working: number; waiting: number; subagents: number }
+  totals: { sessions: number; working: number; waiting: number; yourTurn: number; subagents: number }
   machines: { machine: string; lastEventAt: number; connectedAt?: number; sessions: SessionView[] }[]
 }
 
@@ -340,6 +352,7 @@ export function sweepAndView(store: Store, now: number): AgentsView {
       sessions: all.length,
       working: all.filter(s => (s.state === 'working' || s.state === 'background') && !s.quiet).length,
       waiting: all.filter(s => s.state === 'waiting' || s.state === 'error').length,
+      yourTurn: all.filter(s => s.state === 'idle' && !s.quiet).length,
       subagents: all.reduce((n, s) => n + s.subagents.filter(a => a.state === 'running').length, 0),
     },
     machines,

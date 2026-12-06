@@ -207,7 +207,34 @@ services:
       # WATCHTOWER_NOTIFICATION_URL: "slack://TOKEN@CHANNEL"
     command: touchsphere
 
+  # ── The Agents corner's public door, for cloud Claude Code sessions ────────
+  # Opt-in (`docker compose --profile agents-funnel up -d agents-funnel`). Cloud
+  # sessions can only reach the internet on port 443, and this box's own 443 is
+  # the private dashboard, so this is a second Tailscale node with a name of its
+  # own (touchsphere-agents.<tailnet>.ts.net) whose Funnel on 443 leads to the
+  # app's events-only listener (AGENTS_FUNNEL_PORT) and nothing else. Userspace
+  # networking: no extra privileges. TS_AGENTS_AUTHKEY goes in .env, once; the
+  # node's identity is then kept in its volume.
+  agents-funnel:
+    image: tailscale/tailscale:latest
+    container_name: touchsphere-agents-funnel
+    profiles: ["agents-funnel"]
+    restart: unless-stopped
+    hostname: touchsphere-agents
+    environment:
+      TS_AUTHKEY: ${TS_AGENTS_AUTHKEY:-}
+      TS_HOSTNAME: touchsphere-agents
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - agents-funnel-state:/var/lib/tailscale
+      - ./docker/agents-funnel/serve.json:/config/serve.json:ro
+    depends_on:
+      - app
+
 volumes:
+  agents-funnel-state:
   touchsphere-cache:
   whisper-models:  # downloaded Whisper weights — a one-time fetch, kept across restarts
   caddy-data:     # Caddy stores its CA and certs here — persist across restarts

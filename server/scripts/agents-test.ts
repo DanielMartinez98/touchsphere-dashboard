@@ -53,7 +53,7 @@ async function boot(env: Record<string, string>, port: number): Promise<ChildPro
 }
 
 interface View {
-  totals: { sessions: number; working: number; waiting: number; subagents: number }
+  totals: { sessions: number; working: number; waiting: number; yourTurn?: number; subagents: number }
   machines: { machine: string; sessions: {
     key: string; state: string; project: string; title?: string; quiet: boolean
     waiting?: { kind: string; tool?: string; label?: string }
@@ -215,6 +215,26 @@ async function main(): Promise<void> {
       check('a second watcher exits at once', second.status === 0)
     } finally { watcher.kill() }
     await fetch(`${base}/api/agents/sessions/${encodeURIComponent('test-box:' + W)}`, { method: 'DELETE' })
+
+    console.log('\nA project thread')
+    const T = { session_id: 'thread-1', cwd: '/home/user/smart-calendar', transcript_path: '/x' }
+    hook({ ...T, hook_event_name: 'SessionStart', source: 'startup' }, { CLAUDE_CODE_REMOTE: '' })
+    hook({ ...T, hook_event_name: 'UserPromptSubmit', prompt: 'x' })
+    hook({ ...T, hook_event_name: 'PreToolUse', tool_name: 'mcp__hearthbot__rename_thread', tool_use_id: 'r1', tool_input: { title: 'Fix the weather card' } })
+    await new Promise(r => setTimeout(r, 300))
+    check('its title comes from rename_thread', (await session('thread-1'))?.title === 'Fix the weather card', JSON.stringify(await session('thread-1')))
+    hook({ ...T, hook_event_name: 'PreToolUse', tool_name: 'mcp__hearthbot__request_decision', tool_use_id: 'd1', tool_input: { question: 'Merge PR 52 now?' } })
+    hook({ ...T, hook_event_name: 'PostToolUse', tool_name: 'mcp__hearthbot__request_decision', tool_use_id: 'd1', tool_input: {} })
+    hook({ ...T, hook_event_name: 'Stop' })
+    await new Promise(r => setTimeout(r, 300))
+    const asked = await session('thread-1')
+    check('a decision card holds it at waiting through the Stop', asked?.state === 'waiting' && asked.waiting?.kind === 'decision' && asked.waiting.label === 'Merge PR 52 now?', JSON.stringify(asked))
+    hook({ ...T, hook_event_name: 'UserPromptSubmit', prompt: 'yes' })
+    hook({ ...T, hook_event_name: 'Stop' })
+    await new Promise(r => setTimeout(r, 300))
+    const v2 = await view()
+    check('the answer clears it, and a finished turn counts as your turn', (await session('thread-1'))?.state === 'idle' && (v2.totals.yourTurn ?? 0) >= 1, JSON.stringify(v2.totals))
+    await fetch(`${base}/api/agents/sessions/${encodeURIComponent('test-box:thread-1')}`, { method: 'DELETE' })
 
     console.log('\nEnding')
     hook({ ...common, hook_event_name: 'SessionEnd', reason: 'prompt_input_exit' })
