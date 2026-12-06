@@ -4,10 +4,22 @@
 // stdin, keeps a few fields, POSTs them to the dashboard, exits 0. Always 0:
 // a status light must never block, slow or fail a tool call.
 //
+// What leaves the computer, on every event: the session's id, folder, permission
+// mode and title, which hook fired, how the session was started (CLAUDE_CODE_ENTRYPOINT),
+// the dashboard job it was started for (TS_AGENTS_JOB), this script's version
+// (rv: the first 12 hex of its own sha256) and the platform. For a tool call: the
+// tool's name and a few words on what it is (Bash's own description, a file's
+// base name, a URL's host, the question Claude is asking the person). For a
+// notification: its type, title and message. For a project thread in the cloud:
+// the thread's id, and whether it resolved itself. Never a command, a file's
+// contents or a tool's result.
+//
+// Only with "prompts": true does text leave it: each prompt typed into a session
+// (up to 8,000 characters) and Claude's final message of a turn (up to 4,000), so
+// the Claude corner can show what was asked and what came back.
+//
 // Config: ~/.touchsphere/agents.json  { "url": "...", "token": "...", "machine": "...", "prompts": true }
 // or env TS_AGENTS_URL / TS_AGENTS_TOKEN / TS_AGENTS_MACHINE / TS_AGENTS_PROMPTS=1|0 (env wins).
-// "prompts": true sends each prompt typed into a session (up to 8,000 characters),
-// so the Claude corner can show what was asked; without it no prompt leaves the computer.
 // Debug: TS_AGENTS_DUMP=<dir> also writes each raw hook input there (local only).
 
 const fs = require('fs')
@@ -22,6 +34,11 @@ const bye = () => process.exit(0)
 process.on('uncaughtException', bye)
 process.on('unhandledRejection', bye)
 setTimeout(bye, HARD_EXIT_MS)
+
+/** Which copy of this script is installed: the dashboard compares it with the one it serves. */
+function ownRv() {
+  try { return require('crypto').createHash('sha256').update(fs.readFileSync(__filename)).digest('hex').slice(0, 12) } catch { return undefined }
+}
 
 function config() {
   let file = {}
@@ -39,14 +56,16 @@ function config() {
 const str = (v, max) => (typeof v === 'string' && v ? v.slice(0, max) : undefined)
 const base = p => (typeof p === 'string' && p ? p.split(/[\\/]/).filter(Boolean).pop() : undefined)
 
-/** A few words on what a tool call is, never its content. */
+/** A few words on what a tool call is, never its content. Kept the same as agents-watch.cjs's. */
 function toolLabel(name, input) {
+  if (name === 'ExitPlanMode') return 'a plan to approve'
   if (!input || typeof input !== 'object') return undefined
   switch (name) {
-    case 'Bash': case 'PowerShell': return str(input.description, 80)       // the model's own summary, not the command
+    case 'Bash': case 'PowerShell': case 'Agent': case 'Task': return str(input.description, 80)   // the model's own summary, not the command
     case 'Read': case 'Edit': case 'Write': case 'NotebookEdit': return base(input.file_path || input.notebook_path)
-    case 'Agent': return str(input.description, 80)
     case 'WebFetch': try { return new URL(input.url).hostname } catch { return undefined }
+    // What Claude is asking the person: the words on the card, which the corner shows as what it waits on.
+    case 'AskUserQuestion': return Array.isArray(input.questions) && input.questions[0] ? str(input.questions[0].question, 160) : undefined
     default:
       // A project thread's own name, and the question on a decision card: words
       // Claude wrote for the person, which the corner shows as the thread's title
@@ -61,6 +80,8 @@ function trim(h, cfg) {
   const ev = h.hook_event_name
   const out = {
     v: 1,
+    rv: ownRv(),
+    platform: process.platform,
     machine: cfg.machine,
     ts: Date.now(),
     hook_event_name: ev,
@@ -71,6 +92,8 @@ function trim(h, cfg) {
     agent_type: typeof h.agent_type === 'string' ? h.agent_type.slice(0, 80) : undefined,
     session_title: str(h.session_title, 120),
     remote: process.env.CLAUDE_CODE_REMOTE === 'true' || undefined,
+    entrypoint: str(process.env.CLAUDE_CODE_ENTRYPOINT, 30),   // cli, claude-desktop, sdk-cli, claude-vscode…
+    job: str(process.env.TS_AGENTS_JOB, 80),                   // set by agents-watch.cjs on a chat the dashboard sent
   }
   switch (ev) {
     case 'SessionStart':
@@ -78,6 +101,9 @@ function trim(h, cfg) {
     case 'UserPromptSubmit':
       if (cfg.promptChars && typeof h.prompt === 'string') out.prompt_preview = h.prompt.replace(/\s+/g, ' ').trim().slice(0, cfg.promptChars)
       if (cfg.prompts && typeof h.prompt === 'string' && h.prompt.trim()) out.prompt = h.prompt.trim().slice(0, 8000)
+      // A project thread's turn starts with a wake that names the thread: its id
+      // (never the wake's text) lets the dashboard list this session as that thread.
+      if (typeof h.prompt === 'string') { const t = /<thread\s+ts="(cmsg_[A-Za-z0-9]{8,80})"/.exec(h.prompt.slice(0, 20000)); if (t) out.thread = t[1] }
       break
     case 'PreToolUse': case 'PostToolUse': case 'PostToolUseFailure': case 'PermissionRequest': case 'PermissionDenied': {
       out.tool_name = str(h.tool_name, 80)
@@ -96,14 +122,20 @@ function trim(h, cfg) {
         }
       }
       if (ev === 'PostToolUseFailure') out.is_interrupt = h.is_interrupt === true || undefined
+      // A project thread resolving (or reopening) itself: which way, so its row leaves the list of open threads.
+      if (/(^|__)set_thread_resolved$/.test(h.tool_name || '') && h.tool_input && typeof h.tool_input.resolved === 'boolean') out.thread_resolved = h.tool_input.resolved
       break
     }
     case 'Notification':
-      out.notification_type = str(h.notification_type, 40); out.message = str(h.message, 160); break
+      out.notification_type = str(h.notification_type, 40); out.title = str(h.title, 80); out.message = str(h.message, 160); break
     case 'SubagentStop': case 'Stop':
       out.stop_hook_active = h.stop_hook_active === true || undefined
       if (Array.isArray(h.background_tasks)) {
         out.background_tasks = h.background_tasks.slice(0, 20).map(t => ({ type: str(t && t.type, 30), status: str(t && t.status, 30), agent_type: str(t && t.agent_type, 80) }))
+      }
+      // Claude's final message of the turn: text, so only from a computer that sends prompts.
+      if (ev === 'Stop' && cfg.prompts && typeof h.last_assistant_message === 'string' && h.last_assistant_message.trim()) {
+        out.said = h.last_assistant_message.trim().slice(0, 4000)
       }
       break
     case 'StopFailure': out.error = str(h.error, 40); break

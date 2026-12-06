@@ -25,7 +25,8 @@ import {
   type StackAdvice, type StackHealth, type Torrent, type TorrentDetail,
 } from '../../../hooks/usePlex'
 import { onServerEvent } from '../../../hooks/useServerEvents'
-import { askClaudeAboutDownload } from '../../../hooks/useClaudePrompts'
+import { fetchAgentsView } from '../../../hooks/useAgents'
+import { askClaudeAboutDownload } from '../../../hooks/useClaudeChats'
 import { MissingView } from './MissingView'
 import { fmtBytes } from './items'
 
@@ -674,31 +675,46 @@ function ReleaseSearch({ hash, kind, onDone }: { hash: string; kind: 'show' | 'm
  * "Have Claude look at it": sends this download, with everything the dashboard
  * knows about it, to Claude Code on a computer (the prompt is Settings →
  * Prompts → "Have Claude look at a download"). Claude only looks; the answer
- * shows in the Claude corner under "Sent from here".
+ * shows in the Claude corner, as a chat.
+ *
+ * What it says afterwards is what the server answered: the computer the chat
+ * went to, whether that computer is on (asked of the board once, since a chat
+ * sent to one that is off waits for it), or the server's own sentence when it
+ * could not be sent.
  */
 function ClaudeLook({ hash }: { hash: string }) {
   const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle')
-  const [note, setNote] = useState<string | null>(null)
+  const [sent, setSent] = useState<{ machine: string; waits: boolean } | null>(null)
+  const [error, setError] = useState<string | null>(null)
   const send = async () => {
-    setState('sending'); setNote(null)
+    setState('sending'); setError(null)
     try {
       const job = await askClaudeAboutDownload(hash)
       setState('sent')
-      setNote(`Sent to Claude on ${job.machine}. Its answer shows in the Claude corner (top right) under "Sent from here".`)
+      setSent({ machine: job.machine, waits: false })
+      // Not knowing is not a reason to worry anyone: say "waits" only when the board says so.
+      const board = await fetchAgentsView().catch(() => null)
+      const on = board?.machines.find(m => m.machine === job.machine)
+      if (on && !on.status.listening) setSent({ machine: job.machine, waits: true })
     } catch (e) {
       setState('idle')
-      setNote(e instanceof Error ? e.message : String(e))
+      setError(e instanceof Error ? e.message : String(e))
     }
   }
   return (
     <div className="flex flex-col gap-1.5">
       <button type="button" onClick={() => void send()} disabled={state !== 'idle'}
-        className="self-start h-11 px-3 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 disabled:opacity-50 text-black"
+        className="self-start h-11 px-4 rounded-xl text-[14px] font-semibold flex items-center gap-1.5 active:scale-95 disabled:opacity-50 text-black"
         style={{ background: '#ff7a45' }}>
-        {state === 'sending' ? <RefreshCw size={14} className="animate-spin" /> : <Sparkles size={14} />}
-        {state === 'sent' ? 'Claude is looking' : 'Have Claude look at it'}
+        {state === 'sending' ? <RefreshCw size={15} className="animate-spin" /> : <Sparkles size={15} />}
+        {state === 'sent' ? 'Sent to Claude' : 'Have Claude look at it'}
       </button>
-      {note && <p className="text-[13px] text-white/60 leading-snug">{note}</p>}
+      {sent && (
+        <p className="text-[14px] text-white/65 leading-snug">
+          Sent to Claude on {sent.machine}.{sent.waits ? ` It starts when ${sent.machine} is back on.` : ''} The answer will show in the Claude corner.
+        </p>
+      )}
+      {error && <p role="alert" className="text-[14px] text-red-300 leading-snug">{error}</p>}
     </div>
   )
 }

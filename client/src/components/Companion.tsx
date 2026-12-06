@@ -23,7 +23,10 @@ import type { AppMode } from '../hooks/useAppMode'
 import { openPlexPlayer, plexApi, plexImg, type PlexItem, type PlexStatus } from '../hooks/usePlex'
 import { onServerEvent } from '../hooks/useServerEvents'
 import type { PlexSummary } from './widgets/PlexWidget/PlexWidget'
-import { AGENTS_ACCENT, doingLine, needsYou, ago, type AgentsState } from '../hooks/useAgents'
+import {
+  AGENTS_ACCENT, FAILED, STATE_DOT, YOUR_TURN, activeSessions, attention, needsYou, placeName, sessionTitle, stateLine, summary,
+  type AgentsState,
+} from '../hooks/useAgents'
 import { useAssistant } from '../config/assistant'
 
 type OpenWidget = 'time' | 'plex' | 'media' | 'notion' | 'images' | 'mail' | 'apps' | 'agents' | null
@@ -134,11 +137,15 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
   // one thing here that isn't "open a panel". Time went: the clock is on the
   // phone's own screen, and its corner is reachable from Settings if wanted.
   const waiting = needsYou(agents.view)
+  // Chats sent from the dashboard whose answer (or failure) nobody has read.
+  const unread = agents.view?.jobs.unseen ?? []
+  const wantsYou = agents.offline ? 0 : attention(agents.view)
   const assistant = useAssistant()
   const TABS: { id: OpenWidget; label: string; icon: React.ReactElement; badge?: number; badgeColor?: string }[] = [
     // Claude agents: the kiosk's top-right corner, in every mode. Its badge is
-    // the "needs you" count, in the corner's orange.
-    { id: 'agents', label: 'Agents', icon: <Asterisk size={20} />, ...(waiting.length ? { badge: waiting.length, badgeColor: AGENTS_ACCENT } : {}) },
+    // what is waiting for the person there — sessions that need them plus chat
+    // outcomes they have not read — in the corner's orange.
+    { id: 'agents', label: 'Agents', icon: <Asterisk size={20} />, ...(wantsYou ? { badge: wantsYou, badgeColor: AGENTS_ACCENT } : {}) },
     // The kiosk's top-left rule: Mail while working, Plex while resting. The
     // Plex tab used to stay here in work mode, where App closes the Plex panel
     // the moment it opens, so the tab did nothing.
@@ -240,39 +247,61 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
         </div>
       ) : (
       <div className="flex-1 min-h-0 overflow-y-auto px-5 pb-4 flex flex-col gap-4">
-        {/* Claude agents: what wants you, then what is running. Absent until a
-            computer has ever reported. */}
+        {/* Claude: what wants you, in its own words; the chats whose outcome
+            you have not read; then what is open, by title. Absent until a
+            computer has ever reported. Nothing here is under 14px: it is read
+            on a phone at a glance, like the wall. */}
         {agents.view && (agents.view.seen || agents.view.machines.length > 0) && (
           <section>
-            <h3 className="text-[11px] uppercase tracking-widest font-semibold mb-2 flex items-center" style={{ color: AGENTS_ACCENT }}>
-              Claude agents
-              <span className="ml-auto normal-case tracking-normal font-normal text-white/45 text-[12px]">
-                {agents.view.totals.working} working · {agents.view.totals.subagents} subagent{agents.view.totals.subagents === 1 ? '' : 's'}
+            <h3 className="text-[14px] uppercase tracking-widest font-semibold mb-2 flex items-baseline gap-3" style={{ color: AGENTS_ACCENT }}>
+              Claude
+              <span className="ml-auto normal-case tracking-normal font-normal text-white/50 text-[14px]">
+                {summary(agents.view, agents.offline).head}
               </span>
             </h3>
             <button type="button" onClick={() => setOpen('agents')}
-              className="w-full text-left rounded-2xl border p-4 flex flex-col gap-2 active:scale-[0.99] transition"
-              style={waiting.length
+              className="w-full text-left rounded-2xl border p-4 flex flex-col gap-3 active:scale-[0.99] transition"
+              style={waiting.length && !agents.offline
                 ? { borderColor: `${AGENTS_ACCENT}99`, background: `${AGENTS_ACCENT}14`, boxShadow: `0 0 20px ${AGENTS_ACCENT}26` }
                 : { borderColor: 'rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.05)' }}>
-              {waiting.slice(0, 2).map(s => (
-                <div key={s.key} className="min-w-0">
-                  <p className="text-[11px] uppercase tracking-widest font-semibold" style={{ color: AGENTS_ACCENT }}>
-                    Needs you · {ago(agents.now - (s.waiting?.since ?? s.stateSince))}
-                  </p>
-                  <p className="text-[16px] font-semibold leading-snug truncate">{s.project}</p>
-                  <p className="text-[13px] text-white/60 leading-snug line-clamp-2">{s.machine} · {doingLine(s)}</p>
-                </div>
-              ))}
-              {agents.view.machines.flatMap(m => m.sessions).filter(s => s.state !== 'waiting' && s.state !== 'error' && s.state !== 'ended').slice(0, 4).map(s => (
-                <div key={s.key} className={`flex items-center gap-2.5 min-w-0 ${s.quiet ? 'opacity-50' : ''}`}>
-                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: s.state === 'idle' ? '#4ade80' : '#fdba74' }} />
-                  <span className="text-[14px] truncate flex-1 min-w-0">{s.project}<span className="text-white/45"> · {doingLine(s)}</span></span>
-                  <span className="text-[12px] text-white/45 shrink-0">{s.machine}{s.subagents.some(a => a.state === 'running') ? ` · ${s.subagents.filter(a => a.state === 'running').length} sub` : ''}</span>
-                </div>
-              ))}
-              {agents.view.totals.sessions === 0 && <p className="text-[14px] text-white/45">All quiet.</p>}
-              <span className="text-[12px] text-white/40 flex items-center gap-1">Open <ChevronRight size={13} /></span>
+              {agents.offline ? (
+                // What it last said is not what is true now, so none of it is shown.
+                <p className="text-[15px] text-white/60 leading-snug">The dashboard is not answering.</p>
+              ) : (
+                <>
+                  {waiting.slice(0, 2).map(s => (
+                    <div key={s.key} className="min-w-0">
+                      <p className="text-[14px] uppercase tracking-widest font-semibold" style={{ color: AGENTS_ACCENT }}>Needs you</p>
+                      <p className="text-[17px] font-semibold leading-snug line-clamp-2 [overflow-wrap:anywhere]">{sessionTitle(s, agents.now)}</p>
+                      <p className="text-[15px] text-white/70 leading-snug line-clamp-3 [overflow-wrap:anywhere]">{stateLine(s, agents.now)} · {placeName(s)}</p>
+                    </div>
+                  ))}
+                  {waiting.length > 2 && <p className="text-[14px] font-semibold" style={{ color: AGENTS_ACCENT }}>+{waiting.length - 2} more need you</p>}
+                  {unread.slice(0, 2).map(u => (
+                    <div key={u.id} className="min-w-0">
+                      <p className="text-[14px] uppercase tracking-widest font-semibold" style={{ color: u.state === 'done' ? YOUR_TURN : FAILED }}>
+                        {u.state === 'done' ? 'Claude answered' : 'A chat failed'}
+                      </p>
+                      <p className="text-[16px] font-semibold leading-snug truncate">{u.title}</p>
+                      {u.line ? <p className="text-[15px] text-white/65 leading-snug line-clamp-2 [overflow-wrap:anywhere]">{u.line}</p> : null}
+                    </div>
+                  ))}
+                  {unread.length > 2 && <p className="text-[14px] text-white/55">+{unread.length - 2} more chats to read</p>}
+                  {activeSessions(agents.view).slice(0, 4).map(s => (
+                    <div key={s.key} className={`flex items-start gap-2.5 min-w-0 ${s.quiet ? 'opacity-55' : ''}`}>
+                      <span className="mt-[7px] w-2.5 h-2.5 rounded-full shrink-0" style={{ background: s.known ? STATE_DOT[s.state] : STATE_DOT.ended }} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[16px] font-medium leading-snug truncate">{sessionTitle(s, agents.now)}</span>
+                        <span className="block text-[14px] text-white/55 leading-snug line-clamp-2 [overflow-wrap:anywhere]">{stateLine(s, agents.now)} · {placeName(s)}</span>
+                      </span>
+                    </div>
+                  ))}
+                  {waiting.length === 0 && unread.length === 0 && activeSessions(agents.view).length === 0 && (
+                    <p className="text-[15px] text-white/50">All quiet.</p>
+                  )}
+                </>
+              )}
+              <span className="text-[14px] text-white/45 flex items-center gap-1">Open <ChevronRight size={15} /></span>
             </button>
           </section>
         )}

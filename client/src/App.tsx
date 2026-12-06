@@ -443,7 +443,7 @@ function App() {
         accent={ACCENT.agents}
         isOpen={open === 'agents'}
         onToggle={() => toggle('agents')}
-        collapsed={<AgentsCollapsed view={agents.view} error={agents.error} />}
+        collapsed={<AgentsCollapsed agents={agents} />}
         expanded={<AgentsExpanded agents={agents} />}
       />
 
