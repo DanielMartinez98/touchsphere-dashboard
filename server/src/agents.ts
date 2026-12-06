@@ -170,7 +170,8 @@ export function agentsForPrompt(): string {
     .map(m => m.machine)
   return ` CLAUDE AGENTS: ${v.totals.working} Claude Code session${v.totals.working === 1 ? '' : 's'} working, ` +
     `${v.totals.subagents} subagent${v.totals.subagents === 1 ? '' : 's'} running` +
-    (v.totals.waiting ? `, ${v.totals.waiting} waiting for the user (on ${waitingOn.join(', ')})` : '') + '.'
+    (v.totals.waiting ? `, ${v.totals.waiting} waiting for the user (on ${waitingOn.join(', ')})` : '') +
+    (v.totals.yourTurn ? `, ${v.totals.yourTurn} finished and waiting for the user's next prompt` : '') + '.'
 }
 
 /** The sweep: rows go quiet or expire with no event to trigger a frame. */

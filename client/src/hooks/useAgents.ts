@@ -53,7 +53,7 @@ export interface AgentSession {
 }
 export interface AgentsView {
   at: number
-  totals: { sessions: number; working: number; waiting: number; subagents: number }
+  totals: { sessions: number; working: number; waiting: number; yourTurn?: number; subagents: number }
   machines: { machine: string; lastEventAt: number; connectedAt?: number; sessions: AgentSession[] }[]
   /** Has any machine ever reported? "Not set up" against "all quiet". */
   seen?: boolean
@@ -134,6 +134,40 @@ export function needsYou(view: AgentsView | null): AgentSession[] {
     .sort((a, b) => (a.waiting?.since ?? a.stateSince) - (b.waiting?.since ?? b.stateSince))
 }
 
+/** Sessions that finished their turn and are waiting for the next prompt, longest wait first. */
+export function yourTurn(view: AgentsView | null): AgentSession[] {
+  if (!view) return []
+  return view.machines.flatMap(m => m.sessions)
+    .filter(s => s.state === 'idle' && !s.quiet)
+    .sort((a, b) => a.stateSince - b.stateSince)
+}
+
+export interface ProjectGroup { project: string; sessions: AgentSession[]; machines: string[] }
+
+const RANK: Record<SessionState, number> = { waiting: 0, error: 0, idle: 1, working: 2, background: 3, ended: 4 }
+
+/**
+ * Every session grouped by project (the folder it runs in), whatever computer
+ * or cloud it runs on: a project with something blocked first, then one
+ * waiting for a reply, then busy ones, then the rest by name.
+ */
+export function byProject(view: AgentsView | null): ProjectGroup[] {
+  if (!view) return []
+  const groups = new Map<string, ProjectGroup>()
+  for (const s of view.machines.flatMap(m => m.sessions)) {
+    const name = s.project || 'No folder'
+    const key = name.toLowerCase()
+    const g = groups.get(key) ?? { project: name, sessions: [], machines: [] }
+    g.sessions.push(s)
+    if (!g.machines.includes(s.machine)) g.machines.push(s.machine)
+    groups.set(key, g)
+  }
+  const rank = (s: AgentSession) => (s.quiet && s.state !== 'waiting' && s.state !== 'error' ? 5 : RANK[s.state])
+  for (const g of groups.values()) g.sessions.sort((a, b) => rank(a) - rank(b) || b.lastEventAt - a.lastEventAt)
+  const best = (g: ProjectGroup) => Math.min(...g.sessions.map(rank))
+  return [...groups.values()].sort((a, b) => best(a) - best(b) || a.project.localeCompare(b.project))
+}
+
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000))
   if (s < 60) return `0:${String(s).padStart(2, '0')}`
@@ -172,7 +206,7 @@ export function doingLine(s: AgentSession): string {
   switch (s.state) {
     case 'waiting': case 'error': return wantLine(s)
     case 'background': return `Waiting on ${s.backgroundTasks || 'its'} background task${s.backgroundTasks === 1 ? '' : 's'}`
-    case 'idle': return 'Done, ready for the next prompt'
+    case 'idle': return 'Your turn: done, waiting for your next prompt'
     case 'ended': return 'Ended'
     default: {
       const a = s.activity

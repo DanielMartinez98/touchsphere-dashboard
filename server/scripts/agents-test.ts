@@ -164,6 +164,8 @@ async function main(): Promise<void> {
     hook({ ...common, hook_event_name: 'Stop' })
     await new Promise(r => setTimeout(r, 1300))
     check('Stop leaves it idle, waiting for the next prompt', (await session(S))?.state === 'idle')
+    v = await view()
+    check('…and the totals count it as "your turn", not as needing you', v.totals.yourTurn === 1 && v.totals.waiting === 0, JSON.stringify(v.totals))
 
     console.log('\nThe token and the reporter\'s manners')
     const forged = await fetch(`${base}/api/agents/event`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-agents-token': 'nope' }, body: JSON.stringify({ v: 1, machine: 'evil', ts: 1, hook_event_name: 'SessionStart', session_id: 'x' }) })
