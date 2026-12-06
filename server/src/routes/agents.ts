@@ -76,6 +76,7 @@ function sanitize(b: Record<string, unknown>, machineQ: unknown): AgentEvent | n
     }),
     error: typeof b['error'] === 'string' ? str(b['error'], 40) : undefined,
     reason: str(b['reason'], 40),
+    via: b['via'] === 'transcript' ? 'transcript' : undefined,
   }
 }
 
@@ -118,15 +119,15 @@ router.get('/setup', (req: Request, res: Response) => {
   res.json({
     url,
     script: `${url}/api/agents/install.cjs`,
-    windows: `cd $env:TEMP; iwr ${url}/api/agents/install.cjs -OutFile ts-agents-install.cjs; iwr ${url}/api/agents/agents-report.cjs -OutFile agents-report.cjs; node ts-agents-install.cjs ${url} ${token} $env:COMPUTERNAME`,
-    unix: `cd /tmp && curl -fsSLo ts-agents-install.cjs ${url}/api/agents/install.cjs && curl -fsSLo agents-report.cjs ${url}/api/agents/agents-report.cjs && node ts-agents-install.cjs ${url} ${token} "$(hostname)"`,
+    windows: `cd $env:TEMP; iwr ${url}/api/agents/install.cjs -OutFile ts-agents-install.cjs; iwr ${url}/api/agents/agents-report.cjs -OutFile agents-report.cjs; iwr ${url}/api/agents/agents-watch.cjs -OutFile agents-watch.cjs; node ts-agents-install.cjs ${url} ${token} $env:COMPUTERNAME`,
+    unix: `cd /tmp && curl -fsSLo ts-agents-install.cjs ${url}/api/agents/install.cjs && curl -fsSLo agents-report.cjs ${url}/api/agents/agents-report.cjs && curl -fsSLo agents-watch.cjs ${url}/api/agents/agents-watch.cjs && node ts-agents-install.cjs ${url} ${token} "$(hostname)"`,
   })
 })
 
 // The two files the setup commands download. Same relative place in the repo
 // (src/routes → ../../../scripts) and in the image (dist/routes → /app/scripts).
 const SCRIPTS_DIR = path.resolve(__dirname, '../../../scripts/agents')
-for (const name of ['install.cjs', 'agents-report.cjs']) {
+for (const name of ['install.cjs', 'agents-report.cjs', 'agents-watch.cjs']) {
   router.get(`/${name}`, (_req: Request, res: Response) => {
     const file = path.join(SCRIPTS_DIR, name)
     if (!fs.existsSync(file)) { res.status(404).json({ error: `${name} is not in this build` }); return }
