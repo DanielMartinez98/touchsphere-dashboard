@@ -1,354 +1,229 @@
-// The Agents corner (top-right, in both modes): Claude Code sessions on every
-// machine that reports, project threads in the cloud included, and the
-// subagents they started, grouped by the project (folder) they work in.
+// The Claude corner (top-right, in both modes): Claude Code sessions on every
+// computer that reports, project threads in the cloud included, the chats
+// sent to them from this screen, and the computers themselves.
 //
-// The pill answers the walking-past question in this order: something wants
-// you (a solid orange bar, the one solid fill on the screen, naming the first
-// one), else how much is running, else "All quiet" or "Not set up".
+// The pill answers the walking-past question with the first thing that
+// applies: something needs you (a solid orange bar, the one solid fill on the
+// wall, and what it wants in its own words), a chat you sent has an outcome
+// you have not read, work is running (and what the most recent one is doing),
+// it is your turn somewhere, a computer needs something done, or all is quiet.
 //
-// The data is the server's (/api/agents, fed by Claude Code hooks through
-// scripts/agents/agents-report.cjs); every label in it is text a model wrote
-// on another machine, so it is only ever rendered as text.
+// The panel reads top to bottom in the order a person uses it: ask Claude
+// something, the chats that came of that, the project threads that are still
+// open, the sessions running on the computers, the ones that ended today, the
+// computers. Its pieces live beside this file: AskClaude, Chats, Threads,
+// Sessions, Computers, and the shared parts.
+//
+// Everything shown is the server's (/api/agents and its siblings), and every
+// label in it is text a person or a model wrote on another machine, so it is
+// only ever rendered as text.
 
-import { useEffect, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, Cloud, Copy, Folder, Laptop, MessageSquareText, Monitor, Send, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import {
-  AGENTS_ACCENT, ago, byProject, doingLine, elapsed, fetchAgentsSetup, needsYou, placeName, wantLine,
-  type AgentSession, type AgentsSetup, type AgentsState, type AgentsView, type Subagent,
+  AGENTS_ACCENT, FAILED, WORKING, YOUR_TURN, ago, atWork, boardSessions, doingLine, machineName, needsYou, shortName,
+  summary, threadSessionKeys, threadsLine, troubled, wantLine, yourTurn,
+  type AgentsState, type AgentsView,
 } from '../../../hooks/useAgents'
-import { useClaudeJobs, usePromptLogs } from '../../../hooks/useClaudePrompts'
-import { AskClaude, JobsSection, PromptList, RecentPrompts } from './ClaudeJobs'
-
-const YOUR_TURN = '#4ade80'
-
-const DOT: Record<AgentSession['state'], string> = {
-  waiting: AGENTS_ACCENT,
-  error: '#f87171',
-  working: '#fdba74',
-  background: '#fcd34d',
-  idle: '#4ade80',
-  ended: 'rgba(255,255,255,0.3)',
-}
+import { useAgentLogs, useClaudeChats } from '../../../hooks/useClaudeChats'
+import { useProjectThreads } from '../../../hooks/useProjectThreads'
+import { AskClaude } from './AskClaude'
+import { ChatsSection } from './Chats'
+import { ComputersSection } from './Computers'
+import { EndedSection, SessionsSection } from './Sessions'
+import { ThreadsSection } from './Threads'
+import { scrollToInPanel } from './util'
 
 // ── the pill ────────────────────────────────────────────────────────────────
 
-export function AgentsCollapsed({ view, error }: { view: AgentsView | null; error: string | null }) {
+const PILL_LINE = 'text-[14px] leading-snug text-right [overflow-wrap:anywhere]'
+
+/** Open project threads, one dim line under whatever else the pill says. */
+function ThreadsLine({ view }: { view: AgentsView }) {
+  const line = threadsLine(view.threads)
+  return line ? <span className={`${PILL_LINE} text-white/55 tabular-nums`}>{line}</span> : null
+}
+
+function PillBody({ view, now }: { view: AgentsView; now: number }) {
   const waiting = needsYou(view)
-  const t = view?.totals
+  if (waiting.length > 0) {
+    // The one that has waited longest. Three things, each where a long one
+    // cannot push another off the pill: how long (in the bar), which session,
+    // and what it wants in its own words.
+    const s = waiting[0]
+    const waited = ago(now - (s.waiting?.since ?? s.stateSince))
+    return (
+      <>
+        <span className="self-stretch -mx-1 rounded-xl px-3 py-1.5 text-black flex items-baseline justify-between gap-2 agents-needs"
+              style={{ background: AGENTS_ACCENT }}>
+          <span className="text-[14px] font-semibold opacity-70 tabular-nums">{waited === 'just now' ? 'now' : waited}</span>
+          <span className="font-bold text-[17px] leading-tight">{waiting.length} need{waiting.length === 1 ? 's' : ''} you</span>
+        </span>
+        <span className={`${PILL_LINE} text-white/90 font-medium line-clamp-2`}>{shortName(s)}</span>
+        <span className={`${PILL_LINE} text-white/70 line-clamp-2`}>{wantLine(s)}</span>
+      </>
+    )
+  }
+
+  const unseen = view.jobs.unseen
+  if (unseen.length > 0) {
+    const u = unseen[0]
+    return (
+      <>
+        <span className="text-[17px] font-bold leading-tight text-right" style={{ color: u.state === 'done' ? YOUR_TURN : FAILED }}>
+          {u.state === 'done' ? 'Claude answered' : 'A chat failed'}
+        </span>
+        <span className={`${PILL_LINE} text-white/75 line-clamp-2`}>
+          {u.title}{unseen.length > 1 ? ` · +${unseen.length - 1} more` : ''}
+        </span>
+      </>
+    )
+  }
+
+  const working = view.totals.working + view.jobs.running
+  if (working > 0) {
+    const top = atWork(view)[0]
+    const subagents = view.totals.subagents
+    const also = [working > 1 ? `+${working - 1} more` : '', subagents ? `${subagents} subagent${subagents === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')
+    return (
+      <>
+        <span className="flex items-baseline gap-2">
+          <span className="text-2xl font-bold font-display tabular-nums text-white leading-none">{working}</span>
+          <span className="text-[15px] text-ink-mid leading-none">working</span>
+        </span>
+        <span className={`${PILL_LINE} max-w-full truncate text-white/85`}>{top ? shortName(top) : 'A chat from this screen'}</span>
+        {top && <span className={`${PILL_LINE} line-clamp-2`} style={{ color: WORKING }}>{doingLine(top)}</span>}
+        {also ? <span className={`${PILL_LINE} text-white/55 tabular-nums`}>{also}</span> : <ThreadsLine view={view} />}
+      </>
+    )
+  }
+
+  if (view.totals.yourTurn > 0) {
+    const newest = yourTurn(view)[0]
+    return (
+      <>
+        <span className="flex items-baseline gap-2">
+          <span className="text-2xl font-bold font-display tabular-nums leading-none" style={{ color: YOUR_TURN }}>{view.totals.yourTurn}</span>
+          <span className="text-[15px] text-ink-mid leading-none">your turn</span>
+        </span>
+        <span className={`${PILL_LINE} text-white/65 line-clamp-2`}>{newest ? shortName(newest) : 'Finished, waiting for you'}</span>
+        <ThreadsLine view={view} />
+      </>
+    )
+  }
+
+  const bad = troubled(view)[0]
+  if (bad) return <><span className={`${PILL_LINE} text-amber-200 line-clamp-2`}>{machineName(bad.machine)} needs attention</span><ThreadsLine view={view} /></>
+
+  if (view.jobs.queued > 0) {
+    return <><span className={`${PILL_LINE} text-white/65`}>{view.jobs.queued} chat{view.jobs.queued === 1 ? '' : 's'} waiting for a computer</span><ThreadsLine view={view} /></>
+  }
+  // Nothing on a computer, but threads are open: that is the news, not "all quiet".
+  if (view.threads.open > 0) {
+    const t = view.threads
+    return (
+      <>
+        <span className="flex items-baseline gap-2">
+          <span className="text-2xl font-bold font-display tabular-nums leading-none" style={{ color: t.needYou ? YOUR_TURN : undefined }}>{t.needYou || t.open}</span>
+          <span className="text-[15px] text-ink-mid leading-none">{t.needYou ? `thread${t.needYou === 1 ? '' : 's'} for you` : `thread${t.open === 1 ? '' : 's'} open`}</span>
+        </span>
+        {t.needYou > 0 && t.open > t.needYou ? <span className={`${PILL_LINE} text-white/55 tabular-nums`}>{t.open} open in all</span> : null}
+      </>
+    )
+  }
+  return <span className="text-[15px] text-ink-dim leading-tight text-right">{view.seen || view.machines.length ? 'All quiet' : 'Not set up yet'}</span>
+}
+
+export function AgentsCollapsed({ agents }: { agents: AgentsState }) {
+  const { view, offline, now } = agents
   return (
     <>
-      <span className="text-xs font-medium uppercase tracking-[0.14em]" style={{ color: `${AGENTS_ACCENT}cc` }}>Claude</span>
-      {!view ? (
-        error
-          ? <span className="text-sm text-ink-dim leading-tight">Server offline</span>
-          : <span className="w-4 h-4 rounded-full border-2 border-white/20 animate-spin" style={{ borderTopColor: AGENTS_ACCENT }} />
-      ) : waiting.length > 0 ? (
-        <>
-          <span className="self-stretch -mx-1 rounded-xl px-3 py-1.5 text-black font-bold text-[17px] leading-tight text-right agents-needs"
-                style={{ background: AGENTS_ACCENT }}>
-            {waiting.length} need{waiting.length === 1 ? 's' : ''} you
-          </span>
-          <span className="text-[13px] text-white/70 leading-tight text-right line-clamp-2">
-            {waiting[0].title ?? waiting[0].project} · {waiting[0].project && waiting[0].title ? `${waiting[0].project} · ` : ''}{placeName(waiting[0])}
-          </span>
-        </>
-      ) : t && t.working > 0 ? (
-        <>
-          <span className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold font-display tabular-nums text-white leading-none">{t.working}</span>
-            <span className="text-sm text-ink-mid leading-none">working</span>
-          </span>
-          <span className="text-[13px] leading-tight tabular-nums" style={{ color: '#fdba74' }}>
-            {t.subagents} subagent{t.subagents === 1 ? '' : 's'} running
-          </span>
-          {t.yourTurn ? <span className="text-[13px] leading-tight tabular-nums" style={{ color: YOUR_TURN }}>{t.yourTurn} your turn</span> : null}
-        </>
-      ) : t && t.yourTurn ? (
-        <>
-          <span className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold font-display tabular-nums leading-none" style={{ color: YOUR_TURN }}>{t.yourTurn}</span>
-            <span className="text-sm text-ink-mid leading-none">your turn</span>
-          </span>
-          <span className="text-[13px] text-white/55 leading-tight text-right">finished, waiting for you</span>
-        </>
-      ) : (
-        <span className="text-sm text-ink-dim leading-tight text-right">
-          {view.seen || view.machines.length ? 'All quiet' : 'Not set up yet'}
-        </span>
-      )}
+      <span className="text-[14px] font-medium uppercase tracking-[0.14em]" style={{ color: `${AGENTS_ACCENT}cc` }}>Claude</span>
+      {offline
+        // Also once it HAS loaded: what it last said is not what is true now.
+        ? <span className="text-[15px] text-ink-dim leading-tight text-right">Server offline</span>
+        : view
+          ? <PillBody view={view} now={now} />
+          : <span className="w-4 h-4 rounded-full border-2 border-white/20 animate-spin" style={{ borderTopColor: AGENTS_ACCENT }} />}
     </>
   )
 }
 
 // ── the panel ───────────────────────────────────────────────────────────────
 
-function MachineIcon({ name, remote }: { name: string; remote: boolean }) {
-  if (remote || name === 'cloud') return <Cloud size={16} />
-  return /laptop|macbook|book/i.test(name) ? <Laptop size={16} /> : <Monitor size={16} />
-}
-
-function SubagentRow({ a, now }: { a: Subagent; now: number }) {
-  const running = a.state === 'running'
-  return (
-    <li className={`flex items-start gap-2.5 py-1.5 ${running ? '' : 'opacity-50'}`}>
-      <span className="mt-[7px] w-2 h-2 rounded-full shrink-0" style={{ background: running ? '#fdba74' : 'rgba(255,255,255,0.35)' }} />
-      <div className="min-w-0 flex-1">
-        <p className="text-[16px] leading-snug text-white/90">
-          <span className="text-[12px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded-md mr-1.5 align-[1px]"
-                style={{ background: `${AGENTS_ACCENT}26`, color: '#fdba74' }}>{a.type}</span>
-          {a.label ?? 'Subagent'}
-        </p>
-        <p className="text-[14px] text-white/50 leading-snug tabular-nums">
-          {running
-            ? <>{a.activity ? `${a.activity.tool}${a.activity.label ? ` · ${a.activity.label}` : ''} · ` : ''}{elapsed(now - a.startedAt)}{a.background ? ' · background' : ''}</>
-            : <>Finished · {a.tools} tool call{a.tools === 1 ? '' : 's'} · {elapsed((a.endedAt ?? now) - a.startedAt)}</>}
-        </p>
-      </div>
-    </li>
-  )
-}
-
-function SessionRow({ s, now, onDismiss }: { s: AgentSession; now: number; onDismiss: () => void }) {
-  const [showDone, setShowDone] = useState(false)
-  const [showPrompts, setShowPrompts] = useState(false)
-  const running = s.subagents.filter(a => a.state === 'running')
-  const done = s.subagents.filter(a => a.state === 'done')
-  const wants = s.state === 'waiting' || s.state === 'error'
-  const yourTurn = s.state === 'idle' && !s.quiet
-  const clock = wants
-    ? `waiting ${ago(now - (s.waiting?.since ?? s.stateSince))}`
-    : s.state === 'working' && s.activity ? elapsed(now - s.activity.since)
-    : s.state === 'working' ? elapsed(now - s.stateSince)
-    : `${ago(now - s.lastEventAt)}${ago(now - s.lastEventAt) === 'just now' ? '' : ' ago'}`
-  const canDismiss = s.quiet || s.state === 'ended' || s.state === 'idle'
-
-  return (
-    <li className={`rounded-2xl border p-4 ${s.quiet || s.state === 'ended' ? 'opacity-55' : ''}`}
-        style={wants
-          ? { borderColor: `${AGENTS_ACCENT}99`, background: `${AGENTS_ACCENT}14`, boxShadow: `0 0 20px ${AGENTS_ACCENT}26` }
-          : { borderColor: 'rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.04)' }}>
-      <div className="flex items-start gap-3">
-        <span className={`mt-2 w-3 h-3 rounded-full shrink-0 ${s.state === 'working' && !s.quiet ? 'animate-pulse' : ''}`} style={{ background: DOT[s.state] }} />
-        <div className="min-w-0 flex-1">
-          <p className="text-[18px] font-semibold leading-snug text-white break-words">
-            {s.title ?? (s.remote || s.machine === 'cloud' ? 'Cloud thread' : 'Session')}
-            <span className="inline-flex items-center gap-1 ml-2 align-[2px] text-[12px] font-medium px-2 py-0.5 rounded-full bg-white/10 text-white/60">
-              <MachineIcon name={s.machine} remote={s.remote} />{placeName(s)}
-            </span>
-          </p>
-          <p className={`text-[16px] leading-snug mt-0.5 break-words ${wants || yourTurn ? 'font-semibold' : 'text-white/70'}`}
-             style={wants ? { color: '#ffb38f' } : yourTurn ? { color: YOUR_TURN } : undefined}>
-            {wants ? wantLine(s) : doingLine(s)}
-          </p>
-          <p className="text-[14px] text-white/45 leading-snug mt-0.5 tabular-nums">
-            {s.quiet ? `No signal for ${ago(now - s.lastEventAt)}` : clock}
-            {s.turns ? ` · ${s.turns} prompt${s.turns === 1 ? '' : 's'}` : ''}
-            {s.tools ? ` · ${s.tools} tool call${s.tools === 1 ? '' : 's'}` : ''}
-            {s.model ? ` · ${s.model.replace(/^claude-/, '')}` : ''}
-          </p>
-        </div>
-        {canDismiss && (
-          <button type="button" onClick={onDismiss} aria-label={`Dismiss ${s.title ?? s.project}`}
-            className="w-11 h-11 -mr-1 -mt-1 rounded-full bg-white/5 border border-hairline flex items-center justify-center text-white/60 active:scale-90 shrink-0">
-            <X size={18} />
-          </button>
-        )}
-      </div>
-      {s.prompts ? (
-        <div className="mt-1 ml-6">
-          <button type="button" onClick={() => setShowPrompts(v => !v)}
-            className="min-h-11 flex items-center gap-1.5 text-[14px] text-white/60 active:text-white/85">
-            {showPrompts ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-            <MessageSquareText size={15} />{s.prompts === 1 ? 'The prompt' : `The ${s.prompts} prompts`}
-          </button>
-          {showPrompts && <PromptList sessionKey={s.key} now={now} />}
-        </div>
-      ) : null}
-      {(running.length > 0 || done.length > 0) && (
-        <div className="mt-2 ml-6 pl-3 border-l" style={{ borderColor: `${AGENTS_ACCENT}40` }}>
-          {running.length > 0 && <ul>{running.map(a => <SubagentRow key={a.id} a={a} now={now} />)}</ul>}
-          {done.length > 0 && (
-            <>
-              <button type="button" onClick={() => setShowDone(v => !v)}
-                className="min-h-11 flex items-center gap-1.5 text-[14px] text-white/50 active:text-white/80">
-                {showDone ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                {done.length} finished
-              </button>
-              {showDone && <ul>{done.map(a => <SubagentRow key={a.id} a={a} now={now} />)}</ul>}
-            </>
-          )}
-        </div>
-      )}
-    </li>
-  )
-}
-
-function CopyLine({ label, text }: { label: string; text: string }) {
-  const [copied, setCopied] = useState(false)
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(text) } catch {
-      const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select()
-      try { document.execCommand('copy') } catch { /* nothing */ } ta.remove()
-    }
-    setCopied(true); setTimeout(() => setCopied(false), 1800)
-  }
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span className="text-[13px] uppercase tracking-widest text-white/40 font-semibold">{label}</span>
-      <div className="flex items-start gap-2">
-        <code className="selectable-text flex-1 min-w-0 text-[13px] leading-relaxed text-white/75 bg-black/50 border border-hairline rounded-xl p-3 break-all font-mono">{text}</code>
-        <button type="button" onClick={() => void copy()} aria-label={`Copy the ${label} command`}
-          className="w-12 h-12 rounded-xl bg-white/10 border border-hairline flex items-center justify-center shrink-0 active:scale-90">
-          {copied ? <Check size={18} className="text-emerald-300" /> : <Copy size={18} />}
-        </button>
-      </div>
-    </div>
-  )
-}
-
-function Setup({ open }: { open: boolean }) {
-  const [setup, setSetup] = useState<AgentsSetup | null>(null)
-  const [err, setErr] = useState<string | null>(null)
-  useEffect(() => {
-    if (!open || setup) return
-    let cancelled = false
-    fetchAgentsSetup().then(s => { if (!cancelled) setSetup(s) }).catch((e: Error) => { if (!cancelled) setErr(e.message) })
-    return () => { cancelled = true }
-  }, [open, setup])
-  if (!open) return null
-  return (
-    <div className="flex flex-col gap-4">
-      <p className="text-[16px] text-white/65 leading-relaxed">
-        Run this once on each computer that uses Claude Code. It adds a few hooks to Claude Code's settings
-        (your own are kept, with a backup beside them) that report each session's state here: the project,
-        the tool it is using, what it is waiting for, and the prompts typed into it. It also lets this screen send
-        prompts to Claude Code there (Ask Claude). Commands and file contents never leave the computer. To keep
-        a computer's prompts on it, or stop this screen sending it prompts, set "prompts" or "run" to false in
-        .touchsphere\agents.json in its home folder.
-      </p>
-      {err && <p className="text-[15px] text-red-300">Could not read the setup: {err}</p>}
-      {setup && (
-        <>
-          <CopyLine label="Windows (PowerShell)" text={setup.windows} />
-          <CopyLine label="Mac or Linux" text={setup.unix} />
-          <p className="text-[14px] text-white/45 leading-relaxed">
-            Needs Node (Claude Code already has it). New sessions start reporting; sessions already open report from their next restart.
-          </p>
-        </>
-      )}
-    </div>
-  )
-}
-
 export function AgentsExpanded({ agents }: { agents: AgentsState }) {
-  const { view, error, now, dismiss, forget } = agents
-  const [showSetup, setShowSetup] = useState(false)
+  const { view, offline, now, dismiss, forget } = agents
+  const chats = useClaudeChats()
+  const threads = useProjectThreads()
+  const { logs } = useAgentLogs()
+  // null = nobody has touched it: open only while no computer has ever reported.
+  const [connect, setConnect] = useState<boolean | null>(null)
+  const connectRef = useRef<HTMLElement | null>(null)
+
   const machines = view?.machines ?? []
-  const empty = machines.length === 0
-  const projects = byProject(view)
-  const t = view?.totals
-  const waiting = needsYou(view)
-  const claude = useClaudeJobs(true)
-  const promptLogs = usePromptLogs(true)
-  const [asking, setAsking] = useState(false)
-  const liveKeys = new Set(machines.flatMap(m => m.sessions.map(s => s.key)))
+  const never = !!view && machines.length === 0 && !view.seen
+  const connectOpen = connect ?? never
+  const openConnect = () => {
+    setConnect(true)
+    // After the section has opened, so the scroll lands on its final place.
+    window.setTimeout(() => scrollToInPanel(connectRef.current), 60)
+  }
+
+  // The chats follow their own SSE frame, and a frame lost while the server
+  // restarted is lost for good: a chat would say "Claude is working" for ever.
+  // The board is re-read on a clock and counts the chats too, so when the two
+  // still disagree after a few seconds the list is read again, once.
+  const brief = view?.jobs
+  const drift = !!brief && chats.loaded && !offline
+    && (brief.running !== chats.jobs.filter(j => j.state === 'running').length
+      || brief.queued !== chats.jobs.filter(j => j.state === 'queued').length)
+  const reloadChats = chats.reload
+  useEffect(() => {
+    if (!drift) return
+    const t = window.setTimeout(reloadChats, 4000)
+    return () => window.clearTimeout(t)
+  }, [drift, reloadChats])
+
+  const { head, rest } = summary(view, offline)
+  // Not "ended": still on the board, or already shown as a chat.
+  const shownElsewhere = new Set<string>([
+    ...machines.flatMap(m => m.sessions.map(s => s.key)),
+    ...chats.jobs.flatMap(j => (j.sessionKey ? [j.sessionKey] : [])),
+  ])
+  // A project thread's session is drawn as its thread's row, not a second time under its folder.
+  const asThreads = threadSessionKeys(threads.view?.threads, view)
+  const onBoard = boardSessions(view).length - asThreads.size
 
   return (
-    <div className="relative flex flex-col gap-4 p-4 pt-20 w-full max-w-[900px] mx-auto">
-      <header className="flex items-end gap-3 px-1">
-        <div className="min-w-0">
-          <span className="text-[13px] font-semibold uppercase tracking-[0.18em]" style={{ color: AGENTS_ACCENT }}>Claude agents</span>
-          <h2 className="text-[26px] font-bold font-display text-white leading-tight">
-            {!view ? (error ? 'Server offline' : 'Loading…')
-              : waiting.length ? `${waiting.length} need${waiting.length === 1 ? 's' : ''} you`
-              : t && t.yourTurn ? `${t.yourTurn} waiting for your reply`
-              : t && t.working ? `${t.working} working`
-              : empty ? (view.seen ? 'All quiet' : 'Not set up yet') : 'All quiet'}
-          </h2>
-        </div>
-        {!asking && (
-          <button type="button" onClick={() => setAsking(true)}
-            className="ml-auto min-h-12 px-4 rounded-full font-semibold text-[15px] text-black flex items-center gap-2 active:scale-95 shrink-0"
-            style={{ background: AGENTS_ACCENT }}>
-            <Send size={17} />Ask Claude
-          </button>
-        )}
+    <div className="relative flex flex-col gap-5 p-4 pt-20 w-full max-w-[900px] mx-auto">
+      <header className="flex flex-col gap-0.5 px-1">
+        <span className="text-[14px] font-semibold uppercase tracking-[0.18em]" style={{ color: AGENTS_ACCENT }}>Claude</span>
+        <h2 className="text-[26px] font-bold font-display text-white leading-tight">{head}</h2>
+        {rest && <p className="text-[16px] text-white/60 leading-snug tabular-nums">{rest}</p>}
       </header>
 
-      {asking && <AskClaude runners={claude.runners} now={now} onSend={claude.create} onClose={() => setAsking(false)} />}
-      <JobsSection jobs={claude.jobs} now={now} onCancel={id => void claude.cancel(id)} onRemove={id => void claude.remove(id)} />
+      {view && <AskClaude machines={machines} now={now} onConnect={openConnect} />}
 
-      {t && projects.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {([['Need you', t.waiting, AGENTS_ACCENT], ['Your turn', t.yourTurn ?? 0, YOUR_TURN], ['Working', t.working, '#fdba74'], ['Subagents', t.subagents, '#fcd34d']] as const).map(([label, n, c]) => (
-            <div key={label} className="rounded-2xl bg-white/5 border border-hairline px-3 py-2.5">
-              <span className="block text-[28px] font-bold font-display tabular-nums leading-none" style={{ color: n ? c : 'rgba(255,255,255,0.35)' }}>{n}</span>
-              <span className="block text-[14px] text-white/55 mt-1">{label}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      <ChatsSection chats={chats.chats} error={chats.error} onRetry={chats.reload} machines={machines} now={now} />
 
-      {projects.map(p => (
-        <section key={p.project} className="flex flex-col gap-2">
-          <h3 className="flex items-center gap-2 px-1 text-[15px] font-semibold text-white/80">
-            <Folder size={17} className="text-white/50" />
-            <span className="min-w-0 break-words">{p.project}</span>
-            <span className="ml-auto shrink-0 text-[13px] font-normal tabular-nums text-white/45">
-              {[p.waiting ? `${p.waiting} need${p.waiting === 1 ? 's' : ''} you` : '', p.yourTurn ? `${p.yourTurn} your turn` : '', p.working ? `${p.working} working` : '']
-                .filter(Boolean).join(' · ') || `${p.sessions.length} session${p.sessions.length === 1 ? '' : 's'}`}
-            </span>
-          </h3>
-          <ul className="flex flex-col gap-2">
-            {p.sessions.map(s => <SessionRow key={s.key} s={s} now={now} onDismiss={() => void dismiss(s.key)} />)}
-          </ul>
-        </section>
-      ))}
+      {view && <ThreadsSection threads={threads} view={view} now={now} onDismiss={dismiss} />}
 
-      <RecentPrompts logs={promptLogs} liveKeys={liveKeys} now={now} />
+      {view && <SessionsSection view={view} now={now} onDismiss={dismiss} hide={asThreads} />}
 
-      {machines.length > 0 && (
-        <section className="flex flex-col gap-1.5">
-          <h3 className="px-1 text-[13px] uppercase tracking-widest text-white/40 font-semibold">Reporting</h3>
-          <ul className="flex flex-col rounded-2xl bg-white/[0.03] border border-hairline divide-y divide-white/5">
-            {machines.map(m => (
-              <li key={m.machine} className="flex items-center gap-2.5 px-4 min-h-12">
-                <MachineIcon name={m.machine} remote={m.sessions.some(s => s.remote)} />
-                <span className="text-[15px] text-white/75">{m.machine === 'cloud' ? 'Cloud (project threads, claude.ai/code)' : m.machine}</span>
-                <span className="ml-auto text-[13px] text-white/40 tabular-nums">
-                  {m.sessions.length ? `${m.sessions.length} session${m.sessions.length === 1 ? '' : 's'} · ` : 'no session open · '}
-                  {ago(now - m.lastEventAt)}{ago(now - m.lastEventAt) === 'just now' ? '' : ' ago'}
-                </span>
-                {m.sessions.length === 0 && (
-                  <button type="button" onClick={() => void forget(m.machine)} aria-label={`Forget ${m.machine}`}
-                    className="shrink-0 min-h-10 px-3 rounded-full bg-white/5 border border-hairline text-[13px] text-white/60">
-                    Forget
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {view && empty && !showSetup && (
+      {view && onBoard === 0 && (
         <p className="text-[16px] text-white/55 leading-relaxed px-1">
-          {view.seen
-            ? 'No Claude Code session has reported in the last few hours.'
-            : 'No computer is reporting yet. Connect one below and its Claude Code sessions, and the subagents they start, appear here as they work.'}
+          {never
+            ? 'No computer is reporting yet. Connect one below and its Claude Code sessions, and the subagents they start, appear here as they work.'
+            : 'No Claude Code session is open on a computer that reports here.'}
         </p>
       )}
 
-      <section className="rounded-2xl bg-white/[0.03] border border-hairline">
-        <button type="button" onClick={() => setShowSetup(v => !v)}
-          className="w-full min-h-14 px-4 flex items-center gap-2 text-[16px] font-semibold text-white/80">
-          {showSetup || (view && empty && !view.seen) ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-          Connect a computer
-        </button>
-        <div className="px-4 pb-4">
-          <Setup open={showSetup || (!!view && empty && !view.seen)} />
-        </div>
-      </section>
+      <EndedSection logs={logs} hide={shownElsewhere} now={now} />
+
+      {view && (
+        <ComputersSection machines={machines} now={now} onForget={forget}
+          connectOpen={connectOpen} onConnectToggle={() => setConnect(!connectOpen)}
+          onConnect={openConnect} connectRef={connectRef} />
+      )}
     </div>
   )
 }
