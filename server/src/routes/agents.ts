@@ -81,7 +81,7 @@ function sanitize(b: Record<string, unknown>, machineQ: unknown): AgentEvent | n
 }
 
 // POST /api/agents/event — from a reporter (or an http hook). Token required.
-router.post('/event', (req: Request, res: Response) => {
+function postEvent(req: Request, res: Response): void {
   const auth = req.header('authorization')
   const given = req.header('x-agents-token') ?? (auth?.startsWith('Bearer ') ? auth.slice(7) : undefined)
   if (!tokenOk(given)) { res.status(401).json({ error: 'bad agents token' }); return }
@@ -89,7 +89,8 @@ router.post('/event', (req: Request, res: Response) => {
   if (!ev) { res.status(400).json({ error: 'session_id and hook_event_name are required' }); return }
   ingest(ev)
   res.json({ ok: true, machine: ev.machine })
-})
+}
+router.post('/event', postEvent)
 
 // GET /api/agents → the board.
 router.get('/', (_req: Request, res: Response) => {
@@ -127,13 +128,26 @@ router.get('/setup', (req: Request, res: Response) => {
 // The two files the setup commands download. Same relative place in the repo
 // (src/routes → ../../../scripts) and in the image (dist/routes → /app/scripts).
 const SCRIPTS_DIR = path.resolve(__dirname, '../../../scripts/agents')
-for (const name of ['install.cjs', 'agents-report.cjs', 'agents-watch.cjs']) {
-  router.get(`/${name}`, (_req: Request, res: Response) => {
+function serveScript(name: string) {
+  return (_req: Request, res: Response): void => {
     const file = path.join(SCRIPTS_DIR, name)
     if (!fs.existsSync(file)) { res.status(404).json({ error: `${name} is not in this build` }); return }
     res.setHeader('Cache-Control', 'no-store')
     res.type('application/javascript').sendFile(file)
-  })
+  }
 }
+for (const name of ['install.cjs', 'agents-report.cjs', 'agents-watch.cjs']) router.get(`/${name}`, serveScript(name))
+
+/**
+ * The PUBLIC half, for AGENTS_FUNNEL_PORT: a listener that Tailscale Funnel
+ * publishes to the internet so Claude Code sessions in Anthropic's cloud
+ * (claude.ai/code, project threads), which cannot reach the tailnet, can still
+ * report. It carries the token-checked event post and the two scripts a cloud
+ * setup downloads, and nothing else: no board, no setup (which prints the
+ * token), no dismiss or forget.
+ */
+export const agentsPublicRouter = Router()
+agentsPublicRouter.post('/event', postEvent)
+for (const name of ['install.cjs', 'agents-report.cjs']) agentsPublicRouter.get(`/${name}`, serveScript(name))
 
 export default router

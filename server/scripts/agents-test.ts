@@ -67,8 +67,10 @@ async function main(): Promise<void> {
   const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-agents-cache-'))
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-agents-home-'))
   const port = SERVE ? 3001 : await freePort()
+  const pubPort = await freePort()
   const base = `http://127.0.0.1:${port}`
-  const server = await boot({ CACHE_DIR: cache, OPENWEATHER_API_KEY: 'x', OLLAMA_URL: 'http://127.0.0.1:9', AGENTS_PUBLIC_URL: base }, port)
+  const pub = `http://127.0.0.1:${pubPort}`
+  const server = await boot({ CACHE_DIR: cache, OPENWEATHER_API_KEY: 'x', OLLAMA_URL: 'http://127.0.0.1:9', AGENTS_PUBLIC_URL: base, AGENTS_FUNNEL_PORT: String(pubPort) }, port)
 
   const view = async () => (await (await fetch(`${base}/api/agents`)).json()) as View
   const session = async (id: string, machine = 'test-box') =>
@@ -225,6 +227,20 @@ async function main(): Promise<void> {
     check('…leaving the computer listed', (await view()).machines.some(m => m.machine === 'test-box'))
     const gone = await fetch(`${base}/api/agents/machines/test-box`, { method: 'DELETE' })
     check('a computer can be forgotten', gone.ok && !(await view()).machines.some(m => m.machine === 'test-box'))
+
+    console.log('\nThe public, events-only listener (for Tailscale Funnel)')
+    const pubPost = (t: string) => fetch(`${pub}/api/agents/event`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-agents-token': t },
+      body: JSON.stringify({ v: 1, ts: Date.now(), machine: 'cloud', session_id: 'C1', hook_event_name: 'SessionStart', cwd: '/home/user/x', remote: true }),
+    })
+    check('takes an event with the token', (await pubPost(token)).ok && !!(await session('C1', 'cloud')))
+    check('refuses an event without it', (await pubPost('nope')).status === 401)
+    check('serves the reporter', (await fetch(`${pub}/api/agents/agents-report.cjs`)).ok)
+    for (const p of ['/api/agents', '/api/agents/setup', '/api/agents/sessions/x', '/api/weather', '/', '/api/system/version']) {
+      const r = await fetch(`${pub}${p}`, { method: p.includes('sessions') ? 'DELETE' : 'GET' })
+      check(`answers nothing else (${p} → ${r.status})`, r.status === 404)
+    }
+    await fetch(`${base}/api/agents/machines/cloud`, { method: 'DELETE' })
 
     if (SERVE) {
       fleet(token, base)
