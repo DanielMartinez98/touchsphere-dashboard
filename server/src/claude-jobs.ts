@@ -261,6 +261,11 @@ function sweep(now: number): void {
   }
 }
 
+/** Is this session, on this computer, one of the chats sent from the dashboard? (The list of a computer's conversations leaves those to Chats.) */
+export function isChatSession(machine: string, sessionId: string): boolean {
+  return all().some(j => j.sessionId === sessionId && sameMachine(j.machine, machine))
+}
+
 /** Every chat turn, newest first, without the long texts. */
 export function jobsView(): { jobs: ClaudeJob[] } {
   sweep(Date.now())

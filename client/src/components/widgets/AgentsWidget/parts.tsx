@@ -19,9 +19,10 @@ export function Chevron({ open, size = 20 }: { open: boolean; size?: number }) {
 
 export function SectionTitle({ children, aside }: { children: React.ReactNode; aside?: React.ReactNode }) {
   return (
-    <h3 className="flex items-baseline gap-3 px-1 text-[14px] uppercase tracking-[0.14em] text-white/50 font-semibold">
+    // On a phone the aside goes under the title when the two do not fit on one line.
+    <h3 className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-1 text-[14px] uppercase tracking-[0.14em] text-white/50 font-semibold">
       <span className="min-w-0">{children}</span>
-      {aside ? <span className="ml-auto shrink-0 normal-case tracking-normal font-normal text-white/45 tabular-nums">{aside}</span> : null}
+      {aside ? <span className="ml-auto min-w-0 text-right normal-case tracking-normal font-normal text-white/45 tabular-nums">{aside}</span> : null}
     </h3>
   )
 }

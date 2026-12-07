@@ -12,11 +12,12 @@ import os from 'os'
 import fs from 'fs'
 import path from 'path'
 import { Router, type NextFunction, type Request, type Response } from 'express'
-import { agentsToken, agentsSeen, agentsView, dismissSession, forgetMachine, ingest, scriptRvs, tokenOk, SCRIPTS_DIR, SCRIPT_NAMES } from '../agents'
+import { agentsToken, agentsSeen, agentsView, dismissSession, forgetMachine, ingest, knownMachineName, scriptRvs, tokenOk, SCRIPTS_DIR, SCRIPT_NAMES } from '../agents'
+import { conversationsView, putConversations, setChatSessionCheck } from '../agents-conversations'
 import type { AgentEvent, ClaimBody, MachineCaps } from '../agents-core'
 import { conversationLog, conversationLogs, forgetLog, MAX_PROMPT_CHARS, MAX_SAID_CHARS } from '../agents-prompts'
 import { putThreadList, removeThread, threadsView } from '../agents-threads'
-import { cancelJob, claimJob, createJob, deleteJob, downloadPrompt, finishJob, getJob, jobsView, progressJob, replyJob, retryJob, seenJob, NoSuchJob, type NewJob } from '../claude-jobs'
+import { cancelJob, claimJob, createJob, deleteJob, downloadPrompt, finishJob, getJob, isChatSession, jobsView, progressJob, replyJob, retryJob, seenJob, NoSuchJob, type NewJob } from '../claude-jobs'
 import { arrQueue, qbitEnabled, stackDownloadHealth, torrents, torrentTrackers, torrentProperties } from '../media-stack'
 import { diagnose } from '../downloads'
 
@@ -46,7 +47,7 @@ function hostnameOf(v: string | undefined): string {
 
 function browserGuard(req: Request, res: Response, next: NextFunction): void {
   // The token routes prove themselves, and the scripts are public by design.
-  if (OPEN_PATHS.has(req.path) || TOKEN_JOB_PATH.test(req.path) || (req.method === 'POST' && req.path === '/threads')) { next(); return }
+  if (OPEN_PATHS.has(req.path) || TOKEN_JOB_PATH.test(req.path) || (req.method === 'POST' && (req.path === '/threads' || req.path === '/conversations'))) { next(); return }
   const site = (req.header('sec-fetch-site') ?? '').toLowerCase()
   const origin = req.header('origin')
   const own = new Set([req.header('host'), process.env['AGENTS_PUBLIC_URL'], process.env['PUBLIC_URL']].map(hostnameOf).filter(Boolean))
@@ -247,9 +248,26 @@ router.get('/threads', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store')
   res.json(threadsView())
 })
-// DELETE /api/agents/threads/:id — take one off by hand (the next list brings it back if it is still open).
+// DELETE /api/agents/threads/:id — take one off by hand (it comes back when something happens in it).
 router.delete('/threads/:id', (req: Request, res: Response) => {
   res.json({ ok: removeThread(String(req.params['id'] ?? '')) })
+})
+
+// Every conversation on a computer, not only the ones open now
+// (agents-conversations.ts). Its watcher posts the whole list with the token
+// when it changes; the screens read it.
+setChatSessionCheck(isChatSession)
+router.post('/conversations', (req: Request, res: Response) => {
+  if (!authorized(req, res)) return
+  const b = (req.body ?? {}) as Record<string, unknown>
+  const machine = machineName(b['machine'])
+  if (!machine) { res.status(400).json({ error: 'machine is required' }); return }
+  try { res.json(putConversations(knownMachineName(machine) ?? machine, b)) }
+  catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : String(err) }) }
+})
+router.get('/conversations', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json(conversationsView())
 })
 
 // Chats (claude-jobs.ts): prompts the dashboard sends to Claude Code on a

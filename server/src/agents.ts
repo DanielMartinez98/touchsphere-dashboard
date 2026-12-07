@@ -12,10 +12,11 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { broadcast } from './routes/system'
+import { flushConversations, forgetConversations } from './agents-conversations'
 import { flushLog, forgetMachineLogs, logCount, noteEntry, noteTitle } from './agents-prompts'
-import { flushThreads, noteThreadLive, noteThreadResolved, onThreadsChange, threadsBrief, type ThreadState } from './agents-threads'
+import { dropSessionLinks, flushThreads, noteThreadLive, noteThreadResolved, onThreadsChange, threadsBrief, type ThreadState } from './agents-threads'
 import {
-  applyClaim, applyEvent, canonMachine, cleanPrompt, findMachine, heardAt, linkJob, machineStatus, newStore, noteMachine, sweepAndView, CONNECTED_EVENT,
+  applyClaim, applyEvent, canonMachine, cleanPrompt, findMachine, heardAt, inCloud, linkJob, machineStatus, newStore, noteMachine, sweepAndView, CONNECTED_EVENT,
   type AgentEvent, type AgentSession, type AgentsView, type ClaimBody, type JobsBrief, type KnownMachine, type MachineStatus, type ScriptRvs,
 } from './agents-core'
 
@@ -139,6 +140,10 @@ function load(): void {
     // A store saved before machines were kept: every machine with a session is known.
     for (const s of store.sessions.values()) if (!findMachine(store, s.machine)) noteMachine(store, s.machine, s.lastEventAt)
   } catch { /* first boot */ }
+  // Saved while a session on a computer could still be taken for a project
+  // thread: it is a session of its own, and the thread's row lets go of it.
+  for (const s of store.sessions.values()) if (!inCloud(s)) { delete s.thread; delete s.threadDone }
+  dropSessionLinks(key => { const s = store.sessions.get(key); return !s ? 'missing' : inCloud(s) && s.thread ? 'keep' : 'wrong' })
 }
 
 /** Load, and bring the served scripts' versions up to date: every way in starts here. */
@@ -380,9 +385,16 @@ export function forgetMachine(name: string): boolean {
   let had = store.machines.delete(id)
   for (const [key, s] of store.sessions) if (s.machine.toLowerCase() === id) { store.sessions.delete(key); store.launches.delete(key); had = true }
   forgetMachineLogs(name)
+  if (forgetConversations(name)) had = true
   jobsHooks?.forgetMachine(name)
   if (had) changed()
   return had
+}
+
+/** The name a computer is listed under, however its script spelled it; undefined when it never reported. */
+export function knownMachineName(name: string): string | undefined {
+  ready()
+  return findMachine(store, name)?.name
 }
 
 /** Has any machine ever reported? Decides "not set up" against "all quiet". */
@@ -424,5 +436,6 @@ export function flushAgents(): void {
   if (saveTimer || softDirty) save()
   flushLog()
   flushThreads()
+  flushConversations()
   jobsHooks?.flush()
 }

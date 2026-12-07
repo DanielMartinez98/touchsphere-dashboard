@@ -24,7 +24,7 @@ import { removeAgentLog, useAgentLog, type LogSummary } from '../../../hooks/use
 import { Chevron, Chip, ClampText, Problem, SectionTitle, TwoTap } from './parts'
 import { messageOf } from './util'
 
-const QUIET_BTN = 'min-h-11 px-4 rounded-full bg-white/5 border border-hairline text-[15px] text-white/75 flex items-center gap-2 active:scale-95 disabled:opacity-50'
+export const QUIET_BTN = 'min-h-11 px-4 rounded-full bg-white/5 border border-hairline text-[15px] text-white/75 flex items-center gap-2 active:scale-95 disabled:opacity-50'
 const LINK_BTN = 'min-h-11 flex items-center gap-1.5 text-[15px] text-white/60 active:text-white/85 text-left'
 
 function PlaceIcon({ name, size = 15 }: { name: string; size?: number }) {
@@ -37,7 +37,7 @@ function PlaceIcon({ name, size = 15 }: { name: string; size?: number }) {
 const ENTRIES = 6
 
 /** What was asked and what Claude answered, oldest first: the last few, the rest behind "Show earlier". */
-function Conversation({ sessionKey, now }: { sessionKey: string; now: number }) {
+export function Conversation({ sessionKey, now }: { sessionKey: string; now: number }) {
   const { log, error } = useAgentLog(sessionKey)
   const [shown, setShown] = useState(ENTRIES)
   if (!log) return error ? <Problem>{error}</Problem> : <p className="text-[15px] text-white/50">Loading the conversation…</p>

@@ -53,6 +53,9 @@ function config() {
   }
 }
 
+/** This session runs in Claude's cloud (claude.ai/code, a project thread), not on a computer. */
+const CLOUD = process.env.CLAUDE_CODE_REMOTE === 'true'
+
 const str = (v, max) => (typeof v === 'string' && v ? v.slice(0, max) : undefined)
 const base = p => (typeof p === 'string' && p ? p.split(/[\\/]/).filter(Boolean).pop() : undefined)
 
@@ -103,7 +106,9 @@ function trim(h, cfg) {
       if (cfg.prompts && typeof h.prompt === 'string' && h.prompt.trim()) out.prompt = h.prompt.trim().slice(0, 8000)
       // A project thread's turn starts with a wake that names the thread: its id
       // (never the wake's text) lets the dashboard list this session as that thread.
-      if (typeof h.prompt === 'string') { const t = /<thread\s+ts="(cmsg_[A-Za-z0-9]{8,80})"/.exec(h.prompt.slice(0, 20000)); if (t) out.thread = t[1] }
+      // Only in the cloud: a session on a computer that a thread handed work to
+      // (Remote Control) is given the same wake, and it is not the thread.
+      if (CLOUD && typeof h.prompt === 'string') { const t = /<thread\s+ts="(cmsg_[A-Za-z0-9]{8,80})"/.exec(h.prompt.slice(0, 20000)); if (t) out.thread = t[1] }
       break
     case 'PreToolUse': case 'PostToolUse': case 'PostToolUseFailure': case 'PermissionRequest': case 'PermissionDenied': {
       out.tool_name = str(h.tool_name, 80)
@@ -123,7 +128,7 @@ function trim(h, cfg) {
       }
       if (ev === 'PostToolUseFailure') out.is_interrupt = h.is_interrupt === true || undefined
       // A project thread resolving (or reopening) itself: which way, so its row leaves the list of open threads.
-      if (/(^|__)set_thread_resolved$/.test(h.tool_name || '') && h.tool_input && typeof h.tool_input.resolved === 'boolean') out.thread_resolved = h.tool_input.resolved
+      if (CLOUD && /(^|__)set_thread_resolved$/.test(h.tool_name || '') && h.tool_input && typeof h.tool_input.resolved === 'boolean') out.thread_resolved = h.tool_input.resolved
       break
     }
     case 'Notification':

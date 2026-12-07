@@ -413,6 +413,11 @@ function unwrap(text: string): string {
   let t = text
   const msg = /<message\b[^>]*>([\s\S]*?)<\/message>/i.exec(t)
   if (msg) t = msg[1]
+  else {
+    // A message passed on by a project's coordinator: the person's own words are the cited ones.
+    const cited = [...t.matchAll(/<cited\b[^>]*>([\s\S]*?)<\/cited>/gi)].map(m => m[1]).find(c => letters(c) >= 3)
+    if (cited) t = cited
+  }
   // A prompt cut at its length limit can end inside a reminder: then to the end.
   t = t.replace(/<system-reminder\b[^>]*>[\s\S]*?(?:<\/system-reminder>|$)/gi, '\n')
   t = t.replace(/<\/?[a-zA-Z][\w:.-]*(?:\s[^<>]*)?\/?>/g, ' ')
@@ -421,6 +426,8 @@ function unwrap(text: string): string {
 }
 
 const WRAPPED = /<(?:wake|message|coordinator-relay|relay|cited|session-context|system-reminder|system-note|project-memory)\b/i
+/** Sentences the harness writes round a message it passes on: never what anybody asked for. */
+const HARNESS_LINE = /^\s*(?:A message from this project.s coordinator session\b|The messages? below (?:are|is|was) |The note below was written by |User messages are copied verbatim\b)/i
 
 /**
  * A prompt as the conversation log shows it: all of what the person wrote,
@@ -450,6 +457,7 @@ function wordCut(line: string, max: number): string {
 export function cleanLine(text: string, max: number, minLetters = 1, markdown = true): string | undefined {
   if (typeof text !== 'string') return undefined
   for (const raw of unwrap(text).split(/\r?\n/)) {
+    if (HARNESS_LINE.test(raw)) continue
     let l = raw
     if (markdown) l = l.replace(/\*\*|`/g, '').replace(/^\s*(?:(?:#{1,6}|>|[-*+•]|\d{1,3}[.)])\s+)+/, '')
     l = l.replace(/\s+/g, ' ').trim()
@@ -524,7 +532,7 @@ const LATE_WINDOW_MS = 3000
 const SAID_ON_BOARD = 400
 const normId = (id?: string) => (id ?? '').replace(/^agent-/, '')
 
-const project = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).pop() ?? ''
+export const project = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).pop() ?? ''
 const NEEDS_USER: Record<string, WaitKind> = { AskUserQuestion: 'question', ExitPlanMode: 'plan' }
 /**
  * A project thread (a cloud session in a Claude project) asks with a decision
@@ -706,8 +714,13 @@ export function applyEvent(store: Store, ev: AgentEvent, now: number): AgentSess
   if (ev.entrypoint && !ev.agent_id) s.entrypoint = ev.entrypoint
   if (ev.remote) s.remote = true
   if (ev.job) { s.jobId = ev.job; setTitle(s, givenTitle(ev.job_title), 'job') }
-  if (ev.thread && !ev.agent_id) s.thread = ev.thread
-  if (!ev.agent_id) {
+  // Only a session in Claude's cloud can BE a project thread. A session on a
+  // computer that a thread handed its message to (Remote Control) starts with
+  // the same wake, and used to be taken for the thread: its own Stop then read
+  // as "the thread replied, your turn" while the thread was still working.
+  if (!inCloud(s)) { delete s.thread; delete s.threadDone }
+  else if (ev.thread && !ev.agent_id) s.thread = ev.thread
+  if (!ev.agent_id && inCloud(s)) {
     // A thread that resolved itself is finished, whatever its turn still does
     // after that call; the person's next message opens it again.
     if (name === 'PostToolUse' && ev.thread_resolved !== undefined) { if (ev.thread_resolved) s.threadDone = true; else delete s.threadDone }
@@ -910,6 +923,11 @@ export interface AgentsView {
 }
 
 const ORDER: SessionState[] = ['waiting', 'error', 'working', 'background', 'idle', 'ended']
+
+/** Runs in Claude's cloud (a project thread, claude.ai/code), not on a computer. */
+export function inCloud(s: Pick<AgentSession, 'remote' | 'machine'>): boolean {
+  return !!s.remote || s.machine.toLowerCase() === 'cloud'
+}
 
 function sourceOf(s: AgentSession): SessionSource | undefined {
   if (s.jobId) return 'chat'

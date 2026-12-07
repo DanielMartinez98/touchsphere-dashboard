@@ -25,10 +25,12 @@ import {
   type AgentsState, type AgentsView,
 } from '../../../hooks/useAgents'
 import { useAgentLogs, useClaudeChats } from '../../../hooks/useClaudeChats'
+import { conversationKeys, useConversations } from '../../../hooks/useConversations'
 import { useProjectThreads } from '../../../hooks/useProjectThreads'
 import { AskClaude } from './AskClaude'
 import { ChatsSection } from './Chats'
 import { ComputersSection } from './Computers'
+import { ConversationsSection } from './Conversations'
 import { EndedSection, SessionsSection } from './Sessions'
 import { ThreadsSection } from './Threads'
 import { scrollToInPanel } from './util'
@@ -154,6 +156,7 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
   const { view, offline, now, dismiss, forget } = agents
   const chats = useClaudeChats()
   const threads = useProjectThreads()
+  const conv = useConversations()
   const { logs } = useAgentLogs()
   // null = nobody has touched it: open only while no computer has ever reported.
   const [connect, setConnect] = useState<boolean | null>(null)
@@ -188,6 +191,8 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
   const shownElsewhere = new Set<string>([
     ...machines.flatMap(m => m.sessions.map(s => s.key)),
     ...chats.jobs.flatMap(j => (j.sessionKey ? [j.sessionKey] : [])),
+    // A computer that sends its whole list shows its ended sessions there, messages included.
+    ...conversationKeys(conv),
   ])
   // A project thread's session is drawn as its thread's row, not a second time under its folder.
   const asThreads = threadSessionKeys(threads.view?.threads, view)
@@ -216,6 +221,8 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
             : 'No Claude Code session is open on a computer that reports here.'}
         </p>
       )}
+
+      {view && <ConversationsSection conv={conv} view={view} logs={logs} now={now} />}
 
       <EndedSection logs={logs} hide={shownElsewhere} now={now} />
 
