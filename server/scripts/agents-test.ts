@@ -350,10 +350,37 @@ process.stdin.on('data', d => { t += d }).on('end', () => {
     const old = path.join(projects, 'old-3333.jsonl')
     fs.writeFileSync(old, line({ sessionId: 'old-3333', type: 'user', message: { role: 'user', content: 'hi' } }))
     fs.utimesSync(old, new Date(Date.now() - 8 * 3_600_000), new Date(Date.now() - 8 * 3_600_000))
-    const dry = spawnSync(process.execPath, [watchScript, '--dry-run'], { env: watchEnv(), encoding: 'utf8' })
+    // The Claude app's own records, as it keeps them on a computer: one per
+    // conversation in its sidebar, whether or not that conversation is open.
+    const appDir = path.join(home, 'claude-app')
+    const recDir = path.join(appDir, 'claude-code-sessions', 'aaaa-1', 'bbbb-2')
+    fs.mkdirSync(recDir, { recursive: true })
+    const HOUR = 3_600_000, DAY = 24 * HOUR
+    const appRec = (name: string, o: Record<string, unknown>) => fs.writeFileSync(path.join(recDir, `local_${name}.json`), JSON.stringify({ sessionId: `local_${name}`, isArchived: false, ...o }))
+    appRec('marbles', { cliSessionId: W, cwd: '/home/daniel/canicas/.wt', originCwd: '/home/daniel/canicas', title: 'Build the marble game', createdAt: Date.now() - 3 * DAY, lastActivityAt: Date.now() - 60_000,
+      completedTurns: 4, postTurnSummary: { status_category: 'blocked', needs_action: 'Pick the art style for the marbles' } })
+    appRec('shaders', { cliSessionId: 'old-3333', cwd: '/home/daniel/canicas', title: 'Old chat about shaders', createdAt: Date.now() - 9 * HOUR, lastActivityAt: Date.now() - 8 * HOUR, completedTurns: 2, postTurnSummary: { status_category: 'completed' } })
+    appRec('helper', { cliSessionId: 'helper-4444', cwd: '/home/daniel', title: 'Local session (from a project)', lastActivityAt: Date.now() - 2 * HOUR, remoteControlSpawn: { ccrSessionId: 'cse_01XXXXXXXXXXXXXXXXXXXXXX', projectThreadChild: true } })
+    appRec('away', { cliSessionId: 'archived-5555', cwd: '/home/daniel/canicas', title: 'Put away in the app', lastActivityAt: Date.now() - HOUR, isArchived: true })
+    const sessFile = (id: string, ageMs: number, first: string) => {
+      const f = path.join(projects, `${id}.jsonl`)
+      fs.writeFileSync(f, JSON.stringify({ sessionId: id, cwd: '/home/daniel/canicas', timestamp: new Date(Date.now() - ageMs).toISOString(), isSidechain: false, type: 'user', message: { role: 'user', content: first } }) + '\n')
+      fs.utimesSync(f, new Date(Date.now() - ageMs), new Date(Date.now() - ageMs))
+    }
+    sessFile('term-6666', 3 * DAY, 'a secret question typed in a terminal')
+    sessFile('archived-5555', HOUR, 'hi')
+    sessFile('ancient-7777', 70 * DAY, 'hi')
+    const APP = { TS_AGENTS_APP_DIRS: appDir, TS_AGENTS_CONV_MS: '1500' }
+    interface Conv { id: string; title: string; titleFrom: string; cwd?: string; project: string; source: string; helper?: boolean; state?: string; want?: string; turns?: number; createdAt?: number; lastAt: number }
+    interface Convs { machines: { machine: string; at: number; rows: Conv[] }[] }
+    const convs = () => getJson<Convs>('/api/agents/conversations')
+    const convOf = async (machine: string) => (await convs()).machines.find(m => m.machine === machine)
+    const dry = spawnSync(process.execPath, [watchScript, '--dry-run'], { env: watchEnv(APP), encoding: 'utf8' })
     check('a dry run says what it would send, and no prompt or command is in it', dry.stdout.includes('"PreToolUse"') && !dry.stdout.includes('secret'), dry.stdout + dry.stderr)
+    check('…including the list of every conversation on the computer, by name', dry.stdout.includes('{"conversations":[') && dry.stdout.includes('Build the marble game') && dry.stdout.includes('old-3333'), dry.stdout.slice(-1500))
+    check('before a computer has sent its list there is none', (await convs()).machines.length === 0)
     // "run" off for this one: it reads the files and says what it is, and may be handed no chat.
-    const watcher = spawn(process.execPath, [watchScript], { env: watchEnv({ TS_AGENTS_RUN: '0' }), stdio: 'ignore' })
+    const watcher = spawn(process.execPath, [watchScript], { env: watchEnv({ TS_AGENTS_RUN: '0', ...APP }), stdio: 'ignore' })
     try {
       await until(async () => !!(await session(W)))
       let w = await session(W)
@@ -379,10 +406,26 @@ process.stdin.on('data', d => { t += d }).on('end', () => {
       check('once the hooks report a session, its file neither counts a turn nor ends one', w?.state === 'working' && w.turns === turns, JSON.stringify(w))
       // …but a Stop hook is sometimes lost, and then the file is the only thing that knows the turn ended.
       check('…until the hooks have stayed silent: then the turn the file saw end is over', await until(async () => (await session(W))?.state === 'idle', LOST_HOOK_MS + 6000) && (await session(W))?.turns === turns, JSON.stringify(await session(W)))
+      // Every conversation on the computer, not only the open one.
+      check('the helper sends the list of every conversation on its computer', await until(async () => ((await convOf('test-box'))?.rows.length ?? 0) >= 4, 20_000), JSON.stringify(await convs()))
+      const cl = (await convOf('test-box'))?.rows ?? []
+      const cv = (id: string) => cl.find(c => c.id === id)
+      check('…the open one under the name the Claude app\'s sidebar shows, in its own folder, with how its last turn ended',
+        cv(W)?.title === 'Build the marble game' && cv(W)?.titleFrom === 'app' && cv(W)?.source === 'app' && cv(W)?.project === 'canicas' && cv(W)?.turns === 4 && cv(W)?.state === 'blocked' && cv(W)?.want === 'Pick the art style for the marbles', JSON.stringify(cv(W)))
+      check('…one that was last used hours ago and is no open session', cv('old-3333')?.title === 'Old chat about shaders' && cv('old-3333')?.state === 'done' && !(await session('old-3333')), JSON.stringify(cv('old-3333')))
+      check('…one a project thread started on this computer, marked as such and named by its folder, never by the app\'s placeholder',
+        cv('helper-4444')?.helper === true && cv('helper-4444')?.title === 'daniel' && cv('helper-4444')?.titleFrom === 'folder', JSON.stringify(cv('helper-4444')))
+      check('…and one started in a terminal, which the app has no record of', cv('term-6666')?.source === 'terminal' && cv('term-6666')?.project === 'canicas' && Math.abs(Date.now() - 3 * DAY - (cv('term-6666')?.lastAt ?? 0)) < 60_000, JSON.stringify(cv('term-6666')))
+      check('a computer that sends no prompts names that one by its folder: what was typed stays on it', cv('term-6666')?.title === 'canicas' && cv('term-6666')?.titleFrom === 'folder' && !JSON.stringify(await convs()).includes('secret'), JSON.stringify(cv('term-6666')))
+      check('one archived in the app is not on the list, and neither is one untouched for months', !cv('archived-5555') && !cv('ancient-7777'), JSON.stringify(cl.map(c => c.id)))
+      check('the list is newest first', cl.map(c => c.lastAt).every((t, i, a) => i === 0 || a[i - 1]! >= t) && cl[0]?.id === W, JSON.stringify(cl.map(c => [c.id, c.lastAt])))
+      sessFile('fresh-8888', 5000, 'x')
+      check('a new conversation joins the list by itself', await until(async () => !!(await convOf('test-box'))?.rows.some(c => c.id === 'fresh-8888'), 25_000), JSON.stringify((await convOf('test-box'))?.rows.map(c => c.id)))
       const second = spawnSync(process.execPath, [watchScript], { env: watchEnv(), timeout: 5000 })
       check('a second watcher exits at once', second.status === 0)
     } finally { watcher.kill() }
-    await fetch(`${base}/api/agents/sessions/${encodeURIComponent('test-box:' + W)}`, { method: 'DELETE' })
+    // The session files written for the list were recent enough to be read as open sessions too.
+    for (const id of [W, 'fresh-8888', 'archived-5555']) await fetch(`${base}/api/agents/sessions/${encodeURIComponent('test-box:' + id)}`, { method: 'DELETE' })
 
     console.log('\nA project thread')
     const T = { session_id: 'thread-1', cwd: '/home/user/smart-calendar', transcript_path: '/x' }
@@ -960,8 +1003,8 @@ process.stdin.on('data', d => { t += d }).on('end', () => {
 
     console.log('\nProject threads that are not resolved')
     {
-    interface Thread { id: string; session?: string; project?: string; title: string; state: string; want?: string; lastAt: number; heardAt: number; from: string; sessionKey?: string; createdAt?: number }
-    interface Threads { threads: Thread[]; listAt?: number; heardAt?: number }
+    interface Thread { id: string; kind?: string; session?: string; project?: string; title: string; state: string; want?: string; did?: string; archived?: boolean; lastAt: number; heardAt: number; from: string; sessionKey?: string; createdAt?: number }
+    interface Threads { threads: Thread[]; listAt?: number; cloudAt?: number; heardAt?: number }
     const threads = () => getJson<Threads>('/api/agents/threads')
     const thread = async (id: string) => (await threads()).threads.find(t => t.id === id)
     const putList = (b: unknown, headers: Record<string, string> = H, at = base) => fetch(`${at}/api/agents/threads`, { method: 'POST', headers, body: JSON.stringify(b) })
@@ -983,23 +1026,25 @@ process.stdin.on('data', d => { t += d }).on('end', () => {
       ],
       total: 5,
     }
-    const put = (await (await putList({ ...listed, project: 'Home lab' })).json()) as { ok?: boolean; open?: number; complete?: boolean }
-    check('a list in the shape list_threads answers with is taken, and counts as complete when its total is all of it', put.ok === true && put.open === 3 && put.complete === true, JSON.stringify(put))
+    const put = (await (await putList({ ...listed, project: 'Home lab' })).json()) as { ok?: boolean; open?: number; finished?: number; complete?: boolean }
+    check('a list in the shape list_threads answers with is taken, and counts as complete when its total is all of it', put.ok === true && put.open === 3 && put.finished === 1 && put.complete === true, JSON.stringify(put))
     const t1v = await threads()
-    check('only the threads that are not resolved are kept: done, resolved and archived ones are not', t1v.threads.length === 3 && !t1v.threads.some(t => t.id === TD || t.id === TE), JSON.stringify(t1v.threads.map(t => t.title)))
-    check('…what wants the person first (waiting for an answer, ready to look at), what is working last', t1v.threads.map(t => t.id).join() === [TB, TC, TA].join(), JSON.stringify(t1v.threads.map(t => t.state)))
+    check('every thread that is NOT RESOLVED is kept, and only a resolved one is not', t1v.threads.length === 4 && !t1v.threads.some(t => t.id === TD), JSON.stringify(t1v.threads.map(t => t.title)))
+    const te = t1v.threads.find(t => t.id === TE)
+    check('…so one that finished its work and was never resolved is still listed, as finished, though its session was archived long ago', te?.state === 'done' && te.archived === true && te.title === 'Minecraft shaders', JSON.stringify(te))
+    check('…what wants the person first (waiting for an answer, ready to look at), then what is working, what is finished last', t1v.threads.map(t => t.id).join() === [TB, TC, TA, TE].join(), JSON.stringify(t1v.threads.map(t => t.state)))
     const tb = t1v.threads[0]
     check('each carries its name, state, project, session and when it was last active', tb.title === 'Set up automatic subtitles' && tb.state === 'blocked' && tb.project === 'Home lab' && tb.session === 'cse_01BBBBBBBBBBBBBBBBBBBBBB' && Math.abs(Date.now() - 25 * 60_000 - tb.lastAt) < 5000 && tb.from === 'list', JSON.stringify(tb))
     check('…a name is only ever text: markup in it is taken off', t1v.threads[1].title === 'Fix the laptop as an AI service', t1v.threads[1].title)
     check('…and the answer says when the whole list arrived', Math.abs(Date.now() - (t1v.listAt ?? 0)) < 5000)
     const brief = (await view() as View & { threads: { open: number; needYou: number; listAt?: number } }).threads
-    check('the board counts them: how many are open, and how many are not working', brief.open === 3 && brief.needYou === 2 && !!brief.listAt, JSON.stringify(brief))
+    check('the board counts them: how many are open, and how many are not working (a finished one is neither)', brief.open === 3 && brief.needYou === 2 && !!brief.listAt, JSON.stringify(brief))
     await putList({ threads: [{ id: TF, title: 'A thread from one page of a longer list', state: 'working' }], total: 9 })
-    check('a list that is only part of the whole adds to what is known and takes nothing off', (await threads()).threads.length === 4 && !!(await thread(TF)))
+    check('a list that is only part of the whole adds to what is known and takes nothing off', (await threads()).threads.length === 5 && !!(await thread(TF)))
     await putList({ sessions: listed.sessions.filter(x => x.thread_id !== TC), total: 4 })
-    check('a complete list is the truth: a thread it no longer names is gone', !(await thread(TC)) && !(await thread(TF)) && (await threads()).threads.length === 2, JSON.stringify((await threads()).threads.map(t => t.title)))
-    check('the public listener takes a list with the token', (await putList({ sessions: listed.sessions, total: 5 }, H, pub)).ok && (await threads()).threads.length === 3)
-    check('…refuses one without it', (await putList({ sessions: [], total: 0 }, J, pub)).status === 401 && (await threads()).threads.length === 3)
+    check('a complete list is the truth: a thread it no longer names is gone', !(await thread(TC)) && !(await thread(TF)) && (await threads()).threads.length === 3, JSON.stringify((await threads()).threads.map(t => t.title)))
+    check('the public listener takes a list with the token', (await putList({ sessions: listed.sessions, total: 5 }, H, pub)).ok && (await threads()).threads.length === 4)
+    check('…refuses one without it', (await putList({ sessions: [], total: 0 }, J, pub)).status === 401 && (await threads()).threads.length === 4)
     check('…and does not hand the list out', (await fetch(`${pub}/api/agents/threads`)).status === 404)
     check('a page on another site cannot read the list', (await raw('GET', '/api/agents/threads', { Origin: 'http://evil.example' })).status === 403)
 
@@ -1009,6 +1054,41 @@ process.stdin.on('data', d => { t += d }).on('end', () => {
     const cloudEnv = { TS_AGENTS_MACHINE: 'cloud', CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_ENTRYPOINT: 'remote_projects' }
     const wake = (id: string, words: string) => `<wake reason="mention" current-time="2026-12-06T11:30:00Z">\n  <project id="chan_x" type="project">\n    <thread ts="${id}">\n      <message trigger="true" from="human" trust="principal" author="Daniel" id="cmsg_m1">${words}</message>\n    </thread>\n  </project>\n</wake>`
     await sleep(LIVE_RACE_WAIT)
+    // A session ON A COMPUTER that is handed a thread's message (a thread working
+    // on that computer starts one, and its first prompt is the thread's own wake)
+    // is not the thread: it used to be taken for it, and when it finished its
+    // errand the thread read "your turn" while it was still working.
+    const HJ = { session_id: 'helper-on-pc-1', cwd: '/home/daniel', transcript_path: '/x' }
+    const pcEnv = { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_CHILD_SESSION: '1' }
+    hook({ ...HJ, hook_event_name: 'SessionStart', source: 'startup' }, pcEnv)
+    hook({ ...HJ, hook_event_name: 'UserPromptSubmit', prompt: wake(TA, 'Read the dashboard and report what it lists.') }, pcEnv)
+    hook({ ...HJ, hook_event_name: 'PreToolUse', tool_name: 'mcp__hearthbot__set_thread_resolved', tool_use_id: 'h1', tool_input: { resolved: true } }, pcEnv)
+    hook({ ...HJ, hook_event_name: 'PostToolUse', tool_name: 'mcp__hearthbot__set_thread_resolved', tool_use_id: 'h1', tool_input: { resolved: true } }, pcEnv)
+    hook({ ...HJ, hook_event_name: 'Stop' }, pcEnv)
+    await until(async () => (await session('helper-on-pc-1'))?.state === 'idle')
+    const hj = await session('helper-on-pc-1')
+    const taKept = await thread(TA)
+    check('a session on a computer that was handed a thread\'s message is a session of its own, never the thread',
+      !!hj && hj.thread === undefined && hj.title === 'Read the dashboard and report what it lists', JSON.stringify(hj && { thread: hj.thread, title: hj.title, state: hj.state }))
+    check('…so the thread\'s row is what the list said: still working, linked to no session, and nothing that session does resolves it',
+      taKept?.state === 'working' && taKept.sessionKey === undefined && taKept.from === 'list', JSON.stringify(taKept))
+    // An older reporter on a computer still names the thread: the server knows better.
+    await send('pc-old-reporter', { session_id: 'helper-on-pc-2', cwd: CWD, hook_event_name: 'UserPromptSubmit', prompt: 'x', thread: TA })
+    await send('pc-old-reporter', { session_id: 'helper-on-pc-2', cwd: CWD, hook_event_name: 'PostToolUse', tool_name: 'mcp__hearthbot__set_thread_resolved', tool_use_id: 'h2', thread_resolved: true })
+    await send('pc-old-reporter', { session_id: 'helper-on-pc-2', cwd: CWD, hook_event_name: 'Stop' })
+    check('…also when its reporter is an older one that still names the thread',
+      (await session('helper-on-pc-2', 'pc-old-reporter'))?.thread === undefined && (await thread(TA))?.state === 'working' && (await thread(TA))?.sessionKey === undefined, JSON.stringify({ s: await session('helper-on-pc-2', 'pc-old-reporter'), t: await thread(TA) }))
+    // What such a session is handed starts with the harness's own sentences.
+    await send('pc-old-reporter', { session_id: 'helper-on-pc-3', cwd: CWD, hook_event_name: 'UserPromptSubmit',
+      prompt: 'A message from this project\'s coordinator session.\nThe messages below are the user\'s own, copied by the server.\n\nRead the token file and post the thread list.' })
+    await send('pc-old-reporter', { session_id: 'helper-on-pc-4', cwd: CWD, hook_event_name: 'UserPromptSubmit',
+      prompt: '<coordinator-relay>\n  <relay from="coordinator" session="x">\n    <cited author="user">*</cited>\n    <cited author="user">Show all threads from all machines</cited>\n    <note>Daniel wants every thread listed.</note>\n  </relay>\n</coordinator-relay>' })
+    check('a session is never named by the sentences the harness puts in front of a passed-on message',
+      (await session('helper-on-pc-3', 'pc-old-reporter'))?.title === 'Read the token file and post the thread list', JSON.stringify((await session('helper-on-pc-3', 'pc-old-reporter'))?.title))
+    check('…and a message passed on by a coordinator is named by the person\'s own words in it',
+      (await session('helper-on-pc-4', 'pc-old-reporter'))?.title === 'Show all threads from all machines', JSON.stringify((await session('helper-on-pc-4', 'pc-old-reporter'))?.title))
+    for (const id of ['helper-on-pc-2', 'helper-on-pc-3', 'helper-on-pc-4']) await fetch(`${base}/api/agents/sessions/${encodeURIComponent(`pc-old-reporter:${id}`)}`, { method: 'DELETE' })
+    await fetch(`${base}/api/agents/sessions/${encodeURIComponent(hj?.key ?? 'test-box:helper-on-pc-1')}`, { method: 'DELETE' })
     hook({ ...TH, hook_event_name: 'SessionStart', source: 'startup' }, cloudEnv)
     hook({ ...TH, hook_event_name: 'UserPromptSubmit', prompt: wake(TB, 'Use the free sources only.') }, cloudEnv)
     check('a thread\'s session says which thread it is: its row follows the session', await until(async () => (await thread(TB))?.state === 'working'), JSON.stringify(await thread(TB)))
@@ -1025,7 +1105,7 @@ process.stdin.on('data', d => { t += d }).on('end', () => {
     check('the answer sets it working again, and the question is gone', await until(async () => { const t = await thread(TB); return t?.state === 'working' && t.want === undefined }), JSON.stringify(await thread(TB)))
     hook({ ...TH, hook_event_name: 'Stop' }, cloudEnv)
     check('a turn that ends with nothing asked is "it replied, your turn"', await until(async () => (await thread(TB))?.state === 'idle'), JSON.stringify(await thread(TB)))
-    check('…and it is first in the list no more than any other that wants the person', (await threads()).threads.filter(t => t.state !== 'working').length === 2)
+    check('…and it is first in the list no more than any other that wants the person', (await threads()).threads.filter(t => t.state !== 'working' && t.state !== 'done').length === 2)
     const turnsBefore = (await view()).totals.yourTurn
     // Resolving itself.
     hook({ ...TH, hook_event_name: 'UserPromptSubmit', prompt: wake(TB, 'Looks good, thanks.') }, cloudEnv)
@@ -1049,7 +1129,8 @@ process.stdin.on('data', d => { t += d }).on('end', () => {
     check('a thread no list has named is listed from its own session, under the name it gives itself',
       await until(async () => { const t = await thread(TN); return t?.state === 'working' && t.title === 'Fix the blank weather card' }), JSON.stringify(await thread(TN)))
     await sleep(LIVE_RACE_WAIT)
-    await putList({ sessions: [...listed.sessions, { thread_id: TN, session_id: 'cse_01NNNNNNNNNNNNNNNNNNNNNN', title: 'Fix the blank weather card', state: 'review_ready', last_activity_at: iso(1000) }], total: 6 })
+    const tnRow = { thread_id: TN, session_id: 'cse_01NNNNNNNNNNNNNNNNNNNNNN', title: 'Fix the blank weather card', state: 'review_ready', last_activity_at: iso(1000) }
+    await putList({ sessions: [...listed.sessions, tnRow], total: 6 })
     const tn = await thread(TN)
     check('the next list knows better than what a session said before it: its state stands, and it adds what only a list knows', tn?.state === 'review_ready' && tn.from === 'list' && tn.session === 'cse_01NNNNNNNNNNNNNNNNNNNNNN' && tn.sessionKey === 'cloud:thread-live-2', JSON.stringify(tn))
     hook({ ...NEW, hook_event_name: 'SessionStart', source: 'resume' }, cloudEnv)
@@ -1057,15 +1138,95 @@ process.stdin.on('data', d => { t += d }).on('end', () => {
     check('…and a session that only wakes up does not turn "ready to look at" into a plain "your turn"', (await thread(TN))?.state === 'review_ready', JSON.stringify(await thread(TN)))
     const rm = await fetch(`${base}/api/agents/threads/${TN}`, { method: 'DELETE' })
     check('one can be taken off by hand', rm.ok && !(await thread(TN)))
+    await putList({ sessions: [...listed.sessions, tnRow], total: 6 })
+    check('…and it stays off while the lists that follow have nothing new about it', !(await thread(TN)), JSON.stringify(await thread(TN)))
+    await sleep(30)
+    await putList({ sessions: [...listed.sessions, { ...tnRow, state: 'blocked', last_activity_at: iso(0) }], total: 6 })
+    check('…until something happens in it: then it is back', (await thread(TN))?.state === 'blocked', JSON.stringify(await thread(TN)))
     // The conversation log shows what the person wrote, not the wrapping.
     await send('cloud', { session_id: 'thread-live-3', cwd: '/home/user/x', remote: true, hook_event_name: 'UserPromptSubmit', prompt: wake('cmsg_threadLOGLOGLOG', 'Why is 3 &lt; 2 here?\nSecond line.') })
     await send('cloud', { session_id: 'thread-live-3', cwd: '/home/user/x', remote: true, hook_event_name: 'UserPromptSubmit', prompt: 'Make the <div class="x"> wider.' })
     const wl = (await logOf('cloud:thread-live-3')).log
     check('a wrapped prompt is kept in the log as the words in it', wl.entries?.[0]?.text === 'Why is 3 < 2 here?\nSecond line.', JSON.stringify(wl.entries))
     check('…and one nobody wrapped is kept as typed', wl.entries?.[1]?.text === 'Make the <div class="x"> wider.', JSON.stringify(wl.entries))
-    await putList({ sessions: [], total: 0 })
-    check('an empty complete list clears them all', (await threads()).threads.length === 0 && (await view() as View & { threads: { open: number } }).threads.open === 0)
 
+    // The claude.ai/code sessions that belong to no project, exactly as the
+    // session's own list_sessions tool answers.
+    const CA = 'session_01AAAAAAAAAAAAAAAAAAAAAA', CB = 'session_01BBBBBBBBBBBBBBBBBBBBBB', CC = 'session_01CCCCCCCCCCCCCCCCCCCCCC', CD = 'session_01DDDDDDDDDDDDDDDDDDDDDD', CE = 'session_01EEEEEEEEEEEEEEEEEEEEEE', CF = 'session_01FFFFFFFFFFFFFFFFFFFFFF'
+    const cloudRows = [
+      { id: CA, title: 'Wake up the PC', session_status: 'SESSION_STATUS_IDLE', status_bucket: 'SESSION_STATUS_BUCKET_BLOCKED', environment_kind: 'anthropic_cloud', origin: 'web', created_at: iso(41 * 86400_000), updated_at: iso(40 * 86400_000),
+        post_turn_summary: { recent_action: 'Wrote the wake-on-LAN script', needs_action: 'Say which network card the PC uses' }, unread: true },
+      { id: CB, title: 'Calendar light and dark modes', session_status: 'SESSION_STATUS_IDLE', status_bucket: 'SESSION_STATUS_BUCKET_COMPLETED', environment_kind: 'anthropic_cloud', created_at: iso(60 * 86400_000), updated_at: iso(59 * 86400_000), post_turn_summary: { recent_action: 'Merged the theme switch' } },
+      { id: CC, title: 'Archived long ago', session_status: 'SESSION_STATUS_ARCHIVED', status_bucket: 'SESSION_STATUS_BUCKET_COMPLETED', environment_kind: 'anthropic_cloud', updated_at: iso(90 * 86400_000) },
+      { id: CD, title: 'A session on a computer, steered from the web', session_status: 'SESSION_STATUS_IDLE', status_bucket: 'SESSION_STATUS_BUCKET_COMPLETED', environment_kind: 'bridge', updated_at: iso(3600_000) },
+      { id: CE, title: 'Still going', session_status: 'SESSION_STATUS_RUNNING', status_bucket: 'SESSION_STATUS_BUCKET_WORKING', environment_kind: 'anthropic_cloud', updated_at: iso(5000) },
+    ]
+    const before = await threads()
+    const putCloud = (await (await putList({ ccr: { data: cloudRows, first_id: CA, last_id: CE }, complete: true })).json()) as { ok?: boolean; open?: number; finished?: number; complete?: boolean }
+    const tc = await threads()
+    const cloudOnes = tc.threads.filter(t => t.kind === 'cloud')
+    const cr1 = (id: string) => cloudOnes.find(t => t.id === id)
+    check('what list_sessions answers is taken as it is: the claude.ai/code sessions that are not archived', putCloud.ok === true && putCloud.open === 2 && putCloud.finished === 1 && putCloud.complete === true && cloudOnes.length === 3, JSON.stringify({ putCloud, ids: cloudOnes.map(t => t.title) }))
+    check('…one waiting for the person says what it is waiting for and what it last did, in Claude\'s words',
+      cr1(CA)?.state === 'blocked' && cr1(CA)?.want === 'Say which network card the PC uses' && cr1(CA)?.did === 'Wrote the wake-on-LAN script' && cr1(CA)?.session === CA && Math.abs(Date.now() - 40 * 86400_000 - (cr1(CA)?.lastAt ?? 0)) < 5000, JSON.stringify(cr1(CA)))
+    check('…a finished one that was never archived is listed as finished, a running one as working', cr1(CB)?.state === 'done' && cr1(CB)?.did === 'Merged the theme switch' && cr1(CE)?.state === 'working', JSON.stringify([cr1(CB), cr1(CE)]))
+    check('…an archived one is not listed, and neither is one that runs on a computer (that computer\'s own list has it)', !cr1(CC) && !cr1(CD))
+    check('the two lists are kept apart: a complete list of one takes nothing off the other, and each says when it arrived',
+      tc.threads.filter(t => !t.kind).length === before.threads.length && tc.listAt === before.listAt && Math.abs(Date.now() - (tc.cloudAt ?? 0)) < 5000, JSON.stringify({ n: tc.threads.length, was: before.threads.length, listAt: tc.listAt, cloudAt: tc.cloudAt }))
+    const briefC = (await view() as View & { threads: { open: number; needYou: number } }).threads
+    check('the board counts both kinds together', briefC.open === (await threads()).threads.filter(t => t.state !== 'done').length && briefC.needYou === (await threads()).threads.filter(t => t.state !== 'done' && t.state !== 'working').length, JSON.stringify(briefC))
+    await putList({ data: [{ id: CF, title: 'From one page of the list', session_status: 'SESSION_STATUS_IDLE', status_bucket: 'SESSION_STATUS_BUCKET_REVIEW_READY', environment_kind: 'anthropic_cloud', updated_at: iso(1000) }] })
+    check('one page of that list adds to it and takes nothing off', (await threads()).threads.filter(t => t.kind === 'cloud').length === 4 && (await thread(CF))?.state === 'review_ready')
+    await putList({ data: cloudRows.map(r => (r.id === CA ? { ...r, session_status: 'SESSION_STATUS_ARCHIVED' } : r)), complete: true })
+    check('archiving one in Claude takes it off with the next list, and a complete list drops what it no longer names', !(await thread(CA)) && !(await thread(CF)) && (await threads()).threads.filter(t => t.kind === 'cloud').length === 2)
+    await putList({ sessions: [], total: 0 })
+    check('an empty complete list of threads clears the threads, and leaves the cloud sessions', (await threads()).threads.filter(t => !t.kind).length === 0 && (await threads()).threads.filter(t => t.kind === 'cloud').length === 2 && (await view() as View & { threads: { open: number } }).threads.open === 1)
+    await putList({ data: [], complete: true })
+    check('…and an empty complete list of those clears the rest', (await threads()).threads.length === 0 && (await view() as View & { threads: { open: number } }).threads.open === 0)
+
+    }
+
+    console.log('\nEvery conversation on a computer')
+    {
+    interface Conv { id: string; title: string; titleFrom: string; cwd?: string; project: string; source: string; helper?: boolean; state?: string; want?: string; turns?: number; createdAt?: number; lastAt: number }
+    interface Convs { machines: { machine: string; at: number; rows: Conv[] }[] }
+    const convs = () => getJson<Convs>('/api/agents/conversations')
+    const convOf = async (machine: string) => (await convs()).machines.find(m => m.machine === machine)
+    const putConv = (b: unknown, headers: Record<string, string> = H, at = base) => fetch(`${at}/api/agents/conversations`, { method: 'POST', headers, body: JSON.stringify(b) })
+    const ago = (ms: number) => Date.now() - ms
+    await claimV2(PC)
+    const chat = (await jobs()).find(j => j.machine === PC && !!j.sessionId)
+    check('a list without the token is refused', (await putConv({ machine: PC, rows: [] }, J)).status === 401)
+    check('…and so is one that is not a list, or names no computer', (await putConv({ machine: PC })).status === 400 && (await putConv({ rows: [] })).status === 400)
+    const sent = await putConv({ machine: PC.toUpperCase(), v: 2, rows: [
+      { id: 'conv-typed-1', lastAt: ago(3 * 86400_000), cwd: 'C:\\Users\\me\\proj', first: 'Why does the build fail on Windows? It worked yesterday.\nHere is the log.' },
+      { id: 'conv-named-2', app: true, title: '<b>Plan the garden</b>', cwd: 'C:\\Users\\me\\garden', createdAt: ago(9 * 86400_000), lastAt: ago(3600_000), turns: 12, status: 'completed', want: 'nothing' },
+      { id: 'conv-asks-3', app: true, title: 'Sort the photo library', cwd: 'C:\\Users\\me\\photos', lastAt: ago(60_000), status: 'blocked', want: 'Say whether duplicates may be deleted' },
+      { id: 'conv-helper-4', app: true, title: 'Local session (from a project)', helper: true, cwd: 'C:\\Users\\me', lastAt: ago(7200_000),
+        first: '<wake reason="mention"><project id="chan_x" type="project"><thread ts="cmsg_threadAAAAAAAA"><message trigger="true" from="human" trust="principal" author="Daniel" id="cmsg_m9">Check the Plex queue</message></thread></project></wake>' },
+      { id: 'conv-named-2', app: true, title: 'The same one again', lastAt: ago(1000) },
+      { id: 'bad id!', lastAt: ago(1000) }, { id: 'conv-no-time-5' }, 'not a row',
+      ...(chat ? [{ id: chat.sessionId, app: false, lastAt: ago(500), first: 'a chat this screen sent' }] : []),
+    ] })
+    const pcList = await convOf(PC)
+    const row1 = (id: string) => pcList?.rows.find(c => c.id === id)
+    check('a computer\'s list is taken under the name the board knows it by, newest first, without what is not a row',
+      sent.ok && !!pcList && pcList.rows.map(c => c.id).join() === ['conv-asks-3', 'conv-named-2', 'conv-helper-4', 'conv-typed-1'].join(), JSON.stringify((await convs()).machines.map(m => [m.machine, m.rows.map(c => c.id)])))
+    check('…one the app named carries that name (only ever as text), its folder, turns and how its last turn ended',
+      row1('conv-named-2')?.title === 'Plan the garden' && row1('conv-named-2')?.titleFrom === 'app' && row1('conv-named-2')?.source === 'app' && row1('conv-named-2')?.project === 'garden' && row1('conv-named-2')?.turns === 12 && row1('conv-named-2')?.state === 'done' && row1('conv-named-2')?.want === undefined, JSON.stringify(row1('conv-named-2')))
+    check('…one that ended its turn asking says what it asked', row1('conv-asks-3')?.state === 'blocked' && row1('conv-asks-3')?.want === 'Say whether duplicates may be deleted', JSON.stringify(row1('conv-asks-3')))
+    check('…one nobody named is called by the first thing typed, cut to a few words', row1('conv-typed-1')?.title === 'Why does the build fail on Windows?' && row1('conv-typed-1')?.titleFrom === 'prompt' && row1('conv-typed-1')?.source === 'terminal' && !JSON.stringify(pcList).includes('Here is the log'), JSON.stringify(row1('conv-typed-1')))
+    check('…and one a project thread started is marked, and named by what the person wrote, never by the app\'s placeholder or the wrapping',
+      row1('conv-helper-4')?.helper === true && row1('conv-helper-4')?.title === 'Check the Plex queue' && !/Local session|wake|cmsg_/.test(JSON.stringify(row1('conv-helper-4'))), JSON.stringify(row1('conv-helper-4')))
+    check('a chat this screen sent is not listed a second time: the Chats list has it', !!chat && !row1(chat.sessionId ?? '-'), JSON.stringify({ chat: chat?.sessionId, ids: pcList?.rows.map(c => c.id) }))
+    await putConv({ machine: PC, v: 2, rows: [{ id: 'conv-asks-3', app: true, title: 'Sort the photo library', lastAt: ago(1000) }] })
+    check('the next list replaces it: a conversation deleted on the computer leaves the screen', (await convOf(PC))?.rows.map(c => c.id).join() === 'conv-asks-3' && (await convOf(PC))?.rows[0]?.state === undefined)
+    await putConv({ machine: 'pc-other', v: 2, rows: [{ id: 'conv-other-1', title: 'Another computer', app: true, lastAt: ago(1000) }] })
+    check('each computer has its own list', (await convOf('pc-other'))?.rows[0]?.title === 'Another computer' && (await convOf(PC))?.rows.map(c => c.id).join() === 'conv-asks-3', JSON.stringify((await convs()).machines.map(m => [m.machine, m.rows.length])))
+    check('a page on another site cannot read the lists', (await raw('GET', '/api/agents/conversations', { Origin: 'http://evil.example' })).status === 403)
+    check('…and the public listener neither takes one nor hands them out', (await putConv({ machine: PC, rows: [] }, H, pub)).status === 404 && (await fetch(`${pub}/api/agents/conversations`)).status === 404)
+    const forgot = await fetch(`${base}/api/agents/machines/pc-other`, { method: 'DELETE' })
+    check('forgetting a computer forgets its list', forgot.ok && !(await convOf('pc-other')), JSON.stringify((await convs()).machines.map(m => m.machine)))
     }
 
     console.log('\nThe browser guard: other web sites are kept out')
@@ -1326,10 +1487,11 @@ async function fleet(token: string, base: string): Promise<void> {
 
   // The project's open threads, as a thread's list_threads tool answers: the
   // two whose sessions report below, three known only from the list (one of
-  // them open for three weeks), and two resolved ones that must not show.
+  // them open for three weeks), one that finished and was never resolved, and
+  // two resolved ones that must not show.
   const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
   await call('/api/agents/threads', {
-    project: 'Home lab', total: 7,
+    project: 'Home lab', total: 8,
     sessions: [
       { thread_id: 'cmsg_fleetThread000001', session_id: 'cse_01FLEETAAAAAAAAAAAAAAAA', title: 'Claude corner rework', state: 'working', created_at: ago(25 * 60 * MIN), last_activity_at: ago(MIN) },
       { thread_id: 'cmsg_fleetThread000002', session_id: 'cse_01FLEETBBBBBBBBBBBBBBBB', title: 'Fix the Safari export', state: 'working', created_at: ago(40 * MIN), last_activity_at: ago(MIN) },
@@ -1338,8 +1500,46 @@ async function fleet(token: string, base: string): Promise<void> {
       { thread_id: 'cmsg_fleetThread000005', session_id: 'cse_01FLEETEEEEEEEEEEEEEEEE', title: 'Fix Loklo-Laptop as AI service', state: 'review_ready', created_at: ago(21 * 24 * 60 * MIN), last_activity_at: ago(21 * 24 * 60 * MIN) },
       { thread_id: 'cmsg_fleetThread000006', title: 'Fix slow Plex playback', state: 'done', resolved: true, last_activity_at: ago(18 * 24 * 60 * MIN) },
       { thread_id: 'cmsg_fleetThread000007', title: 'Add Apple Ads tracking to App Store', state: 'done', resolved: true, last_activity_at: ago(13 * 24 * 60 * MIN) },
+      { thread_id: 'cmsg_fleetThread000008', session_id: 'cse_01FLEETHHHHHHHHHHHHHHHH', title: 'Minecraft realistic shaders pack', state: 'done', status: 'archived', created_at: ago(47 * 24 * 60 * MIN), last_activity_at: ago(46 * 24 * 60 * MIN) },
     ],
   })
+  // The claude.ai/code sessions that belong to no project, as list_sessions answers.
+  await call('/api/agents/threads', {
+    complete: true,
+    ccr: { data: [
+      { id: 'session_01FLEETCLOUDAAAAAAAAAA', title: 'Wake up loklopc computer', session_status: 'SESSION_STATUS_IDLE', status_bucket: 'SESSION_STATUS_BUCKET_BLOCKED', environment_kind: 'anthropic_cloud', created_at: ago(46 * 24 * 60 * MIN), updated_at: ago(45 * 24 * 60 * MIN),
+        post_turn_summary: { recent_action: 'Wrote the wake-on-LAN script and tested it against the laptop', needs_action: 'Say which network card loklo_pc uses, so the magic packet goes to the right one' } },
+      { id: 'session_01FLEETCLOUDBBBBBBBBBB', title: 'Anima model text limit check', session_status: 'SESSION_STATUS_IDLE', status_bucket: 'SESSION_STATUS_BUCKET_COMPLETED', environment_kind: 'anthropic_cloud', updated_at: ago(53 * 24 * 60 * MIN),
+        post_turn_summary: { recent_action: 'Removed the 900-character cap for the Anima styles' } },
+      { id: 'session_01FLEETCLOUDCCCCCCCCCC', title: 'Calendar light and dark modes', session_status: 'SESSION_STATUS_IDLE', status_bucket: 'SESSION_STATUS_BUCKET_COMPLETED', environment_kind: 'anthropic_cloud', updated_at: ago(60 * 24 * 60 * MIN) },
+      { id: 'session_01FLEETCLOUDDDDDDDDDDD', title: 'An archived one', session_status: 'SESSION_STATUS_ARCHIVED', status_bucket: 'SESSION_STATUS_BUCKET_COMPLETED', environment_kind: 'anthropic_cloud', updated_at: ago(80 * 24 * 60 * MIN) },
+      { id: 'session_01FLEETCLOUDEEEEEEEEEE', title: 'A session on a computer', session_status: 'SESSION_STATUS_IDLE', status_bucket: 'SESSION_STATUS_BUCKET_COMPLETED', environment_kind: 'bridge', updated_at: ago(60 * MIN) },
+    ] },
+  })
+  // Every conversation on two of the computers, as their helpers send it: the
+  // open ones (the same ids as the sessions above), earlier ones, and the
+  // ones project threads started there.
+  const at = (ms: number) => Date.now() - ms
+  const DAYS = 24 * 60 * MIN
+  await call('/api/agents/conversations', { machine: PC, v: 2, rows: [
+    { id: 'f-app-1', app: true, title: 'Fix stuck Sonarr and Radarr imports', cwd: DASH, lastAt: at(MIN), turns: 6 },
+    { id: 'f-app-2', app: true, title: 'Marble physics', cwd: GAME, lastAt: at(4 * MIN), turns: 9 },
+    { id: 'f-term-1', title: '', cwd: CAL, lastAt: at(6 * MIN), first: 'Add voice entry to the grocery list.' },
+    { id: 'f-conv-0001', app: true, title: 'Subtitles: which sources are free', cwd: DASH, createdAt: at(2 * DAYS), lastAt: at(26 * 60 * MIN), turns: 14, status: 'blocked', want: 'Say whether to sign up for OpenSubtitles VIP' },
+    { id: 'f-conv-0002', app: true, title: 'Move the model folder to D:', cwd: 'C:\\Users\\mmdan\\Desktop\\ai-fleet', createdAt: at(4 * DAYS), lastAt: at(3 * DAYS), turns: 21, status: 'completed' },
+    { id: 'f-conv-0003', app: true, title: 'Why Whisper mishears names', cwd: DASH, lastAt: at(6 * DAYS), turns: 8, status: 'completed' },
+    { id: 'f-conv-0004', title: '', cwd: GAME, lastAt: at(9 * DAYS), first: 'Make the marbles bounce off the walls with a little spin.' },
+    { id: 'f-conv-0005', app: true, title: 'Draw panel: gallery columns', cwd: DASH, lastAt: at(12 * DAYS), turns: 5, status: 'completed' },
+    { id: 'f-conv-0006', app: true, title: 'Plex library drive is full', cwd: 'C:\\Users\\mmdan', lastAt: at(19 * DAYS), turns: 11, status: 'review_ready' },
+    { id: 'f-conv-0007', app: true, title: 'Tailscale exit node for the kiosk', cwd: 'C:\\Users\\mmdan', lastAt: at(33 * DAYS), turns: 3, status: 'completed' },
+    ...Array.from({ length: 6 }, (_, i) => ({ id: `f-help-000${i}`, app: true, helper: true, title: 'Local session (from a project)', cwd: 'C:\\Users\\mmdan', lastAt: at((i + 1) * 5 * 60 * MIN), status: 'completed',
+      first: ['Read the dashboard\'s thread list and report it.', 'Run the self-update on the dashboard.', 'Check which Claude Code the helper found.', 'Copy the model list to the laptop.', 'Read the Sonarr queue.', 'Restart the AI containers.'][i] })),
+  ] })
+  await call('/api/agents/conversations', { machine: LAP, v: 2, rows: [
+    { id: 'f-lap-1', title: '', cwd: 'C:\\Users\\daniel\\smart-calendar', lastAt: at(2 * MIN), first: 'Add an hourly row to the weather screen.' },
+    { id: 'f-conv-0101', app: true, title: 'Match the laptop\'s AI models', cwd: 'C:\\Users\\daniel\\Desktop\\ai-fleet', lastAt: at(5 * DAYS), turns: 17, status: 'completed' },
+    { id: 'f-conv-0102', app: true, title: 'Grocery list voice entry', cwd: 'C:\\Users\\daniel\\smart-calendar', lastAt: at(15 * DAYS), turns: 7, status: 'blocked', want: 'Try it on the kiosk and say whether the mic picks you up' },
+  ] })
 
   // cloud · a project thread, named by its own rename, waiting on a decision card.
   const t1 = (e: Record<string, unknown>) => hookEv('cloud', 'f-cloud-1', '/home/user/touchsphere-dashboard', { remote: true, entrypoint: 'remote_projects', thread: 'cmsg_fleetThread000001', ...e })

@@ -113,10 +113,16 @@ export interface UnseenJob { id: string; chat: string; title: string; state: 'do
 export interface JobsBrief { running: number; queued: number; unseen: UnseenJob[] }
 /** Project threads that are not resolved: how many, how many are not working, and when a whole list last arrived. */
 export interface ThreadsBrief { open: number; needYou: number; listAt?: number }
-/** `idle` = it finished a turn and nothing more is known; only its own session ever says that. */
-export type ThreadState = 'working' | 'blocked' | 'review_ready' | 'idle' | 'failed' | 'stopped'
+/**
+ * `idle` = it finished a turn and nothing more is known; only its own session
+ * ever says that. `done` = it finished its work and nobody resolved it (a
+ * cloud session: finished and not archived).
+ */
+export type ThreadState = 'working' | 'blocked' | 'review_ready' | 'idle' | 'failed' | 'stopped' | 'done'
 export interface ProjectThread {
   id: string
+  /** `cloud` = a claude.ai/code session that belongs to no project. Absent = a project thread. */
+  kind?: 'cloud'
   /** Its cloud session (cse_…), which is also how its page on claude.ai is addressed. */
   session?: string
   project?: string
@@ -124,6 +130,10 @@ export interface ProjectThread {
   state: ThreadState
   /** What it is asking, in its own words. */
   want?: string
+  /** What it last did, in its own words (a cloud session's summary of its last turn). */
+  did?: string
+  /** Its cloud session was put away for being idle; the thread itself is still not resolved. */
+  archived?: boolean
   createdAt?: number
   /** When something last happened in it. */
   lastAt: number
@@ -132,7 +142,37 @@ export interface ProjectThread {
   from: 'list' | 'live'
   sessionKey?: string
 }
-export interface ThreadsView { threads: ProjectThread[]; listAt?: number; heardAt?: number }
+export interface ThreadsView {
+  threads: ProjectThread[]
+  /** When a whole list of project threads last arrived. */
+  listAt?: number
+  /** The same for the claude.ai/code sessions. */
+  cloudAt?: number
+  heardAt?: number
+}
+
+/**
+ * One conversation on a computer, from that computer's own list (the Claude
+ * app's sidebar, plus the ones started in a terminal): open right now or not.
+ */
+export interface PastConversation {
+  /** Claude Code's session id: the board knows the same session by it while it runs. */
+  id: string
+  title: string
+  titleFrom: 'app' | 'prompt' | 'folder'
+  cwd?: string
+  project: string
+  source: 'app' | 'terminal'
+  /** Started by a project thread or another device steering that computer, not by the person at it. */
+  helper?: boolean
+  state?: 'done' | 'blocked' | 'review_ready'
+  want?: string
+  turns?: number
+  createdAt?: number
+  lastAt: number
+}
+export interface MachineConversations { machine: string; at: number; rows: PastConversation[]; gone?: boolean }
+export interface ConversationsView { machines: MachineConversations[] }
 export interface AgentsView {
   at: number
   /** Sessions that belong to a chat from this screen are not counted here. */
@@ -435,24 +475,28 @@ export function byProject(view: AgentsView | null, hide?: Set<string>): ProjectG
 
 export const THREAD_DOT: Record<ThreadState, string> = {
   blocked: AGENTS_ACCENT, failed: FAILED, review_ready: YOUR_TURN, idle: YOUR_TURN, stopped: 'rgba(255,255,255,0.4)', working: WORKING,
+  done: 'rgba(255,255,255,0.28)',
 }
 
 /** A thread's state in words. The clock beside it is the row's own business. */
 export function threadWords(t: ProjectThread): string {
+  const cloud = t.kind === 'cloud'
   switch (t.state) {
-    case 'blocked': return t.want ? `Asks you to decide: ${t.want}` : 'Waiting for your answer'
+    // A decision card asks one question; a cloud session says what it needs in a sentence of its own.
+    case 'blocked': return t.want ? (cloud ? `Waiting for you: ${t.want}` : `Asks you to decide: ${t.want}`) : 'Waiting for your answer'
     case 'review_ready': return 'Ready for you to look at'
     case 'idle': return 'It replied. Your turn'
     case 'failed': return 'Failed'
     case 'stopped': return 'Stopped. A message starts it again'
+    case 'done': return cloud ? 'Finished. Not archived' : t.archived ? 'Finished long ago. Never resolved' : 'Finished. Not resolved yet'
     default: return 'Working'
   }
 }
 
-/** "4 project threads open, 3 for you": for the pill and the panel's summary; '' when there are none. */
+/** "4 threads open in Claude's cloud, 3 for you": for the pill and the panel's summary; '' when there are none. */
 export function threadsLine(b: ThreadsBrief | undefined): string {
   if (!b || b.open === 0) return ''
-  const open = `${b.open} project thread${b.open === 1 ? '' : 's'} open`
+  const open = `${b.open} thread${b.open === 1 ? '' : 's'} open in the cloud`
   return b.needYou ? `${open}, ${b.needYou} for you` : open
 }
 
@@ -471,7 +515,7 @@ export function threadSessionKeys(threads: ProjectThread[] | undefined, view: Ag
 
 /** A thread's page on claude.ai, from its cloud session's id; undefined when that is not known. */
 export function threadUrl(t: ProjectThread): string | undefined {
-  const m = /^cse_([A-Za-z0-9]{10,80})$/.exec(t.session ?? '')
+  const m = /^(?:cse|session)_([A-Za-z0-9]{10,80})$/.exec(t.session ?? (t.kind === 'cloud' ? t.id : ''))
   return m ? `https://claude.ai/code/session_${m[1]}` : undefined
 }
 

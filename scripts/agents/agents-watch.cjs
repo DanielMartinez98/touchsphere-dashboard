@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict'
 // TouchSphere agents watcher. Runs in the background on a computer and does
-// three things for the dashboard's Claude corner:
+// four things for the dashboard's Claude corner:
 //
 // 1. Reads the session files Claude Code writes as it works
 //    (~/.claude/projects/**.jsonl), so every session shows: ones opened before
@@ -15,14 +15,20 @@
 //    given as `claude -p` here, reporting what Claude is doing while it runs
 //    and its answer when it ends. With "run": false it still asks (so the
 //    dashboard knows this computer and its version) and is never given one.
+// 4. Sends the list of every conversation on this computer used in the last
+//    two months (the app's sidebar, plus the ones started in a terminal), so
+//    the corner shows what is ON this computer, not only what is open on it:
+//    each one's title, folder, when it was last used and whether Claude ended
+//    its last turn asking for something.
 //
 // What leaves the computer is the same as the hook reporter's: tool names and
 // a few words on each call (Bash's own description, a file's base name, a
 // URL's host, the question Claude is asking), session titles, folders, this
 // script's version and where Claude Code was found. Never a command, a file's
 // contents or a tool's result. Text leaves it only with "prompts": true: the
-// prompts typed, what Claude wrote beside its tool calls (300 characters) and
-// its final message of a turn (4,000). A chat sent from the dashboard sends
+// prompts typed, what Claude wrote beside its tool calls (300 characters),
+// its final message of a turn (4,000), and the first prompt of a conversation
+// the app never named (600, to name it by). A chat sent from the dashboard sends
 // its answer back to the dashboard, which is what it was sent for.
 //
 //   node agents-watch.cjs                run (one per user; a second one exits)
@@ -44,6 +50,12 @@ const net = require('net')
 const cp = require('child_process')
 const crypto = require('crypto')
 
+// The list of every conversation on this computer is put together this often (TS_AGENTS_CONV_MS: tests).
+const CONV_MS = Number(process.env.TS_AGENTS_CONV_MS) >= 500 ? Number(process.env.TS_AGENTS_CONV_MS) : 60_000
+const CONV_RESEND_MS = 30 * 60_000     // …and sent again this often though nothing changed (the dashboard may have lost it)
+const CONV_AGE_MS = 60 * 24 * 3_600_000 // a conversation untouched this long is not on the list
+const CONV_MAX = 80
+const HEAD_BYTES = 256 * 1024          // how much of a session file's start is read for its folder and first prompt
 const SCAN_MS = 2000                   // known session files are read this often
 const LIST_MS = 10_000                 // the projects folder is listed this often, for new ones
 const TAIL_BYTES = 512 * 1024          // first sight of a file: replay this much of its end
@@ -545,6 +557,8 @@ function listFiles() {
 let listedAt = 0
 let appAt = 0
 let titlesDue = false
+let allFiles = []            // every session file under the projects folder, as last listed
+let convAt = 0
 
 function scan() {
   const now = Date.now()
@@ -552,7 +566,8 @@ function scan() {
   // wait a few seconds to be noticed; the files already known are cheap to stat.
   if (now - listedAt >= LIST_MS) {
     listedAt = now
-    for (const file of listFiles()) {
+    allFiles = listFiles()
+    for (const file of allFiles) {
       if (files.has(file)) continue
       let st
       try { st = fs.statSync(file) } catch { continue }
@@ -571,6 +586,10 @@ function scan() {
     if (now - appAt >= APP_SCAN_MS) { appAt = now; readAppTitles(now) }
     if (titlesDue) { titlesDue = false; sendAppTitles() }
   } catch (err) { logOnce('app', `could not read the Claude app's session titles: ${err.message}`) }
+  if (now - convAt >= CONV_MS && (DRY || dash === 'ok')) {
+    convAt = now
+    sendConversations(now).catch(err => logOnce('conversations', `could not put together the list of conversations: ${err && err.message}`))
+  }
 }
 
 // ── the Claude app's own session titles ─────────────────────────────────────
@@ -613,17 +632,30 @@ function readAppTitles(now) {
       const file = path.join(root, a, b, n)
       let st
       try { st = fs.statSync(file) } catch { continue }
-      if (now - st.mtimeMs > RECENT_MS) continue
+      // Every record the list of conversations wants, not only the ones in use today.
+      if (now - st.mtimeMs > CONV_AGE_MS) continue
       seen.add(file)
       const known = appRecords.get(file)
       if (known && (known.mtime === st.mtimeMs || now - known.readAt < APP_REREAD_MS)) continue
-      const rec = { mtime: st.mtimeMs, readAt: now, sid: known && known.sid, title: known && known.title }
+      const rec = { ...(known || {}), mtime: st.mtimeMs, readAt: now }
       appRecords.set(file, rec)
       try {
         if (st.size > 32 * 1024 * 1024) throw new Error('it is larger than 32 MB')
-        const j = JSON.parse(fs.readFileSync(file, 'utf8'))
-        rec.sid = str(j && j.cliSessionId, 80)
-        rec.title = j && typeof j.title === 'string' ? j.title.trim().slice(0, 120) : ''
+        const j = JSON.parse(fs.readFileSync(file, 'utf8')) || {}
+        rec.sid = str(j.cliSessionId, 80)
+        rec.title = typeof j.title === 'string' ? j.title.trim().slice(0, 120) : ''
+        rec.cwd = str(j.originCwd, 300) || str(j.cwd, 300)
+        rec.createdAt = num(j.createdAt)
+        rec.lastAt = num(j.lastActivityAt)
+        rec.archived = j.isArchived === true
+        rec.turns = num(j.completedTurns)
+        // Started by a project thread or another device steering this computer, not by the person at it.
+        const rc = j.remoteControlSpawn
+        rec.helper = !!(rc && typeof rc === 'object' && rc.projectThreadChild) || /^Local session \(from a project\)/i.test(rec.title)
+        // How its last turn ended, in the app's own words: finished, or waiting for the person.
+        const sum = j.postTurnSummary && typeof j.postTurnSummary === 'object' ? j.postTurnSummary : null
+        rec.status = sum ? str(sum.status_category, 30) : undefined
+        rec.want = sum ? str(sum.needs_action, 300) : undefined
       } catch (err) {
         rec.mtime = -1                                       // half-written, most likely: read it again next time
         logOnce('app-record', `could not read a Claude app session record (${n}: ${err.message})`)
@@ -642,6 +674,105 @@ function sendAppTitles() {
     sentTitle.set(rec.sid, rec.title)
     send({ hook_event_name: 'TitleChanged', session_id: rec.sid, session_title: rec.title, title_from: 'app' })
   }
+}
+
+// ── every conversation on this computer ─────────────────────────────────────
+//
+// The dashboard's board knows a session while it runs. The person's list is
+// longer: every conversation in the Claude app's sidebar, and the ones started
+// in a terminal. This puts that list together, from the app's records and from
+// Claude Code's own session files, and sends it when it changes, so the corner
+// can show what is ON this computer and not only what is open on it right now.
+// Names, folders and times; the first prompt only when "prompts" is on, and
+// only for a conversation the app never named.
+
+const heads = new Map()      // session file → { size, cwd, first, startedAt, done }
+
+/** What the start of a session file says: its folder, when it began, the first thing typed. */
+function headOf(file, st) {
+  const known = heads.get(file)
+  // The start of a file does not change: read it again only while it had nothing to say yet.
+  if (known && (known.done || known.size === st.size)) return known
+  const h = { size: st.size, cwd: undefined, first: undefined, startedAt: undefined, done: st.size >= HEAD_BYTES }
+  let fd
+  try {
+    fd = fs.openSync(file, 'r')
+    const buf = Buffer.alloc(Math.min(st.size, HEAD_BYTES))
+    fs.readSync(fd, buf, 0, buf.length, 0)
+    for (const raw of buf.toString('utf8').split('\n')) {
+      if (!raw.trim()) continue
+      let line
+      try { line = JSON.parse(raw) } catch { continue }       // the last one may be cut
+      if (!h.cwd && typeof line.cwd === 'string') h.cwd = line.cwd.slice(0, 300)
+      if (!h.startedAt && typeof line.timestamp === 'string') { const t = Date.parse(line.timestamp); if (t > 0) h.startedAt = t }
+      if (!h.first && line.type === 'user' && !line.isSidechain) { const t = promptText(line); if (t && t.trim()) h.first = t.trim().slice(0, 2000) }
+      if (h.cwd && h.first) { h.done = true; break }
+    }
+  } catch { /* gone, or locked: next time */ } finally { if (fd !== undefined) try { fs.closeSync(fd) } catch { /* closed */ } }
+  heads.set(file, h)
+  return h
+}
+
+/** Every conversation on this computer used in the last two months, newest first. */
+function conversations(now) {
+  const rows = new Map()
+  for (const rec of appRecords.values()) {
+    if (!rec.sid || rec.mtime < 0) continue
+    if (rec.archived) { rows.set(rec.sid, null); continue }   // put away in the app: not on its sidebar, not on this list
+    rows.set(rec.sid, {
+      id: rec.sid, app: true, title: rec.title && !/^Local session/i.test(rec.title) ? rec.title : undefined,
+      cwd: rec.cwd, createdAt: rec.createdAt, lastAt: rec.lastAt || rec.mtime,
+      helper: rec.helper || undefined, status: rec.status, want: rec.want, turns: rec.turns,
+    })
+  }
+  for (const file of allFiles) {
+    if (/[\\/]subagents[\\/]/.test(file)) continue
+    const sid = path.basename(file, '.jsonl')
+    if (rows.get(sid) === null) continue
+    let st
+    try { st = fs.statSync(file) } catch { continue }
+    let row = rows.get(sid)
+    if (!row) {
+      if (now - st.mtimeMs > CONV_AGE_MS) continue
+      row = { id: sid, lastAt: st.mtimeMs }
+      rows.set(sid, row)
+    }
+    row.lastAt = Math.max(row.lastAt || 0, st.mtimeMs)
+    if (!row.title || !row.cwd || !row.createdAt) {
+      const h = headOf(file, st)
+      if (!row.cwd) row.cwd = h.cwd
+      if (!row.createdAt) row.createdAt = h.startedAt
+      if (!row.title && cfg.prompts && h.first) row.first = h.first.slice(0, 600)
+    }
+  }
+  if (heads.size > allFiles.length) { const have = new Set(allFiles); for (const file of heads.keys()) if (!have.has(file)) heads.delete(file) }
+  const out = []
+  for (const row of rows.values()) {
+    if (!row || !row.lastAt || now - row.lastAt > CONV_AGE_MS) continue
+    for (const k of Object.keys(row)) if (row[k] === undefined) delete row[k]
+    out.push(row)
+  }
+  out.sort((a, b) => b.lastAt - a.lastAt)
+  return out.slice(0, CONV_MAX)
+}
+
+let convSent = ''
+let convSentAt = 0
+let convSending = false
+
+async function sendConversations(now) {
+  if (convSending) return
+  const rows = conversations(now)
+  if (DRY) { console.log(JSON.stringify({ conversations: rows })); return }
+  const sig = rvOf(JSON.stringify(rows))
+  if (sig === convSent && now - convSentAt < CONV_RESEND_MS) return
+  convSending = true
+  try {
+    const r = await post('/api/agents/conversations', { machine: cfg.machine, v: 2, rows }, 8000)
+    // A dashboard that predates this list answers 404: ask it again in half an hour, not every minute.
+    if (r.ok || r.status === 404) { convSent = sig; convSentAt = now }
+    else logOnce('conversations-post', `the dashboard did not take the list of conversations (HTTP ${r.status})`)
+  } catch { /* unreachable: the next round tries again */ } finally { convSending = false }
 }
 
 // ── where Claude Code is ────────────────────────────────────────────────────

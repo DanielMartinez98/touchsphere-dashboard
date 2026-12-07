@@ -1,7 +1,8 @@
 // The project threads that are not resolved, as the server has them
 // (/api/agents/threads): the pieces of work in a Claude project that are still
-// open, whichever of them is working, waiting for an answer or ready to be
-// looked at.
+// open, whichever of them is working, waiting for an answer, ready to be
+// looked at, or finished and never resolved. The same list carries the
+// claude.ai/code sessions that are not archived (`kind: 'cloud'`).
 //
 // The server cannot ask Claude for this list. A cloud session pushes it, and a
 // thread whose own session reports keeps its row current in between, so the
@@ -25,6 +26,7 @@ export interface ProjectThreadsState {
 const clean = (v: Partial<ThreadsView> | null): ThreadsView => ({
   threads: Array.isArray(v?.threads) ? v.threads : [],
   ...(v?.listAt ? { listAt: v.listAt } : {}),
+  ...(v?.cloudAt ? { cloudAt: v.cloudAt } : {}),
   ...(v?.heardAt ? { heardAt: v.heardAt } : {}),
 })
 
