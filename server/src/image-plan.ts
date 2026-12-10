@@ -34,7 +34,7 @@ import {
   type ImageJob,
 } from './image'
 import { visionModel, ollamaVisionModel, readPrompter } from './image-prompt'
-import { llmChat } from './llm-backend'
+import { llmChat, llmTimeoutMs } from './llm-backend'
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
@@ -353,7 +353,7 @@ function unwrapJson(raw: string): string {
 
 async function askPlanner(image: Buffer, request: string, tools: PlanMode[], styles: DrawStyle[], model: string, minSteps = 0): Promise<{ summary: string; steps: PlanStep[]; changes: string[] }> {
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), PLAN_TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', PLAN_TIMEOUT_MS))
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
