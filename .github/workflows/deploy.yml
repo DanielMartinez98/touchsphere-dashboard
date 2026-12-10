@@ -1,0 +1,102 @@
+name: Deploy to the server
+
+# Starts "Update the dashboard" on the home server once the image for a merge
+# is published, then waits until the server reports that it runs that commit.
+#
+# How it reaches a box behind CGNAT: through the agents-funnel Tailscale node
+# (docker-compose.yml), whose Funnel leads to the app's public listener. The
+# only thing it can do there is POST /api/deploy, checked against DEPLOY_TOKEN,
+# which starts the host's self-update verb and nothing else (server/src/deploy.ts).
+#
+# Two repository secrets, both optional: with either missing this job says so
+# and succeeds, so forks and a box without the door are unaffected.
+#   DEPLOY_URL    https://touchsphere-agents.<tailnet>.ts.net   (no trailing path)
+#   DEPLOY_TOKEN  the same value as DEPLOY_TOKEN in the server's .env
+#
+# Run it by hand (Actions → Deploy to the server → Run workflow, or
+# `gh api -X POST repos/<owner>/<repo>/actions/workflows/deploy.yml/dispatches -f ref=main`)
+# to redeploy main without building again.
+
+on:
+  workflow_run:
+    workflows: ["Build & Publish Docker image"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time; a newer one waits rather than cutting an update short.
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+
+permissions:
+  contents: read   # only to compare commits when main has moved on
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEPLOY_URL: ${{ secrets.DEPLOY_URL }}
+      DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+      WANT: ${{ github.event.workflow_run.head_sha || github.sha }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Start the update and wait for the server to run it
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${DEPLOY_URL}" ] || [ -z "${DEPLOY_TOKEN}" ]; then
+            echo "::notice::DEPLOY_URL or DEPLOY_TOKEN is not set; skipping the deploy."
+            exit 0
+          fi
+          url="${DEPLOY_URL%/}/api/deploy"
+          # The token goes in a header file, never on a command line.
+          hdr=$(mktemp); trap 'rm -f "$hdr"' EXIT
+          printf 'Authorization: Bearer %s\n' "$DEPLOY_TOKEN" > "$hdr"
+
+          running() {
+            curl -sS --max-time 20 -H @"$hdr" "$url" | jq -r '.running // empty' 2>/dev/null || true
+          }
+          # Done when the server runs this commit, or a newer one on main (the
+          # host always deploys main's newest commit, so a later merge counts).
+          done_yet() {
+            local now="$1"
+            [ -n "$now" ] || return 1
+            [ "$now" = "$WANT" ] && return 0
+            local st
+            st=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${WANT}...${now}" --jq .status 2>/dev/null || true)
+            [ "$st" = "ahead" ]
+          }
+
+          now=$(running)
+          echo "Server runs ${now:0:7}; want ${WANT:0:7}."
+          if done_yet "$now"; then
+            echo "Already up to date."
+            exit 0
+          fi
+
+          code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' \
+            -X POST -H @"$hdr" -H 'Content-Type: application/json' \
+            --data "{\"sha\":\"${WANT}\"}" "$url" || echo 000)
+          cat /tmp/start.json 2>/dev/null || true; echo
+          case "$code" in
+            202) echo "Update started." ;;
+            409|429) echo "::notice::The server is already updating ($code); waiting for it." ;;
+            *) echo "::error::The server refused the deploy (HTTP $code)."; exit 1 ;;
+          esac
+
+          # The host waits up to 20 minutes for the image, then replaces the
+          # container; while that happens the door is briefly down.
+          for i in $(seq 1 50); do
+            sleep 30
+            now=$(running)
+            echo "[$((i * 30))s] server runs ${now:-(no answer)}"
+            if done_yet "$now"; then
+              echo "Deployed ${now:0:7}."
+              exit 0
+            fi
+          done
+          echo "::error::The server did not report ${WANT:0:7} within 25 minutes. Settings → Server shows how the update ended."
+          exit 1

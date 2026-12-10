@@ -29,6 +29,7 @@ import guidesRouter from './routes/guides'
 import imageRouter from './routes/image'
 import plexRouter from './routes/plex'
 import hostRouter from './routes/host'
+import deployRouter from './routes/deploy'
 import presenceRouter from './routes/presence'
 import agentsRouter, { agentsPublicRouter } from './routes/agents'
 import aiBoxRouter from './routes/ai-box'
@@ -258,6 +259,9 @@ app.use('/api/guides', dataLimiter, guidesRouter)
 // Settings → Server: updating the host this container runs on. 404s wholesale
 // without HOST_UPDATE_SSH (see host.ts).
 app.use('/api/host', dataLimiter, hostRouter)
+// The deploy door: token-checked "Update the dashboard" for CI. 404 without
+// DEPLOY_TOKEN (see deploy.ts). Also on the Funnel listener below.
+app.use('/api/deploy', deployRouter)
 // The desk sensor on the Pi reports here (a change, plus a heartbeat every
 // 30 s) and the screen and the assistant read from it.
 app.use('/api/presence', dataLimiter, presenceRouter)
@@ -363,7 +367,8 @@ if (isProd) {
 }
 
 // The Agents corner's public door (AGENTS_FUNNEL_PORT): a second listener that
-// carries ONLY the token-checked event post and the reporter scripts, for
+// carries ONLY the token-checked event post, the reporter scripts and the
+// token-checked deploy door, for
 // Tailscale Funnel to publish, so Claude Code sessions in Anthropic's cloud can
 // report. Same idea as smart-calendar's sign-in-only listener: Funnel publishes
 // a port, never a path, so the port itself must carry nothing else.
@@ -382,6 +387,9 @@ if (agentsFunnelPort > 0) {
   }))
   pub.use(express.json({ limit: '64kb' }))
   pub.use('/api/agents', agentsPublicRouter)
+  // Token-checked, one fixed action (see deploy.ts): how GitHub Actions
+  // starts the update after a merge without being on the tailnet.
+  pub.use('/api/deploy', deployRouter)
   pub.use((_req, res) => { res.status(404).json({ error: 'not found' }) })
   pub.listen(agentsFunnelPort, () => {
     console.log(`[startup] agents event listener (public, events only) on :${agentsFunnelPort}`)
