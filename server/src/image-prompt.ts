@@ -42,7 +42,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { ollamaUrlFor, ollamaUrlSettled } from './ai-devices'
-import { llmChat, modelFor } from './llm-backend'
+import { llmChat, llmTimeoutMs, modelFor } from './llm-backend'
 
 // Where the PICTURE-side models live — the improver, the vision composer, the
 // region box finder and (in image-plan.ts) the edit planner. Separate from the
@@ -1067,7 +1067,7 @@ export async function composeRedrawPrompt(
   const maxChars = style.maxChars ?? MAX_PROMPT_CHARS
 
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
   let url = imageModelUrl()
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
@@ -1124,7 +1124,7 @@ export async function composeRedrawPrompt(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     console.warn('[image-prompt] vision error:', msg)
-    return give(false, change, describeCallError(err, model, url))
+    return give(false, change, describeCallError(err, model, url, llmTimeoutMs('vision', TIMEOUT_MS)))
   } finally {
     clearTimeout(timer)
   }
@@ -1155,7 +1155,7 @@ export async function composeKontextInstruction(
     conversation: { purpose: 'Rewriting an edit that changed nothing', model, turns },
   })
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
@@ -1219,7 +1219,7 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
     conversation: { purpose: 'Looking at the first frame and writing the motion', model, turns },
   })
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
   let url = imageModelUrl()
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
@@ -1260,7 +1260,7 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     console.warn('[image-prompt] animate error:', msg)
-    return give(false, motion, describeCallError(err, model, url))
+    return give(false, motion, describeCallError(err, model, url, llmTimeoutMs('vision', TIMEOUT_MS)))
   } finally {
     clearTimeout(timer)
   }
@@ -1294,7 +1294,7 @@ export interface Box { left: number; top: number; right: number; bottom: number 
 export async function locateBox(image: Buffer, what: string): Promise<Box | null> {
   const model = visionModel()
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`

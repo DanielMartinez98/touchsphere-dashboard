@@ -71,7 +71,7 @@ import { note } from './guide-activity'
 import { cacheGuideImage } from './guide-media'
 import { searchYouTube } from './routes/browse'
 import { ollamaUrlSettled } from './ai-devices'
-import { llmChat, modelFor } from './llm-backend'
+import { llmChat, llmTimeoutMs, modelFor } from './llm-backend'
 
 // Where the guide model lives. Its own setting for the same reason the picture
 // models have one: a guide is a dozen calls nobody is waiting on, and the cloud
@@ -179,7 +179,7 @@ async function postChat(
   format: JsonSchema | 'json',
 ): Promise<string | null> {
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('guide', TIMEOUT_MS))
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`

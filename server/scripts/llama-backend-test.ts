@@ -114,6 +114,44 @@ async function main(): Promise<void> {
   const oa = be.toOpenAi({ model: 'qwen4', messages: [{ role: 'user', content: 'x' }], format: schema, options: { num_predict: -1 } })
   check((oa['response_format'] as { json_schema?: { schema?: unknown } })?.json_schema?.schema === schema && !('max_tokens' in oa), 'a schema becomes json_schema, num_predict -1 sets no limit', oa)
 
+  // 7. A render asks llama-swap to unload the model first, once.
+  const unloadsBefore = llama.seen.filter(x => x.path.startsWith('/api/models/unload')).length
+  await be.freeLlama()
+  const unloads = llama.seen.filter(x => x.path.startsWith('/api/models/unload'))
+  check(unloads.length === unloadsBefore + 1 && unloads.at(-1)!.path === '/api/models/unload/qwen4', 'before a render, llama-swap is asked to unload qwen4', unloads.map(x => x.path))
+  await be.freeLlama()
+  check(llama.seen.filter(x => x.path.startsWith('/api/models/unload')).length === unloadsBefore + 1, 'and not again while nothing has loaded it since')
+
+  // 8. The caller's deadline holds: a stuck llama-server is given up on when
+  // the caller stops waiting, and Ollama is not sent an aborted request.
+  const stuck = http.createServer(() => { /* never answers */ })
+  await new Promise<void>(r => stuck.listen(0, '127.0.0.1', () => r()))
+  process.env['LLAMA_URL'] = `http://127.0.0.1:${(stuck.address() as AddressInfo).port}`
+  const ollamaBefore = ollama.seen.length
+  const t0 = Date.now()
+  let threw: unknown = null
+  try {
+    await be.llmChat('writeup', ollama.url, {
+      method: 'POST', signal: AbortSignal.timeout(300),
+      body: JSON.stringify({ model: 'qwen4', stream: false, messages: [{ role: 'user', content: 'x' }] }),
+    }, 'gemma4')
+  } catch (err) { threw = err }
+  const took = Date.now() - t0
+  check(!!threw && (threw as { name?: string }).name !== undefined && took < 3000, "a stuck llama call ends at the caller's deadline", { took, threw: String(threw) })
+  check(ollama.seen.length === ollamaBefore, 'and no aborted request goes to Ollama')
+  stuck.closeAllConnections(); stuck.close()
+
+  // 9. A caller with a long budget still gets the Ollama fallback after llama fails.
+  process.env['LLAMA_URL'] = llama.url
+  llamaStatus = 503
+  const fb = await be.llmChatDetailed('writeup', ollama.url, {
+    method: 'POST', signal: AbortSignal.timeout(10_000),
+    body: JSON.stringify({ model: 'qwen4', stream: false, messages: [{ role: 'user', content: 'x' }] }),
+  }, 'gemma4')
+  check(fb.via === 'ollama' && fb.res.ok, "a failed llama call falls back inside the caller's deadline", fb.via)
+  llamaStatus = 200
+  check(be.llmTimeoutMs('vision', 45_000) === 225_000 && be.llmTimeoutMs('chat' as never, 45_000) === 45_000, 'a routed job gets its Ollama budget plus llama-server\'s')
+
   llama.close(); ollama.close()
   console.log(failures ? `\n${failures} failed` : '\nall passed')
   process.exit(failures ? 1 : 0)

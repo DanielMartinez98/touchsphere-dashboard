@@ -31,7 +31,7 @@ import { broadcast } from './routes/system'
 import { advanceSeed, paramsFor, type ImageParams } from './image-params'
 import { estimateRender, humanMs, recordRender } from './image-timing'
 import { serviceUrl, serviceUrlSettled, onAiServiceChange } from './ai-devices'
-import { setVramHooks } from './llm-backend'
+import { freeLlama, setVramHooks } from './llm-backend'
 import type { AiExchange, PromptLength } from './image-prompt'
 import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
 
@@ -5991,6 +5991,9 @@ async function uploadSource(job: ImageJob): Promise<string> {
 }
 
 async function queuePrompt(graph: ComfyGraph): Promise<string> {
+  // Qwen on llama-swap stays loaded for its ttl after reading the picture;
+  // let it go first so the render has the card (see freeLlama()).
+  await freeLlama()
   const res = await comfyFetch('/prompt', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

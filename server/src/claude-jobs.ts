@@ -29,7 +29,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { ollamaUrlSettled } from './ai-devices'
-import { llmChatDetailed, modelFor } from './llm-backend'
+import { llmChatDetailed, llmTimeoutMs, modelFor } from './llm-backend'
 import { readOverrides, fillTemplate } from './prompt-overrides'
 import { broadcast } from './routes/system'
 import { boardChanged, linkJobSession, machineInfo, machineInfos, noteClaim, noteRunner, registerJobs, releaseRunner, type MachineInfo } from './agents'
@@ -377,8 +377,9 @@ function tidy(text: string): string {
 /** Never throws: a failure keeps the request as it was and says why. */
 export async function writeUp(request: string, project?: string): Promise<{ prompt: string; by?: string; why?: string }> {
   const model = claudeModel()
+  const budget = llmTimeoutMs('writeup', WRITE_TIMEOUT_MS)
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), WRITE_TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), budget)
   try {
     const url = (await ollamaUrlSettled('chat')).replace(/\/$/, '')
     const headers: Record<string, string> = { 'content-type': 'application/json' }
@@ -400,7 +401,7 @@ export async function writeUp(request: string, project?: string): Promise<{ prom
     if (text.length < Math.min(request.length, 20)) return { prompt: request, why: `${model}'s version was shorter than your request, so Claude got your words as they were` }
     return { prompt: text.slice(0, MAX_PROMPT), by: via === 'llama' ? model : ollamaClaudeModel() }
   } catch (err) {
-    const why = ctrl.signal.aborted ? `${model} took over ${Math.round(WRITE_TIMEOUT_MS / 1000)} s`
+    const why = ctrl.signal.aborted ? `${model} took over ${Math.round(budget / 1000)} s`
       : `the language model could not be reached (${err instanceof Error ? err.message : String(err)})`
     return { prompt: request, why: `${why}, so Claude got your words as they were` }
   } finally { clearTimeout(timer) }
