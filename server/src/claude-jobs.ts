@@ -29,6 +29,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { ollamaUrlSettled } from './ai-devices'
+import { llmChatDetailed, modelFor } from './llm-backend'
 import { readOverrides, fillTemplate } from './prompt-overrides'
 import { broadcast } from './routes/system'
 import { boardChanged, linkJobSession, machineInfo, machineInfos, noteClaim, noteRunner, registerJobs, releaseRunner, type MachineInfo } from './agents'
@@ -362,7 +363,8 @@ export function claudeSystemPrompt(project?: string): string {
   return fillTemplate(claudeTemplate(), { project: project ? `- The work is in the project "${project}".` : '' }, '\n')
 }
 
-export function claudeModel(): string { return process.env['OLLAMA_MODEL'] ?? 'gemma3' }
+const ollamaClaudeModel = (): string => process.env['OLLAMA_MODEL'] ?? 'gemma3'
+export function claudeModel(): string { return modelFor('writeup', ollamaClaudeModel()) }
 
 function tidy(text: string): string {
   let t = text.trim()
@@ -382,7 +384,7 @@ export async function writeUp(request: string, project?: string): Promise<{ prom
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     const key = process.env['OLLAMA_API_KEY']
     if (key) headers['authorization'] = `Bearer ${key}`
-    const res = await fetch(`${url}/api/chat`, {
+    const { res, via } = await llmChatDetailed('writeup', url, {
       method: 'POST', headers, signal: ctrl.signal,
       body: JSON.stringify({
         model, stream: false, think: false,
@@ -390,13 +392,13 @@ export async function writeUp(request: string, project?: string): Promise<{ prom
         // num_ctx: Ollama's 4096 default cuts from the front, where the rules are.
         options: { num_ctx: 8192, temperature: 0.3, num_predict: 1200 },
       }),
-    })
+    }, ollamaClaudeModel())
     if (!res.ok) return { prompt: request, why: `${model} answered HTTP ${res.status}, so Claude got your words as they were` }
     const json = (await res.json()) as { message?: { content?: string }; response?: string }
     const text = tidy(json.message?.content ?? json.response ?? '')
     if (!text) return { prompt: request, why: `${model} returned nothing, so Claude got your words as they were` }
     if (text.length < Math.min(request.length, 20)) return { prompt: request, why: `${model}'s version was shorter than your request, so Claude got your words as they were` }
-    return { prompt: text.slice(0, MAX_PROMPT), by: model }
+    return { prompt: text.slice(0, MAX_PROMPT), by: via === 'llama' ? model : ollamaClaudeModel() }
   } catch (err) {
     const why = ctrl.signal.aborted ? `${model} took over ${Math.round(WRITE_TIMEOUT_MS / 1000)} s`
       : `the language model could not be reached (${err instanceof Error ? err.message : String(err)})`

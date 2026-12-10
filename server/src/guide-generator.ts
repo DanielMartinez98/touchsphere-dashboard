@@ -71,6 +71,7 @@ import { note } from './guide-activity'
 import { cacheGuideImage } from './guide-media'
 import { searchYouTube } from './routes/browse'
 import { ollamaUrlSettled } from './ai-devices'
+import { llmChat, modelFor } from './llm-backend'
 
 // Where the guide model lives. Its own setting for the same reason the picture
 // models have one: a guide is a dozen calls nobody is waiting on, and the cloud
@@ -91,7 +92,9 @@ const OLLAMA_API_KEY = process.env['OLLAMA_API_KEY'] ?? ''
  * job than answering "what's the weather", so the small model that is right for
  * the voice loop is the wrong place to economize here.
  */
-const GUIDE_MODEL = process.env['OLLAMA_GUIDE_MODEL'] ?? OLLAMA_MODEL
+/** The Ollama model that writes guides; also the fallback when llama-server writes them (LLAMA_JOBS). */
+const OLLAMA_GUIDE_MODEL = process.env['OLLAMA_GUIDE_MODEL'] ?? OLLAMA_MODEL
+const guideModel = (): string => modelFor('guide', OLLAMA_GUIDE_MODEL)
 
 // Generous compared to the 30 s the conversation gets: nobody is waiting on a
 // spoken reply here, and a section of forty steps is a lot of tokens for a
@@ -180,7 +183,7 @@ async function postChat(
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
-    const res = await fetch(`${(await ollamaUrlSettled('guide')).replace(/\/$/, '')}/api/chat`, {
+    const res = await llmChat('guide', (await ollamaUrlSettled('guide')).replace(/\/$/, ''), {
       method: 'POST',
       headers,
       signal: ctrl.signal,
@@ -188,7 +191,7 @@ async function postChat(
       // think:false for the same reason as the chat route — a reasoning model
       // puts its answer in `thinking` and leaves `content` empty.
       body: JSON.stringify({
-        model: GUIDE_MODEL,
+        model: guideModel(),
         stream: false,
         think: false,
         format,
@@ -199,7 +202,7 @@ async function postChat(
         // be cut off mid-JSON — a truncated object parses as nothing at all.
         options: { num_ctx: NUM_CTX, num_predict: 3072, temperature: 0.3 },
       }),
-    })
+    }, OLLAMA_GUIDE_MODEL)
     if (!res.ok) {
       console.warn(`[guides] ollama ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`)
       return null
@@ -1973,7 +1976,7 @@ export function startGuide(opts: { itemId: string; title: string; order?: string
     itemId, title, stage: 'queued', level: 'info',
     message: `${existing ? 'Rebuilding from scratch' : 'Queued a new guide'}` +
              `${order ? `, ordered "${order}"` : ''}${sourceSite ? `, sourced from ${sourceSite}` : ''} — ` +
-             `model ${GUIDE_MODEL}, ${NUM_CTX} token context, ` +
+             `model ${guideModel()}, ${NUM_CTX} token context, ` +
              `${WEB_FIRST ? `walkthrough sites first via ${SEARCH_PROVIDERS.join(' → ')}` : 'wiki-first (no search provider)'}`,
   })
   enqueue(() => run(itemId, title, order, sourceSite))

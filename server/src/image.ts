@@ -31,6 +31,7 @@ import { broadcast } from './routes/system'
 import { advanceSeed, paramsFor, type ImageParams } from './image-params'
 import { estimateRender, humanMs, recordRender } from './image-timing'
 import { serviceUrl, serviceUrlSettled, onAiServiceChange } from './ai-devices'
+import { setVramHooks } from './llm-backend'
 import type { AiExchange, PromptLength } from './image-prompt'
 import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
 
@@ -2585,6 +2586,24 @@ function reachable(graph: ComfyGraph, roots: string[]): ComfyGraph {
  * killer (12.8 GB resident) while the second loaded. Measured: 13.5 GB in use
  * before, 3.1 GB after.
  */
+// llama-server (llm-backend.ts) wants most of the same card for the picture
+// reader; it asks an idle ComfyUI to let go first, the way a clip does.
+setVramHooks({
+  busy: async () => {
+    const res = await comfyFetch('/queue', undefined, 5000)
+    if (!res.ok) return false
+    const q = await res.json() as { queue_running?: unknown[] }
+    return (q.queue_running ?? []).length > 0
+  },
+  free: async () => {
+    await comfyFetch('/free', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ unload_models: true, free_memory: true }),
+    }, 5000).catch(() => undefined)
+  },
+})
+
 async function freeComfy(): Promise<void> {
   await comfyFetch('/free', {
     method: 'POST',
