@@ -212,7 +212,9 @@ services:
   # sessions can only reach the internet on port 443, and this box's own 443 is
   # the private dashboard, so this is a second Tailscale node with a name of its
   # own (touchsphere-agents.<tailnet>.ts.net) whose Funnel on 443 leads to the
-  # app's events-only listener (AGENTS_FUNNEL_PORT) and nothing else. Userspace
+  # app's events-only listener (AGENTS_FUNNEL_PORT) and nothing else. With
+  # DEPLOY_TOKEN set it also carries the deploy door GitHub Actions uses after
+  # a merge (server/src/deploy.ts). Userspace
   # networking: no extra privileges. TS_AGENTS_AUTHKEY goes in .env, once; the
   # node's identity is then kept in its volume.
   agents-funnel:
