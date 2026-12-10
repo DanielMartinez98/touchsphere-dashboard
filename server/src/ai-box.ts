@@ -45,6 +45,7 @@ const SERVICES: { env: string; label: string; fallbackEnv?: string }[] = [
   { env: 'OLLAMA_FALLBACK_URL', label: 'Chat fallback model' },
   { env: 'OLLAMA_IMAGE_URL',    label: 'Picture-side models', fallbackEnv: 'OLLAMA_URL' },
   { env: 'OLLAMA_GUIDE_URL',    label: 'Guide writer',        fallbackEnv: 'OLLAMA_URL' },
+  { env: 'LLAMA_URL',           label: 'Qwen4 (llama-server)' },
 ]
 
 const PROBE_EVERY_MS = 30_000

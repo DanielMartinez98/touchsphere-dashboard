@@ -33,7 +33,8 @@ import {
   segmentationAvailable, inpaintAvailable,
   type ImageJob,
 } from './image'
-import { visionModel, readPrompter} from './image-prompt'
+import { visionModel, ollamaVisionModel, readPrompter } from './image-prompt'
+import { llmChat } from './llm-backend'
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
@@ -356,7 +357,7 @@ async function askPlanner(image: Buffer, request: string, tools: PlanMode[], sty
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
-    const res = await fetch(`${(await ollamaUrlSettled('image')).replace(/\/$/, '')}/api/chat`, {
+    const res = await llmChat('vision', (await ollamaUrlSettled('image')).replace(/\/$/, ''), {
       method: 'POST', headers, signal: ctrl.signal,
       body: JSON.stringify({
         model, stream: false, think: false, format: 'json',
@@ -373,7 +374,7 @@ async function askPlanner(image: Buffer, request: string, tools: PlanMode[], sty
         keep_alive: 0,   // the planner shares the card with the renders it plans
         options: { num_ctx: 16384, temperature: 0.3, num_predict: 900 },
       }),
-    })
+    }, ollamaVisionModel())
     if (!res.ok) {
       const body = await res.text().catch(() => '')
       throw new Error(`the planning model answered ${res.status}: ${body.slice(0, 160)}`)

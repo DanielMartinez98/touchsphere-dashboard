@@ -91,6 +91,9 @@ console.log('[startup] picture-side models   :', `${process.env['OLLAMA_IMAGE_MO
   ` / ${process.env['OLLAMA_VISION_MODEL'] || process.env['OLLAMA_IMAGE_MODEL'] || process.env['OLLAMA_MODEL'] || 'gemma3'} (vision)` +
   ` at ${ollamaUrlFor('image')}` +
   (ollamaUrlFor('image') !== ollamaUrlFor('chat') ? '' : ' (same as chat — set OLLAMA_IMAGE_URL to move them)'))
+console.log('[startup] llama-server          :', process.env['LLAMA_URL']
+  ? `${process.env['LLAMA_MODEL'] || 'qwen4'} at ${process.env['LLAMA_URL']} for ${process.env['LLAMA_JOBS'] || 'vision, guide, writeup'} (Ollama is the fallback)`
+  : '— not set (every language-model job goes to Ollama)')
 console.log('[startup] AI_BOXES              :', process.env['AI_BOXES'] ? `${process.env['AI_BOXES']} (Settings → AI box picks one)` : '— not set (AI URLs are used exactly as given)')
 console.log('[startup] OLLAMA_API_KEY        :', process.env['OLLAMA_API_KEY']       ? '✓ set' : '— not set (no auth header)')
 console.log('[startup] YOUTUBE_API_KEY       :', process.env['YOUTUBE_API_KEY']      ? '✓ set' : '— not set (video search falls back to scraping)')

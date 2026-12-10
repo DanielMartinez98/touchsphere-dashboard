@@ -42,6 +42,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { ollamaUrlFor, ollamaUrlSettled } from './ai-devices'
+import { llmChat, modelFor } from './llm-backend'
 
 // Where the PICTURE-side models live — the improver, the vision composer, the
 // region box finder and (in image-plan.ts) the edit planner. Separate from the
@@ -1002,6 +1003,11 @@ export function stripInvented(original: string, rewrite: string): string {
 
 /** The model composeRedrawPrompt() will use. */
 export function visionModel(): string {
+  return modelFor('vision', ollamaVisionModel())
+}
+
+/** The Ollama model that looks at pictures: what visionModel() is when llama-server is not in use, and its fallback when it is. */
+export function ollamaVisionModel(): string {
   return ENV_VISION_MODEL || prompterModel()
 }
 
@@ -1068,7 +1074,7 @@ export async function composeRedrawPrompt(
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
 
     url = (await ollamaUrlSettled('image')).replace(/\/$/, '')
-    const res = await fetch(`${url}/api/chat`, {
+    const res = await llmChat('vision', url, {
       method: 'POST',
       headers,
       signal: ctrl.signal,
@@ -1091,7 +1097,7 @@ export async function composeRedrawPrompt(
         // Uncapped for Anima, as in improvePrompt().
         options: { num_ctx: 8192, temperature: 0.4, num_predict: Number.isFinite(maxChars) ? (style.length ? 1200 : 500) : -1 },
       }),
-    })
+    }, ollamaVisionModel())
 
     if (!res.ok) {
       const body = await res.text().catch(() => '')
@@ -1153,7 +1159,7 @@ export async function composeKontextInstruction(
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
-    const res = await fetch(`${(await ollamaUrlSettled('image')).replace(/\/$/, '')}/api/chat`, {
+    const res = await llmChat('vision', (await ollamaUrlSettled('image')).replace(/\/$/, ''), {
       method: 'POST',
       headers,
       signal: ctrl.signal,
@@ -1173,7 +1179,7 @@ export async function composeKontextInstruction(
         // never stops.
         options: { num_ctx: 8192, temperature: 0.3, num_predict: -1 },
       }),
-    })
+    }, ollamaVisionModel())
     if (!res.ok) {
       const body = await res.text().catch(() => '')
       turns.push(turn('assistant', `(no answer: HTTP ${res.status}${body ? ` — ${body.slice(0, 300)}` : ''})`))
@@ -1219,7 +1225,7 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
     url = (await ollamaUrlSettled('image')).replace(/\/$/, '')
-    const res = await fetch(`${url}/api/chat`, {
+    const res = await llmChat('vision', url, {
       method: 'POST',
       headers,
       signal: ctrl.signal,
@@ -1235,7 +1241,7 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
         keep_alive: 0,
         options: { num_ctx: 8192, temperature: 0.4, num_predict: 900 },
       }),
-    })
+    }, ollamaVisionModel())
     if (!res.ok) {
       const body = await res.text().catch(() => '')
       turns.push(turn('assistant', `(no answer: HTTP ${res.status}${body ? ` — ${body.slice(0, 300)}` : ''})`))
@@ -1292,7 +1298,7 @@ export async function locateBox(image: Buffer, what: string): Promise<Box | null
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
-    const res = await fetch(`${(await ollamaUrlSettled('image')).replace(/\/$/, '')}/api/chat`, {
+    const res = await llmChat('vision', (await ollamaUrlSettled('image')).replace(/\/$/, ''), {
       method: 'POST', headers, signal: ctrl.signal,
       body: JSON.stringify({
         model, stream: false, think: false, format: 'json',
@@ -1311,7 +1317,7 @@ export async function locateBox(image: Buffer, what: string): Promise<Box | null
         // locateBox is shown a picture too — same window as the others.
         options: { num_ctx: 8192, temperature: 0, num_predict: 120 },
       }),
-    })
+    }, ollamaVisionModel())
     if (!res.ok) { console.warn(`[image-prompt] locate ${res.status}`); return null }
     const json = (await res.json()) as { message?: { content?: string }; response?: string }
     const text = unwrap(json.message?.content ?? json.response ?? '')
