@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, lazy, Suspense, type ReactNode } from 'react'
 import { FocusTimerCard } from './settings/FocusTimerCard'
 import { Check, X as XIcon, RotateCw, ClipboardCopy, MessageSquare, Trash2, Volume2, Download, Pin, ChevronDown, ChevronRight, Star, Plus, Eye, EyeOff, Pencil,
-  Smile, Brain, ScrollText, Keyboard, Clock, Mail, ListChecks, BarChart3, Palette, BookOpen, Cpu, Server, Network, HardDrive, Bug, type LucideIcon } from 'lucide-react'
+  Smile, Brain, ScrollText, Keyboard, Clock, Mail, ListChecks, BarChart3, Palette, BookOpen, Cpu, Server, Network, HardDrive, Bug, Sparkles, type LucideIcon } from 'lucide-react'
 import { useAudioDevices } from '../hooks/useAudioDevices'
 import { useDevice } from '../hooks/useDevice'
 import { playSound, playRecordChime } from '../utils/sound'
@@ -32,13 +32,14 @@ import { useNotionMe } from '../hooks/useNotionMe'
 import IdentityPicker from './widgets/NotionWidget/IdentityPicker'
 import { TouchInput } from './TouchInput'
 import DevicesTab from './DevicesTab'
+import { AiModelsTab } from './AiModelsTab'
 import { KeyboardCard } from './KeyboardCard'
 import { AppStoreTab } from './AppStoreTab'
 import { PromptsTab } from './PromptsTab'
 import { Card, Hint, Section, Switch, SwitchRow } from './settings/ui'
 import { btn } from './settings/buttons'
 
-type Tab = 'assistant' | 'vtuber' | 'sounds' | 'hardware' | 'schedule' | 'memory' | 'guides' | 'drawing' | 'prompts' | 'mail' | 'notion' | 'apps' | 'system' | 'aibox' | 'devices' | 'server' | 'debug'
+type Tab = 'assistant' | 'vtuber' | 'sounds' | 'hardware' | 'schedule' | 'memory' | 'guides' | 'drawing' | 'prompts' | 'mail' | 'notion' | 'apps' | 'system' | 'aibox' | 'devices' | 'models' | 'server' | 'debug'
 
 const TAB_GROUPS = ['Assistant', 'This screen', 'Corners', 'Machines'] as const
 interface TabDef {
@@ -448,6 +449,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
     ...(aiBoxEnabled ? [{ id: 'aibox' as const, group: 'Machines' as const, label: 'AI box', icon: Server, about: 'Which GPU box the local AI goes to, and switching a box on or off.' }] : []),
     // Always: picking a machine per service needs nothing set up first.
     { id: 'devices',   group: 'Machines', label: 'AI devices', icon: Network,       about: 'Pick a machine for each AI service (language model, pictures, voice in and out) on top of the AI box.' },
+    { id: 'models',    group: 'Machines', label: 'AI models', icon: Sparkles,       about: 'Which AI model does each job, its backup, and which one last answered.' },
     // Only when the server says it is set up: an "update the host" tab that
     // can't reach a host is a tab full of broken buttons.
     ...(hostEnabled ? [{ id: 'server' as const, group: 'Machines' as const, label: 'Server', icon: HardDrive, about: 'Updating the machine the dashboard runs on, and the dashboard itself.' }] : []),
@@ -1441,6 +1443,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
 
             {/* Devices tab — which machine does each AI service, over the AI box */}
             {tab === 'devices' && <DevicesTab />}
+            {tab === 'models' && <AiModelsTab />}
 
             {/* Server tab — updating the machine this runs on */}
             {tab === 'server' && <ServerTab />}

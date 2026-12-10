@@ -718,7 +718,7 @@ function ImageDetails({
   // own `seq` guard, and nothing above needs to know it is open.
   const [history, setHistory] = useState(false)
   const st = image.settings
-  const rows: { label: string; value: string }[] = []
+  const rows: { label: string; value: string; warn?: boolean }[] = []
 
   // A picture the user added from their own device has no style, no sampler and
   // no seed — it was not drawn here. Saying so once is the whole of its detail
@@ -788,6 +788,17 @@ function ImageDetails({
       value: `${st.improver.state === 'failed' ? 'did not run' : 'skipped'}${st.improver.why ? ` · ${st.improver.why}` : ''}`,
     })
   }
+  // Every AI step behind the picture with the model that did it, so "which
+  // model wrote this?" is answered here, and a backup that stood in for the
+  // main model (Qwen4 down, gemma4 answered) is said outright.
+  for (const step of st?.ai ?? []) {
+    rows.push(step.backupFor !== undefined
+      ? {
+          label: 'AI used', warn: true,
+          value: `${step.model} (backup, because ${step.backupFor || 'the main model'} was not available${step.backupWhy ? `: ${step.backupWhy}` : ''}) · ${step.purpose}`,
+        }
+      : { label: 'AI used', value: `${step.model} · ${step.purpose}` })
+  }
   const when = new Date(image.at)
   rows.push({
     label: uploaded ? 'Added' : 'Drawn',
@@ -801,12 +812,12 @@ function ImageDetails({
     <div className="shrink-0 max-h-[38%] overflow-y-auto px-4 pb-3">
       <div className="rounded-2xl bg-white/[0.06] border border-hairline px-3.5 py-3">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[12px]">
-          {rows.map(r => (
-            <div key={r.label} className="contents">
+          {rows.map((r, i) => (
+            <div key={`${r.label}-${i}`} className="contents">
               <dt className="text-white/35 whitespace-nowrap">{r.label}</dt>
               {/* selectable-text for the same reason the prompt caption has it:
                   a seed is a number someone copies by hand on a phone. */}
-              <dd className="selectable-text text-white/80 tabular-nums break-words min-w-0">{r.value}</dd>
+              <dd className={`selectable-text tabular-nums break-words min-w-0 ${r.warn ? 'text-amber-300' : 'text-white/80'}`}>{r.value}</dd>
             </div>
           ))}
         </dl>

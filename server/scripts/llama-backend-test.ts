@@ -50,7 +50,8 @@ async function main(): Promise<void> {
   process.env['CACHE_DIR'] = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'llama-test-'))
 
   const be = await import('../src/llm-backend')
-  const { locateBox, visionModel } = await import('../src/image-prompt')
+  const { locateBox, visionModel, composeRedrawPrompt } = await import('../src/image-prompt')
+  const { lastUse } = await import('../src/ai-usage')
   const { writeUp, claudeModel } = await import('../src/claude-jobs')
   const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex')
 
@@ -84,6 +85,8 @@ async function main(): Promise<void> {
 
   const w = await writeUp('the plex thing is broken again pls look')
   check(w.by === 'qwen4' && llama.seen.at(-1)!.body['messages'] !== undefined && w.prompt === llamaAnswer, 'the write-up for Claude comes from llama-server', w)
+  const u1 = lastUse('writeup')
+  check(!!u1 && u1.model === 'qwen4' && !u1.backup && u1.ok, 'the AI models table records qwen4 writing it up', u1)
 
   // 3. llama-server fails: the same request goes to Ollama's old model.
   llamaStatus = 503
@@ -93,6 +96,16 @@ async function main(): Promise<void> {
   check(w2.by === 'gemma4' && w2.prompt.startsWith('Written up by gemma4'), 'and the write-up says gemma4 wrote it', w2)
   const box2 = await locateBox(png, 'the hat')
   check(!!box2 && box2.right === 0.5, 'the picture reader falls back too', box2)
+  const u2 = lastUse('vision')
+  check(!!u2 && u2.model === 'gemma4' && u2.backup && u2.wanted === 'qwen4' && !!u2.why, 'the AI models table says the backup gemma4 stood in for qwen4, and why', u2)
+  const redraw = await composeRedrawPrompt(png, 'make it night', { label: 'Test' })
+  check(redraw.model === 'gemma4' && redraw.conversation?.model === 'gemma4' && redraw.conversation?.backupFor === 'qwen4' && !!redraw.conversation?.backupWhy,
+    "a picture's conversation names gemma4 as the backup for qwen4, not qwen4", { model: redraw.model, conv: { ...redraw.conversation, turns: undefined } })
+  const { aiModelRows } = await import('../src/routes/ai-models')
+  const rows = aiModelRows()
+  const vis = rows.find(r => r.id === 'vision'), imp = rows.find(r => r.id === 'improver')
+  check(vis?.model === 'qwen4' && vis?.backup === 'gemma4' && !!vis?.last?.backup, 'GET /api/ai-models: reading pictures is qwen4 with gemma4 as backup, last answered by the backup', vis)
+  check(!!imp && imp.backup === '' && imp.note.includes('on purpose'), 'and the improver says it stays on its own model on purpose', imp)
 
   // 4. llama-server down entirely.
   llamaStatus = 200

@@ -95,6 +95,11 @@ const OLLAMA_API_KEY = process.env['OLLAMA_API_KEY'] ?? ''
 /** The Ollama model that writes guides; also the fallback when llama-server writes them (LLAMA_JOBS). */
 const OLLAMA_GUIDE_MODEL = process.env['OLLAMA_GUIDE_MODEL'] ?? OLLAMA_MODEL
 const guideModel = (): string => modelFor('guide', OLLAMA_GUIDE_MODEL)
+/** For the "which model does what" table: the guide writer and its backup. */
+export function guideModels(): { model: string; backup: string } {
+  const model = guideModel()
+  return { model, backup: model !== OLLAMA_GUIDE_MODEL ? OLLAMA_GUIDE_MODEL : '' }
+}
 
 // Generous compared to the 30 s the conversation gets: nobody is waiting on a
 // spoken reply here, and a section of forty steps is a lot of tokens for a

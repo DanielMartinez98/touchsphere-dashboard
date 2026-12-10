@@ -59,6 +59,8 @@ export interface ImageSettings {
   improverNotes?:  string
   /** Every model conversation behind the prompt, verbatim. Only /lineage sends it; the gallery list leaves it out. */
   conversation?:   AiExchange[]
+  /** Which model did each AI step, in order, and whether a backup stood in for the main one. */
+  ai?:             AiStepUsed[]
   /** Drawn in two passes: the composition at this size first, then enlarged and re-detailed. */
   hiresFrom?:      string
   /** Booster text that was appended to the prompt, when there was any. */
@@ -81,6 +83,17 @@ export interface AiExchange {
   purpose: string
   model:   string
   turns:   AiTurn[]
+  /** The main model that was wanted, when it failed and `model` (its backup) answered instead. */
+  backupFor?: string
+  backupWhy?: string
+}
+
+/** One AI step behind a picture: which model did it, and whether it was the backup. */
+export interface AiStepUsed {
+  purpose:    string
+  model:      string
+  backupFor?: string
+  backupWhy?: string
 }
 
 /**

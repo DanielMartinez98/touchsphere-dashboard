@@ -58,6 +58,11 @@ function Conversation({ ex }: { ex: AiExchange }) {
         <span className="flex-1 min-w-0">
           <span className="block text-[12px] text-white/75">{ex.purpose}</span>
           <span className="block text-[11px] text-white/35">{ex.model} · {ex.turns.length} messages</span>
+          {ex.backupFor !== undefined && (
+            <span className="block text-[11px] text-amber-300/80">
+              Backup used: {ex.backupFor || 'the main model'} was not available{ex.backupWhy ? ` (${ex.backupWhy})` : ''}
+            </span>
+          )}
         </span>
         <ChevronRight size={14} className={`shrink-0 text-white/40 transition-transform ${open ? 'rotate-90' : ''}`} />
       </button>

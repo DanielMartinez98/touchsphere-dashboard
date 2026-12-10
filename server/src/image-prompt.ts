@@ -42,7 +42,9 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { ollamaUrlFor, ollamaUrlSettled } from './ai-devices'
-import { llmChat, llmTimeoutMs, modelFor } from './llm-backend'
+import { answeredBy, llmChat, llmTimeoutMs, modelFor, type Answered } from './llm-backend'
+import { noteUse, placeOf } from './ai-usage'
+import { boxNameFor } from './ai-box'
 
 // Where the PICTURE-side models live — the improver, the vision composer, the
 // region box finder and (in image-plan.ts) the edit planner. Separate from the
@@ -730,6 +732,15 @@ export interface AiExchange {
   purpose: string
   model:   string
   turns:   AiTurn[]
+  /** The main model that was wanted, when it failed and `model` (its backup) answered instead. */
+  backupFor?: string
+  /** Why the main model was not used. */
+  backupWhy?: string
+}
+
+/** The backup fields of an exchange, when the backup answered. */
+export function backupOf(used: Answered | undefined): Pick<AiExchange, 'backupFor' | 'backupWhy'> {
+  return used?.backup ? { backupFor: used.wanted ?? '', ...(used.why ? { backupWhy: used.why } : {}) } : {}
 }
 
 /** A turn is stored on every picture in the gallery index, so a runaway answer is cut. */
@@ -816,6 +827,7 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
         },
         }),
       })
+      noteUse('improver', { model, backup: false, ok: res.ok, where: placeOf(url, boxNameFor) })
       if (!res.ok) {
         const body = await res.text().catch(() => '')
         console.warn(`[image-prompt] ollama ${res.status}: ${body.slice(0, 200)}`)
@@ -834,6 +846,7 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
       notes = first.notes
     } catch (err) {
       const httpErr = err instanceof Error && err.message.startsWith(`${model} answered HTTP`)
+      if (!httpErr) noteUse('improver', { model, backup: false, ok: false, where: placeOf(url, boxNameFor), why: describeCallError(err, model, url, timeoutMs) })
       return give(false, prompt, httpErr ? (err as Error).message : describeCallError(err, model, url, timeoutMs))
     }
     if (!text) return give(false, prompt, `${model} returned an empty answer`)
@@ -1055,14 +1068,15 @@ export async function composeRedrawPrompt(
   image: Buffer, change: string, style: StyleFacts,
 ): Promise<Improvement> {
   const started = Date.now()
-  const model = visionModel()
+  let model = visionModel()
+  let used: Answered | undefined
   // The user's own template (Settings → Drawing), read per call for the same
   // reason the improver's is: an edit has to reach the NEXT redraw.
   const system = buildSystemPrompt(readPrompter().visionTemplate, style) + lengthRule(style.length)
   const turns: AiTurn[] = [turn('system', system), turn('user', visionUserMessage(change), { picture: true })]
   const give = (changed: boolean, text: string, why: string): Improvement => ({
     prompt: text, original: change, changed, model, ms: Date.now() - started, why,
-    conversation: { purpose: 'Looking at the picture and writing the whole prompt with your change', model, turns },
+    conversation: { ...backupOf(used), purpose: 'Looking at the picture and writing the whole prompt with your change', model, turns },
   })
   const maxChars = style.maxChars ?? MAX_PROMPT_CHARS
 
@@ -1098,6 +1112,8 @@ export async function composeRedrawPrompt(
         options: { num_ctx: 8192, temperature: 0.4, num_predict: Number.isFinite(maxChars) ? (style.length ? 1200 : 500) : -1 },
       }),
     }, ollamaVisionModel())
+    used = answeredBy(res)
+    if (used) model = used.model
 
     if (!res.ok) {
       const body = await res.text().catch(() => '')
@@ -1147,12 +1163,13 @@ export async function composeKontextInstruction(
   image: Buffer, request: string, style: StyleFacts,
 ): Promise<Improvement> {
   const started = Date.now()
-  const model = editModel()
+  let model = editModel()
+  let used: Answered | undefined
   const system = buildSystemPrompt(readPrompter().editTemplate, style)
   const turns: AiTurn[] = [turn('system', system), turn('user', editUserMessage(request), { picture: true })]
   const give = (changed: boolean, text: string, why: string): Improvement => ({
     prompt: text, original: request, changed, model, ms: Date.now() - started, why,
-    conversation: { purpose: 'Rewriting an edit that changed nothing', model, turns },
+    conversation: { ...backupOf(used), purpose: 'Rewriting an edit that changed nothing', model, turns },
   })
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
@@ -1179,7 +1196,9 @@ export async function composeKontextInstruction(
         // never stops.
         options: { num_ctx: 8192, temperature: 0.3, num_predict: -1 },
       }),
-    }, ollamaVisionModel())
+    }, ollamaVisionModel(), 'edit')
+    used = answeredBy(res)
+    if (used) model = used.model
     if (!res.ok) {
       const body = await res.text().catch(() => '')
       turns.push(turn('assistant', `(no answer: HTTP ${res.status}${body ? ` — ${body.slice(0, 300)}` : ''})`))
@@ -1210,13 +1229,14 @@ export async function composeKontextInstruction(
  */
 export async function composeAnimatePrompt(image: Buffer, motion: string, style: StyleFacts): Promise<Improvement> {
   const started = Date.now()
-  const model = visionModel()
+  let model = visionModel()
+  let used: Answered | undefined
   const system = buildSystemPrompt(readPrompter().animateTemplate, style) + ANSWER_FORMAT_MOTION
   const user = animateUserMessage(motion)
   const turns: AiTurn[] = [turn('system', system), turn('user', user, { picture: true })]
   const give = (changed: boolean, text: string, why: string, notes = ''): Improvement => ({
     prompt: text, original: motion, changed, model, ms: Date.now() - started, why, notes,
-    conversation: { purpose: 'Looking at the first frame and writing the motion', model, turns },
+    conversation: { ...backupOf(used), purpose: 'Looking at the first frame and writing the motion', model, turns },
   })
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
@@ -1242,6 +1262,8 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
         options: { num_ctx: 8192, temperature: 0.4, num_predict: 900 },
       }),
     }, ollamaVisionModel())
+    used = answeredBy(res)
+    if (used) model = used.model
     if (!res.ok) {
       const body = await res.text().catch(() => '')
       turns.push(turn('assistant', `(no answer: HTTP ${res.status}${body ? ` — ${body.slice(0, 300)}` : ''})`))
@@ -1292,7 +1314,8 @@ export interface Box { left: number; top: number; right: number; bottom: number 
  * throws; null means "could not locate", and the caller says so.
  */
 export async function locateBox(image: Buffer, what: string): Promise<Box | null> {
-  const model = visionModel()
+  let model = visionModel()
+  let used: Answered | undefined
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
   try {
@@ -1318,6 +1341,8 @@ export async function locateBox(image: Buffer, what: string): Promise<Box | null
         options: { num_ctx: 8192, temperature: 0, num_predict: 120 },
       }),
     }, ollamaVisionModel())
+    used = answeredBy(res)
+    if (used) model = used.model
     if (!res.ok) { console.warn(`[image-prompt] locate ${res.status}`); return null }
     const json = (await res.json()) as { message?: { content?: string }; response?: string }
     const text = unwrap(json.message?.content ?? json.response ?? '')

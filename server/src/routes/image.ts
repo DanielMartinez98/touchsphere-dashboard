@@ -927,7 +927,13 @@ router.get('/', (_req: Request, res: Response) => {
       // The model conversations are tens of kilobytes a picture, and only the
       // "How it was made" view reads them (from /lineage), so the list that
       // every screen polls and the phone caches leaves them out.
-      ...(e.settings?.conversation ? { settings: { ...e.settings, conversation: undefined } } : {}),
+      // A picture drawn before `ai` was recorded still says which models wrote it.
+      ...(e.settings?.conversation ? {
+        settings: {
+          ...e.settings, conversation: undefined,
+          ai: e.settings.ai ?? e.settings.conversation.map(c => ({ purpose: c.purpose, model: c.model })),
+        },
+      } : {}),
       url: `/api/image/file/${e.file}`,
       ...(e.video ? { videoUrl: `/api/image/file/${e.video}` } : {}),
       modelLabel: styleLabel(e.settings?.style ?? e.model ?? ''),
