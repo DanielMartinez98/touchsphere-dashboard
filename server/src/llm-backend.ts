@@ -28,7 +28,8 @@
 //                  to unload before a llama call, and llama-swap is asked to
 //                  unload the model before a render. 0: neither unloads the other
 
-import { boxUrlSettled } from './ai-box'
+import { boxNameFor, boxUrlSettled } from './ai-box'
+import { noteUse, placeOf, type AiPurpose } from './ai-usage'
 
 export type LlmJob = 'vision' | 'guide' | 'writeup'
 const ALL_JOBS: LlmJob[] = ['vision', 'guide', 'writeup']
@@ -185,6 +186,24 @@ export function fromOpenAi(json: unknown): { message: { role: string; content: s
 
 export interface LlmResult { res: Response; via: 'llama' | 'ollama'; why?: string }
 
+/** Which model answered a response llmChat() handed back, and whether it was the backup. */
+export interface Answered { model: string; backup: boolean; wanted?: string; why?: string; where?: string }
+const answered = new WeakMap<Response, Answered>()
+
+/**
+ * Which model answered this response. Every call site records the model it
+ * asked for; when Qwen4 was down and gemma4 stepped in, that record would be
+ * wrong without this, and the picture would say qwen4 wrote a prompt it never
+ * saw.
+ */
+export function answeredBy(res: Response): Answered | undefined { return answered.get(res) }
+
+function mark(res: Response, a: Answered, purpose: AiPurpose): Response {
+  answered.set(res, a)
+  noteUse(purpose, { model: a.model, backup: a.backup, ok: res.ok, ...(a.wanted ? { wanted: a.wanted } : {}), ...(a.why ? { why: a.why } : {}), ...(a.where ? { where: a.where } : {}) })
+  return res
+}
+
 async function tryLlama(body: OllamaBody, callerSignal?: AbortSignal | null): Promise<{ res?: Response; why?: string }> {
   const base = await boxUrlSettled(llamaUrl())
   await makeRoom()
@@ -220,23 +239,29 @@ async function tryLlama(body: OllamaBody, callerSignal?: AbortSignal | null): Pr
  * string the call site would have sent Ollama; `fallbackModel` is the Ollama
  * model it used before this existed. Throws exactly where fetch would.
  */
-export async function llmChat(job: LlmJob, ollamaUrl: string, init: RequestInit, fallbackModel: string): Promise<Response> {
-  return (await llmChatDetailed(job, ollamaUrl, init, fallbackModel)).res
+export async function llmChat(job: LlmJob, ollamaUrl: string, init: RequestInit, fallbackModel: string, purpose?: AiPurpose): Promise<Response> {
+  return (await llmChatDetailed(job, ollamaUrl, init, fallbackModel, purpose)).res
 }
 
-export async function llmChatDetailed(job: LlmJob, ollamaUrl: string, init: RequestInit, fallbackModel: string): Promise<LlmResult> {
+export async function llmChatDetailed(job: LlmJob, ollamaUrl: string, init: RequestInit, fallbackModel: string, purpose: AiPurpose = job): Promise<LlmResult> {
   const endpoint = `${ollamaUrl.replace(/\/$/, '')}/api/chat`
+  const ollamaPlace = placeOf(ollamaUrl, boxNameFor)
   let body: OllamaBody | null = null
   try { body = JSON.parse(String(init.body ?? '')) as OllamaBody } catch { body = null }
   if (!body || !llamaFor(job) || body.model !== llamaModel()) {
-    return { res: await fetch(endpoint, init), via: 'ollama' }
+    const res = await fetch(endpoint, init)
+    return { res: mark(res, { model: body?.model ?? fallbackModel, backup: false, where: ollamaPlace }, purpose), via: 'ollama' }
   }
   const tried = await tryLlama(body, init.signal)
-  if (tried.res) return { res: tried.res, via: 'llama' }
+  if (tried.res) return { res: mark(tried.res, { model: llamaModel(), backup: false, where: placeOf(llamaUrl(), boxNameFor) }, purpose), via: 'llama' }
   // The caller stopped waiting: throw as fetch would have, rather than send
   // Ollama a request with a signal that is already aborted.
   if (init.signal?.aborted) throw init.signal.reason ?? new DOMException('This operation was aborted', 'AbortError')
   console.warn(`[llm] ${job}: ${tried.why}; asking ${fallbackModel} on Ollama instead`)
   const again = JSON.stringify({ ...body, model: fallbackModel })
-  return { res: await fetch(endpoint, { ...init, body: again }), via: 'ollama', why: tried.why }
+  const res = await fetch(endpoint, { ...init, body: again })
+  return {
+    res: mark(res, { model: fallbackModel, backup: true, wanted: llamaModel(), ...(tried.why ? { why: tried.why } : {}), where: ollamaPlace }, purpose),
+    via: 'ollama', why: tried.why,
+  }
 }

@@ -532,6 +532,12 @@ export interface ImageSettings {
    * is worth reading.
    */
   conversation?:   AiExchange[]
+  /**
+   * Which model did each AI step behind this picture, in order, and whether a
+   * backup stood in for the main model. A short copy of `conversation` that
+   * rides in the gallery list, which leaves the conversations out.
+   */
+  ai?:             Array<{ purpose: string; model: string; backupFor?: string; backupWhy?: string }>
   /** Drawn in two passes: the composition at this size, then enlarged and re-detailed (SDXL above ~1.3 MP). */
   hiresFrom?:      string
   /** A clip: how many seconds of motion were asked for. */
@@ -5177,6 +5183,12 @@ function renderedWith(job: ImageJob, graph: ComfyGraph, changed?: number | null)
     ...(job.improveState ? { improver: { state: job.improveState, ...(job.improveWhy ? { why: job.improveWhy } : {}) } } : {}),
     // The whole conversation, not just its result: see ImageSettings.
     ...(job.conversation.length ? { conversation: job.conversation } : {}),
+    ...(job.conversation.length ? {
+      ai: job.conversation.map(c => ({
+        purpose: c.purpose, model: c.model,
+        ...(c.backupFor !== undefined ? { backupFor: c.backupFor, ...(c.backupWhy ? { backupWhy: c.backupWhy.slice(0, 200) } : {}) } : {}),
+      })),
+    } : {}),
     // Drawn in two passes: the size the composition was laid out at.
     ...((graph[HIRES_SAMPLER] || graph[NATIVE_RESIZE]) && latentOf(graph)
       ? { hiresFrom: `${latentOf(graph)!.inputs['width']}×${latentOf(graph)!.inputs['height']}` } : {}),

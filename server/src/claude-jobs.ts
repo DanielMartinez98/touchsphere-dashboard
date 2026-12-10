@@ -365,6 +365,11 @@ export function claudeSystemPrompt(project?: string): string {
 
 const ollamaClaudeModel = (): string => process.env['OLLAMA_MODEL'] ?? 'gemma3'
 export function claudeModel(): string { return modelFor('writeup', ollamaClaudeModel()) }
+/** For the "which model does what" table: the write-up model and its backup. */
+export function claudeModels(): { model: string; backup: string } {
+  const model = claudeModel()
+  return { model, backup: model !== ollamaClaudeModel() ? ollamaClaudeModel() : '' }
+}
 
 function tidy(text: string): string {
   let t = text.trim()

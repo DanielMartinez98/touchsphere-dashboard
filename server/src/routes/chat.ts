@@ -43,7 +43,8 @@ import {
   type SessionTurn,
 } from '../session'
 import { getSelectedProfile, type AssistantProfile } from '../config/assistant'
-import { aiBoxDown, boxUrl, boxUrlSettled } from '../ai-box'
+import { aiBoxDown, boxNameFor, boxUrl, boxUrlSettled } from '../ai-box'
+import { noteUse, placeOf } from '../ai-usage'
 import { ollamaUrlFor, ollamaUrlSettled } from '../ai-devices'
 import { imagesEnabled } from '../image'
 import { readOverrides, fillTemplate } from '../prompt-overrides'
@@ -735,6 +736,7 @@ async function endConversation(history: ChatMessage[], finalReply: string): Prom
         options: { num_ctx: NUM_CTX },
       }),
     }).finally(() => clearTimeout(timer))
+    noteUse('summary', { model: OLLAMA_MODEL, backup: false, ok: res.ok, where: placeOf(ollamaUrlFor('chat'), boxNameFor) })
     if (!res.ok) {
       console.warn('[memory:auto] summarizer upstream', res.status)
       return
@@ -766,6 +768,16 @@ interface OllamaResponse {
   detail?: string
 }
 
+/** For the "which model does what" table: the chat model, its backup and where each runs. */
+export function chatModels(): { model: string; url: string; backup: string; backupUrl: string } {
+  const canFallBack = !!(OLLAMA_FALLBACK_URL && OLLAMA_FALLBACK_MODEL
+    && (OLLAMA_FALLBACK_URL !== OLLAMA_URL || OLLAMA_FALLBACK_MODEL !== OLLAMA_MODEL))
+  return {
+    model: OLLAMA_MODEL, url: ollamaUrlFor('chat'),
+    backup: canFallBack ? OLLAMA_FALLBACK_MODEL : '', backupUrl: canFallBack ? boxUrl(OLLAMA_FALLBACK_URL) : '',
+  }
+}
+
 /** Which backend answered the last request — for the log line. */
 let answeredBy = ''
 
@@ -779,7 +791,9 @@ async function callOllama(messages: ChatMessage[]): Promise<OllamaResponse> {
   // 429 is a quota, 5xx is the service; a network failure comes back as 0.
   // 4xx other than 429 is our request being wrong, which the fallback would
   // get wrong too.
+  const chatPlace = placeOf(ollamaUrlFor('chat'), boxNameFor)
   if (first.status === 200 || !canFallBack || (first.status !== 429 && first.status !== 0 && first.status < 500)) {
+    noteUse('chat', { model: OLLAMA_MODEL, backup: false, ok: first.status === 200, where: chatPlace, ...(first.status === 200 ? {} : { why: `answered ${first.status || 'nothing'}` }) })
     return first
   }
   console.warn(
@@ -796,6 +810,11 @@ async function callOllama(messages: ChatMessage[]): Promise<OllamaResponse> {
     console.warn(`[chat] the fallback ${OLLAMA_FALLBACK_MODEL} at ${boxUrl(OLLAMA_FALLBACK_URL)} answered ${second.status || 'nothing'}${second.detail ? ` (${second.detail.slice(0, 160).replace(/\s+/g, ' ')})` : ''} — nothing left to try`)
   }
   if (second.status === 200) answeredBy = `${OLLAMA_FALLBACK_MODEL} (fallback)`
+  noteUse('chat', {
+    model: second.status === 200 ? OLLAMA_FALLBACK_MODEL : OLLAMA_MODEL, backup: second.status === 200, ok: second.status === 200,
+    wanted: OLLAMA_MODEL, why: `${OLLAMA_MODEL} answered ${first.status || 'nothing'}${first.detail ? ` (${first.detail.slice(0, 100).replace(/\s+/g, ' ')})` : ''}`,
+    where: placeOf(second.status === 200 ? OLLAMA_FALLBACK_URL : ollamaUrlFor('chat'), boxNameFor),
+  })
   return second.status === 200 ? second : first
 }
 

@@ -18,6 +18,7 @@ import audioRouter from './routes/audio'
 import ttsRouter, { ttsChainSummary } from './routes/tts'
 import sttRouter, { sttSummary, whisperUrl } from './routes/stt'
 import chatRouter from './routes/chat'
+import aiModelsRouter from './routes/ai-models'
 import promptsRouter from './routes/prompts'
 import browseRouter from './routes/browse'
 import notionRouter from './routes/notion'
@@ -279,6 +280,7 @@ app.use('/api/ai-box', aiBoxRouter)
 // Settings → AI devices: which machine does each AI service. Its own small store;
 // layered over the AI box (see ai-devices.ts).
 app.use('/api/ai-devices', dataLimiter, aiDevicesRouter)
+app.use('/api/ai-models', dataLimiter, aiModelsRouter)
 // Settings → App Store: the user's own apps on the App Store (see app-store.ts).
 // Always mounted — the key is pasted into the tab, so there is no env var to
 // gate on; it answers `configured: false` until then.
