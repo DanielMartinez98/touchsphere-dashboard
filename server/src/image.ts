@@ -2403,6 +2403,9 @@ function sdxlAnimeGraph(
 function editSize(style: string, w: number, h: number): { width: number; height: number } {
   // Qwen-Image 2.1's encoder snaps to multiples of 32 rather than 8.
   if (style === `${WORKFLOW_PREFIX}qwen-image-2.1-edit`) return sizeForMegapixels(w, h, 1, 32)
+  // Ideogram 4.6: measured on the 4090 box, sizes in sixteens or thirty-twos
+  // sometimes came back with the edit missing; multiples of 64 worked every time.
+  if (style === `${WORKFLOW_PREFIX}ideogram-4.6-edit`) return sizeForMegapixels(w, h, 1, 64)
   return sizeForMegapixels(w, h, 1, 8)
 }
 
@@ -2811,6 +2814,138 @@ function mossImageGraph(): ComfyGraph {
     },
     '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
     '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['8', 0] } },
+  }
+}
+
+/**
+ * Krea 2 Turbo (Krea, 12B, Krea 2 Community License: free under US$1M a year)
+ * — the general painter. Transcribed from ComfyUI's own Krea 2 text-to-image
+ * template: Comfy-Org's fp8 transformer, Qwen3-VL 4B as the encoder (CLIPLoader
+ * type `krea2`) and the Qwen-Image VAE Anima already uses. Distilled: 8 steps
+ * at cfg 1, euler/simple, and no negative at all — the sampler's negative is a
+ * ConditioningZeroOut of the positive, the FLUX shape, so buildGraph leaves it
+ * alone. Measured on lokloComputer (2026-12-11, nine prompts × two seeds against
+ * Qwen-Image 2.1): it matched or beat Qwen on every test — a real sword-fight
+ * pose, a two-line sign spelled right, a convincing photo — in about 7 s a
+ * picture where Qwen took about 53.
+ */
+function krea2TurboGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'krea2_turbo_fp8_scaled.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_4b_fp8_scaled.safetensors', type: 'krea2', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '5': { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['4', 0] } },
+    '6': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '7': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps: 8, cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
+        model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
+      },
+    },
+    '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
+    '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['8', 0] } },
+  }
+}
+
+/**
+ * AniMos v2a (ZoeJoe, 2026-12-05, kefallrain/AniMos-v2): a full-parameter
+ * anime fine-tune of MOSS-Image Base, int8 with its attention kept in bf16. The
+ * MOSS encoder and VAE, so a box with MOSS installed needs one more file. Its
+ * card's settings rather than the MOSS template's: AuraFlow shift 5, skip-layer
+ * guidance on single layer 22 for the whole schedule, 50 steps at cfg 3 with
+ * euler/simple, and "nsfw" as the negative. Measured on lokloComputer
+ * (2026-12-11, against MOSS-Image, WAI v16 and Anima on the same seeds): the
+ * closest likeness of any model on the named-character prompts, text spelled
+ * perfectly, at about MOSS's speed (~75 s on the 4090).
+ */
+function animosV2aGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'animos_v2a_int8_convrot_bf16attn.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3.5_9b_w4a8_gptq.safetensors', type: 'moss_image', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'flux2-vae_small.safetensors' } },
+    '4': { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['1', 0], shift: 5 } },
+    '5': {
+      class_type: 'SkipLayerGuidanceDiTSimple',
+      inputs: { model: ['4', 0], double_layers: '', single_layers: '22', start_percent: 0, end_percent: 1 },
+    },
+    '6': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '7': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '8': { class_type: 'EmptyFlux2LatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '9': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps: 50, cfg: 3, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
+        model: ['5', 0], positive: ['6', 0], negative: ['7', 0], latent_image: ['8', 0],
+      },
+    },
+    '10': { class_type: 'VAEDecode', inputs: { samples: ['9', 0], vae: ['3', 0] } },
+    '11': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['10', 0] } },
+  }
+}
+
+/**
+ * Ideogram 4.6 Dev as an EDITOR (Ideogram, 9.3B, released 2026-12-09; weights
+ * under ideogram-4-6-non-commercial, free below US$1M revenue; gated on Hugging
+ * Face with automatic approval). Needs ComfyUI 0.48 or newer for
+ * Ideogram4Scheduler, ReferenceMultiLatent's "keep resolution" and
+ * Ideogram46Snapback.
+ *
+ * From ComfyUI's Ideogram 4.6 edit template, with two deliberate changes:
+ *
+ *   • SamplerCustom at cfg 1 with a ConditioningZeroOut negative in place of
+ *     SamplerCustomAdvanced + BasicGuider + RandomNoise. The same sampling —
+ *     cfg 1 never evaluates the negative — but in the one sampler shape every
+ *     part of this file already reads (seed, steps through `sigmas`, the
+ *     positive/negative links), so nothing else had to learn a guider.
+ *   • An ImageScale between the source and everything that reads it, set by
+ *     buildGraph to the size editSize() chose (~1 MP at the source's shape, in
+ *     sixteens). ReferenceMultiLatent keeps the resolution it is given, and the
+ *     snapback pass compares the result against the same scaled picture, so
+ *     the two always line up.
+ *
+ * The scheduler takes the output size too (its shift depends on it), and the
+ * "magic prompt" LoRA the template offers is left out: it rewrites short
+ * instructions and was seen adding text nobody asked for. Snapback is on, as
+ * shipped: it puts back every pixel the edit did not mean to touch, which is
+ * what made it change less of the untouched picture than Qwen-Image 2.1 Edit
+ * on 9 of 11 edits on lokloComputer (2026-12-11), at 18 s an edit against 61.
+ */
+function ideogram46EditGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'ideogram_4.6_int8_convrot.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'ideogram4', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'flux2-vae.safetensors' } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '5': { class_type: 'LoadImage', inputs: { image: '' } },
+    '6': {
+      class_type: 'ImageScale',
+      inputs: { image: ['5', 0], upscale_method: 'lanczos', width: 1024, height: 1024, crop: 'center' },
+    },
+    '7': {
+      class_type: 'ReferenceMultiLatent',
+      inputs: { positive: ['4', 0], vae: ['3', 0], 'images.image0': ['6', 0], resolution: 'keep resolution' },
+    },
+    '8': { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['7', 0] } },
+    '9': { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
+    '10': {
+      class_type: 'Ideogram4Scheduler',
+      inputs: { steps: 12, width: 1024, height: 1024, mu: 1.25, std: 2.25, alpha: 0.25 },
+    },
+    '11': {
+      class_type: 'SamplerCustom',
+      inputs: {
+        model: ['1', 0], add_noise: true, noise_seed: 0, cfg: 1,
+        positive: ['7', 0], negative: ['8', 0], sampler: ['9', 0], sigmas: ['10', 0], latent_image: ['7', 2],
+      },
+    },
+    '12': { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['3', 0] } },
+    '13': {
+      class_type: 'Ideogram46Snapback',
+      inputs: { image: ['12', 0], reference: ['6', 0], change_threshold: 15, blur: 8, feather: 60, shade_match: true },
+    },
+    '14': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['13', 0] } },
   }
 }
 
@@ -3556,6 +3691,17 @@ const MOSS_IMAGE_IMPROVER_GUIDE =
   'goes in double quotes exactly as it should read, with its role (title, sign, caption); put each line of it ' +
   'on its own line.\n' + PROSE_CHARACTER_RULES
 
+const KREA2_IMPROVER_GUIDE =
+  'THIS MODEL: Krea 2 Turbo (Krea, 12B) reads its prompt with Qwen3-VL 4B, a language model, and was built ' +
+  'against the glossy "AI look": it rewards concrete description over quality words. Write one paragraph of ' +
+  'plain English sentences, never tags, in this order: the medium and look first ("a 2D anime illustration ' +
+  'with cel shading", "a 35mm film photograph"), then the subject and exactly what they are doing, their ' +
+  'appearance, the setting, the camera (angle, distance, lens) and the light, naming textures and materials. ' +
+  'It leans photographic, so a drawn picture must say it is drawn, and say so first. Leave out "masterpiece", ' +
+  '"best quality", "8k" and the like. There is no negative prompt and "no X" draws X, so only describe what ' +
+  'is there. Text that should appear in the picture goes in double quotes exactly as it should read, with ' +
+  'its role (sign, title).\n' + PROSE_CHARACTER_RULES
+
 const FUSAL_IMPROVER_GUIDE =
   'THIS MODEL: Qwen-Image 2.1 with the FUSAL anime style LoRA. It was trained on prompts written in labelled ' +
   'sections, and it follows them best. Write the prompt in exactly this shape: the first line ' +
@@ -3731,6 +3877,74 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   promptLength?: PromptLength
 }> = {
+  'krea-2-turbo': {
+    label: 'Krea 2 Turbo',
+    graph: krea2TurboGraph(),
+    // Distilled: 8 steps at cfg 1 are the model, so the quality row has no say.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    improverGuide: KREA2_IMPROVER_GUIDE,
+    promptLength: { unit: 'words', target: [50, 200], max: 300 },
+    promptGuide:
+      'Write one concrete paragraph of plain English, never a tag list or (word:1.2) weights. Say the medium ' +
+      'first ("a 2D anime illustration", "a 35mm photograph"), then the subject and what it is doing, the ' +
+      'setting, the camera (low angle, close-up, wide shot) and the light, naming textures and materials ' +
+      'rather than quality words. Named characters go by full name and series. Words that should appear in ' +
+      'the picture go in double quotes. There is no negative prompt, so only describe what you want.',
+    negative: '',
+    // Comfy-Org/Krea-2 (ungated). The VAE is the one Anima already uses.
+    needs: [
+      'diffusion_models/krea2_turbo_fp8_scaled.safetensors',
+      'text_encoders/qwen3vl_4b_fp8_scaled.safetensors',
+      'vae/qwen_image_vae.safetensors',
+    ],
+  },
+  'animos-v2a': {
+    label: 'AniMos v2a',
+    graph: animosV2aGraph(),
+    // The card's 50 steps are what was measured; the draft/standard/high preset
+    // (12/26/44) would quietly draw it worse. Advanced → Steps still overrides.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    // MOSS's encoder and MOSS's prompt book: a fine-tune changes what it
+    // draws, not how it reads.
+    improverGuide: MOSS_IMAGE_IMPROVER_GUIDE,
+    promptLength: { unit: 'words', target: [80, 250], max: 350 },
+    promptGuide:
+      'Write plain English sentences describing the finished picture: medium and style first, then the ' +
+      'subject and what it is doing, the setting, the light and the framing. Tags are understood too, so ' +
+      'keep any the user typed. Named characters go by full name and series. Words that should appear in ' +
+      'the picture go in double quotes.',
+    negative: 'nsfw',
+    needs: [
+      'diffusion_models/animos_v2a_int8_convrot_bf16attn.safetensors',
+      'text_encoders/qwen3.5_9b_w4a8_gptq.safetensors',
+      'vae/flux2-vae_small.safetensors',
+    ],
+  },
+  'ideogram-4.6-edit': {
+    label: 'Ideogram 4.6 (edit)',
+    graph: ideogram46EditGraph(),
+    edits: true,
+    // 12 steps through its own scheduler, no CFG: the model, not a preset.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    promptGuide:
+      'This model EDITS the picture it is shown from one plain-English sentence, so the prompt is an ' +
+      'instruction, not a description of a scene. Name the subject as it appears ("the girl with pink ' +
+      'hair", "the sign above the door") and say the change as a short, decided imperative: "Change her ' +
+      'jacket to red leather.", "Make it night.", "Replace the sign text with \"OPEN\"." Name only what ' +
+      'changes and never re-describe what stays: everything the instruction does not touch is put back ' +
+      'pixel for pixel afterwards. One or two changes at a time. Only text to be drawn goes in double quotes.',
+    negative: '',
+    // ideogram-ai/Ideogram-4.6-dev-Comfy (gated, auto-approved: HF_TOKEN).
+    // The encoder is Qwen-Image 2.1's; the VAE is FLUX.2's full one.
+    needs: [
+      'diffusion_models/ideogram_4.6_int8_convrot.safetensors',
+      'text_encoders/qwen3vl_8b_int8_convrot.safetensors',
+      'vae/flux2-vae.safetensors',
+    ],
+  },
   'qwen-image-2.1': {
     label: 'Qwen-Image 2.1',
     graph: qwenImage21Graph(),
@@ -3950,7 +4164,7 @@ const FULL_QUALITY_SWAP: Record<string, string> = {
   'moss_image_sft_int8_convrot.safetensors': 'moss_image_sft_bf16.safetensors',
   'qwen3.5_9b_w4a8_gptq.safetensors': 'qwen3.5_9b_bf16.safetensors',
 }
-for (const id of ['qwen-image-2.1', 'qwen-image-2.1-edit', 'moss-image-sft']) {
+for (const id of ['qwen-image-2.1', 'qwen-image-2.1-edit', 'moss-image-sft', 'animos-v2a']) {
   const base = BUILTIN_WORKFLOWS[id]
   if (!base) continue
   const graph: ComfyGraph = structuredClone(base.graph)
@@ -4657,6 +4871,14 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   const steps = job.steps > 0 ? job.steps : STEPS
   const stepsAt = stepsNodeOf(graph, samplerId)
   if (steps > 0 && stepsAt) graph[stepsAt]!.inputs['steps'] = steps
+  // A scheduler that shifts by resolution (Ideogram4Scheduler, Flux2Scheduler)
+  // is told the size it is scheduling for, or the shift is computed for its
+  // template's default and the picture comes out under- or over-cooked.
+  if (stepsAt && stepsAt !== samplerId) {
+    const sched = graph[stepsAt]!.inputs
+    if ('width' in sched && job.width > 0) sched['width'] = job.width
+    if ('height' in sched && job.height > 0) sched['height'] = job.height
+  }
   // cfg is only ever set when someone explicitly asked for one. Left alone the
   // graph keeps its own value, which for a style like Anima is the model
   // author's number and not something to overwrite with a house default.
@@ -4743,6 +4965,15 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
     const loadId = findNode(graph, ['LoadImage'])
     if (!loadId) throw new Error("this editing style's workflow has no LoadImage node to put the picture in")
     graph[loadId]!.inputs['image'] = sourceName
+    // An editor that fits the source itself through an ImageScale (Ideogram)
+    // is fitted to the size startImage() settled on, so the reference latent,
+    // the scheduler and the snapback all work at one size.
+    for (const node of Object.values(graph)) {
+      const from = node.inputs['image']
+      if (node.class_type !== 'ImageScale' || !Array.isArray(from) || from[0] !== loadId) continue
+      if (job.width > 0) node.inputs['width'] = job.width
+      if (job.height > 0) node.inputs['height'] = job.height
+    }
   } else if (sourceName) {
     const decodeId = findNode(graph, ['VAEDecode', 'VAEDecodeTiled'])
     const vae = decodeId ? graph[decodeId]!.inputs['vae'] : undefined

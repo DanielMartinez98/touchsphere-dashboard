@@ -13,7 +13,8 @@
     "test:apps": "ts-node --transpile-only scripts/app-report-test.ts",
     "test:animate": "ts-node --transpile-only scripts/animate-settings-test.ts",
     "test:agents": "ts-node --transpile-only scripts/agents-test.ts",
-    "test:llama": "ts-node --transpile-only scripts/llama-backend-test.ts"
+    "test:llama": "ts-node --transpile-only scripts/llama-backend-test.ts",
+    "test:draw-styles": "ts-node --transpile-only scripts/draw-styles-test.ts"
   },
   "keywords": [],
   "author": "",

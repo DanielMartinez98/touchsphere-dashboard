@@ -28,6 +28,11 @@ vae|qwen_image_2.1_vae_bf16.safetensors|Comfy-Org/Qwen-Image-2.1/vae/qwen_image_
 diffusion_models|moss_image_sft_int8_convrot.safetensors|Comfy-Org/MOSS-Image/diffusion_models/moss_image_sft_int8_convrot.safetensors
 text_encoders|qwen3.5_9b_w4a8_gptq.safetensors|Comfy-Org/MOSS-Image/text_encoders/qwen3.5_9b_w4a8_gptq.safetensors
 vae|flux2-vae_small.safetensors|Comfy-Org/MOSS-Image/vae/flux2-vae_small.safetensors
+diffusion_models|krea2_turbo_fp8_scaled.safetensors|Comfy-Org/Krea-2/diffusion_models/krea2_turbo_fp8_scaled.safetensors
+text_encoders|qwen3vl_4b_fp8_scaled.safetensors|Comfy-Org/Krea-2/text_encoders/qwen3vl_4b_fp8_scaled.safetensors
+diffusion_models|animos_v2a_int8_convrot_bf16attn.safetensors|kefallrain/AniMos-v2/v2a/animos_v2a_int8_convrot_bf16attn.safetensors
+diffusion_models|ideogram_4.6_int8_convrot.safetensors|ideogram-ai/Ideogram-4.6-dev-Comfy/diffusion_models/ideogram_4.6_int8_convrot.safetensors
+vae|flux2-vae.safetensors|Comfy-Org/Ideogram-4/vae/flux2-vae.safetensors
 text_encoders|umt5_xxl_fp8_e4m3fn_scaled.safetensors|Comfy-Org/Wan_2.1_ComfyUI_repackaged/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors
 vae|wan_2.1_vae.safetensors|Comfy-Org/Wan_2.2_ComfyUI_Repackaged/split_files/vae/wan_2.1_vae.safetensors
 diffusion_models|Wan2_2-I2V_AniSoraV3_2_HIGH_14B_fp8_e4m3fn_scaled_KJ.safetensors|Kijai/WanVideo_comfy_fp8_scaled/I2V/AniSora/Wan2_2-I2V_AniSoraV3_2_HIGH_14B_fp8_e4m3fn_scaled_KJ.safetensors

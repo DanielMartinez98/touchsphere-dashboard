@@ -70,7 +70,9 @@ usage() {
 Options:
   --data DIR             where the models and caches go (default: the largest non-system disk)
   --models SET[,SET…]    picture models to download: anime (default: Anima + WAI),
-                         edit (Qwen-Image 2.1, painter + editor), moss, wan (AniSora, for Animate), all, none
+                         edit (Qwen-Image 2.1, painter + editor), moss, wan (AniSora, for Animate),
+                         krea (Krea 2 Turbo), animos (AniMos v2a, needs moss), ideogram (Ideogram 4.6 editor,
+                         gated: set HF_TOKEN; needs edit for its encoder; ComfyUI 0.48+), all, none
   --llm MODEL            Ollama chat model (default: OLLAMA_MODEL from .env, else qwen3:8b)
   --vision MODEL         Ollama vision model for the picture tools (default: OLLAMA_VISION_MODEL, else gemma4)
   --whisper-model ID     Whisper model to warm (default: WHISPER_MODEL from .env, else Systran/faster-whisper-small)
@@ -345,6 +347,22 @@ for m in json.load(sys.stdin).get("models", []): print(m["name"])' 2>/dev/null |
     "diffusion_models/Wan2_2-I2V_AniSoraV3_2_LOW_14B_fp8_e4m3fn_scaled_KJ.safetensors|https://huggingface.co/Kijai/WanVideo_comfy_fp8_scaled/resolve/main/I2V/AniSora/Wan2_2-I2V_AniSoraV3_2_LOW_14B_fp8_e4m3fn_scaled_KJ.safetensors|15.0"
   )
 
+  # Krea 2 Turbo (Krea 2 Community License); the Qwen-Image VAE comes with anime.
+  KREA_FILES=(
+    "diffusion_models/krea2_turbo_fp8_scaled.safetensors|https://huggingface.co/Comfy-Org/Krea-2/resolve/main/diffusion_models/krea2_turbo_fp8_scaled.safetensors|13.1"
+    "text_encoders/qwen3vl_4b_fp8_scaled.safetensors|https://huggingface.co/Comfy-Org/Krea-2/resolve/main/text_encoders/qwen3vl_4b_fp8_scaled.safetensors|5.2"
+    "vae/qwen_image_vae.safetensors|https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors|0.3"
+  )
+  # AniMos v2a (Apache 2.0), an anime fine-tune of MOSS-Image on MOSS's encoder and VAE.
+  ANIMOS_FILES=(
+    "diffusion_models/animos_v2a_int8_convrot_bf16attn.safetensors|https://huggingface.co/kefallrain/AniMos-v2/resolve/main/v2a/animos_v2a_int8_convrot_bf16attn.safetensors|5.4"
+  )
+  # Ideogram 4.6 Dev (non-commercial licence, gated with auto-approval: HF_TOKEN), encoder shared with edit.
+  IDEOGRAM_FILES=(
+    "diffusion_models/ideogram_4.6_int8_convrot.safetensors|https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy/resolve/main/diffusion_models/ideogram_4.6_int8_convrot.safetensors|9.6"
+    "vae/flux2-vae.safetensors|https://huggingface.co/Comfy-Org/Ideogram-4/resolve/main/vae/flux2-vae.safetensors|0.34"
+  )
+
   WANT=()
   for set in ${MODELS//,/ }; do
     case "$set" in
@@ -352,9 +370,12 @@ for m in json.load(sys.stdin).get("models", []): print(m["name"])' 2>/dev/null |
       edit|qwen21) WANT+=("${EDIT_FILES[@]}") ;;
       moss)   WANT+=("${MOSS_FILES[@]}") ;;
       wan)    WANT+=("${WAN_FILES[@]}") ;;
-      all)   WANT+=("${ANIME_FILES[@]}" "${EDIT_FILES[@]}" "${MOSS_FILES[@]}" "${WAN_FILES[@]}") ;;
+      krea)   WANT+=("${KREA_FILES[@]}") ;;
+      animos) WANT+=("${MOSS_FILES[@]}" "${ANIMOS_FILES[@]}") ;;
+      ideogram) WANT+=("${EDIT_FILES[@]}" "${IDEOGRAM_FILES[@]}") ;;
+      all)   WANT+=("${ANIME_FILES[@]}" "${EDIT_FILES[@]}" "${MOSS_FILES[@]}" "${WAN_FILES[@]}" "${KREA_FILES[@]}" "${ANIMOS_FILES[@]}" "${IDEOGRAM_FILES[@]}") ;;
       none)  ;;
-      *) die "unknown model set '$set' (anime, edit, moss, wan, all, none)" ;;
+      *) die "unknown model set '$set' (anime, edit, moss, wan, krea, animos, ideogram, all, none)" ;;
     esac
   done
 
@@ -393,7 +414,7 @@ for m in json.load(sys.stdin).get("models", []): print(m["name"])' 2>/dev/null |
         echo "   downloading $rel…"
         # Resumable, with retries; the .part is renamed only when complete, so a
         # cut download can never be mistaken for a model by ComfyUI.
-        # HF_TOKEN reaches a gated repo, should one be added; harmless on the open ones.
+        # HF_TOKEN reaches a gated repo (Ideogram 4.6); harmless on the open ones.
         auth=()
         case "$url" in https://huggingface.co/*) [ -n "${HF_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $HF_TOKEN") ;; esac
         if curl -fL --retry 5 --retry-delay 5 -C - "${auth[@]}" -o "$dest.part" "$url"; then
