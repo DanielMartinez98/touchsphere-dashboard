@@ -89,33 +89,79 @@ export function setVramHooks(h: VramHooks): void { hooks = h }
 // for the render that follows, has no OpenAI-side equivalent.
 let inFlight = 0
 let mayHoldVram = false
+// Waiters for inFlight to reach 0, and the handoff to a render while it runs.
+let idleWaiters: Array<() => void> = []
+let unloading: Promise<void> | null = null
+
+/** Resolves when no llama call is in progress, or after `ms` either way. */
+function whenIdle(ms: number): Promise<boolean> {
+  if (inFlight === 0) return Promise.resolve(true)
+  return new Promise(resolve => {
+    const done = (idle: boolean) => { clearTimeout(t); idleWaiters = idleWaiters.filter(w => w !== wake); resolve(idle) }
+    const wake = () => done(true)
+    const t = setTimeout(() => done(false), ms)
+    idleWaiters.push(wake)
+  })
+}
+
+function callEnded(): void {
+  inFlight--
+  if (inFlight === 0) for (const w of idleWaiters.splice(0)) w()
+}
 
 /**
- * Ask llama-swap to unload the model so a ComfyUI render gets the card: what
- * keep_alive:0 did when Ollama read the picture. image.ts calls it before it
- * queues a render. Unloading here rather than after every llama call keeps the
- * model warm across the picture reader's back-to-back calls (planner, boxes,
- * prompt) and frees it only when a render actually needs the memory.
- *
- * A llama call in progress keeps its memory, as a render in progress keeps
- * ComfyUI's. Plain llama-server (no llama-swap) has no unload; the render then
- * runs as it did before. Never throws.
+ * A new llama call waits here while a render is taking the card, so it cannot
+ * start between the render's wait and its unload and be cut off by it. The
+ * caller's signal still ends the wait.
  */
-export async function freeLlama(): Promise<void> {
-  if (!llamaUrl() || !mayHoldVram || inFlight > 0 || env('LLAMA_FREE_COMFY') === '0') return
-  try {
-    const base = await boxUrlSettled(llamaUrl())
-    const h = llamaHeaders()
-    let r = await fetch(`${base}/api/models/unload/${encodeURIComponent(llamaModel())}`, {
-      method: 'POST', headers: h, signal: AbortSignal.timeout(15_000),
+async function waitForHandoff(signal?: AbortSignal | null): Promise<void> {
+  while (unloading) {
+    if (signal?.aborted) return
+    const gate = unloading
+    await new Promise<void>(resolve => {
+      const stop = () => resolve()
+      signal?.addEventListener('abort', stop, { once: true })
+      void gate.finally(() => { signal?.removeEventListener('abort', stop); resolve() })
     })
-    // Older llama-swap builds only have GET /unload (every model).
-    if (r.status === 404 || r.status === 405) r = await fetch(`${base}/unload`, { headers: h, signal: AbortSignal.timeout(15_000) })
-    if (r.ok) {
-      mayHoldVram = false
-      console.log(`[llm] asked llama-swap at ${base} to unload ${llamaModel()} before a render`)
-    }
-  } catch { /* best effort */ }
+  }
+}
+
+/**
+ * Hand the card to a ComfyUI render: what keep_alive:0 did when Ollama read the
+ * picture. image.ts calls it before it queues a render. It waits for llama
+ * calls already running to finish (each is bounded by its own deadline), holds
+ * new ones back, asks llama-swap to unload the model, then lets them go.
+ * Unloading here rather than after every llama call keeps the model warm across
+ * the picture reader's back-to-back calls (planner, boxes, prompt) and frees it
+ * only when a render actually needs the memory.
+ *
+ * Two renders at once share one handoff. Plain llama-server (no llama-swap) has
+ * no unload; the render then runs as it did before. Never throws.
+ */
+export function freeLlama(): Promise<void> {
+  if (!llamaUrl() || env('LLAMA_FREE_COMFY') === '0') return Promise.resolve()
+  if (unloading) return unloading
+  if (!mayHoldVram && inFlight === 0) return Promise.resolve()
+  unloading = (async () => {
+    try {
+      // A call that outlives its own deadline is stuck; unloading then is
+      // what ends it, and it falls back to Ollama as on any failure.
+      await whenIdle(TIMEOUT_MS + 5_000)
+      if (!mayHoldVram) return
+      const base = await boxUrlSettled(llamaUrl())
+      const h = llamaHeaders()
+      let r = await fetch(`${base}/api/models/unload/${encodeURIComponent(llamaModel())}`, {
+        method: 'POST', headers: h, signal: AbortSignal.timeout(15_000),
+      })
+      // Older llama-swap builds only have GET /unload (every model).
+      if (r.status === 404 || r.status === 405) r = await fetch(`${base}/unload`, { headers: h, signal: AbortSignal.timeout(15_000) })
+      if (r.ok) {
+        mayHoldVram = false
+        console.log(`[llm] asked llama-swap at ${base} to unload ${llamaModel()} before a render`)
+      }
+    } catch { /* best effort */ } finally { unloading = null }
+  })()
+  return unloading
 }
 
 async function makeRoom(): Promise<void> {
@@ -205,18 +251,23 @@ function mark(res: Response, a: Answered, purpose: AiPurpose): Response {
 }
 
 async function tryLlama(body: OllamaBody, callerSignal?: AbortSignal | null): Promise<{ res?: Response; why?: string }> {
-  const base = await boxUrlSettled(llamaUrl())
-  await makeRoom()
+  await waitForHandoff(callerSignal)
+  if (callerSignal?.aborted) return { why: `${llamaModel()} waited for a render to take the card until the caller stopped waiting` }
+  // Counted from here, before any other await, so a render that asks for the
+  // card from now on waits for this call instead of unloading under it.
+  inFlight++
+  mayHoldVram = true
   // llama's own deadline AND the caller's, whichever comes first. A caller
   // that stops waiting stops this call too; llmTimeoutMs() is how a caller
   // leaves room for the first call after a render, which pays ~60 s of load.
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
   const signal = callerSignal ? AbortSignal.any([callerSignal, ctrl.signal]) : ctrl.signal
-  const started = Date.now()
-  inFlight++
-  mayHoldVram = true
+  let base = llamaUrl()
   try {
+    base = await boxUrlSettled(llamaUrl())
+    await makeRoom()
+    const started = Date.now()
     const r = await fetch(`${base}/v1/chat/completions`, {
       method: 'POST', headers: llamaHeaders(), signal, body: JSON.stringify(toOpenAi(body)),
     })
@@ -230,7 +281,7 @@ async function tryLlama(body: OllamaBody, callerSignal?: AbortSignal | null): Pr
       why: ctrl.signal.aborted ? `${llamaModel()} took over ${Math.round(TIMEOUT_MS / 1000)} s`
         : `${llamaModel()} could not be reached at ${base} (${err instanceof Error ? err.message : String(err)})`,
     }
-  } finally { clearTimeout(timer); inFlight-- }
+  } finally { clearTimeout(timer); callEnded() }
 }
 
 /**
