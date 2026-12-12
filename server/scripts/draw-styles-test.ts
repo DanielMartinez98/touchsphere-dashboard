@@ -1,0 +1,160 @@
+// Proves the 2026-12-11 Draw styles (Krea 2 Turbo, AniMos v2a, Ideogram 4.6
+// edit) reach ComfyUI as the graphs measured on the GPU box — with no GPU.
+//
+//   npm run test:draw-styles      (from server/)
+//
+// A fake ComfyUI in this process records the prompts it is sent; each case
+// queues one picture (startImage) and reads the graph back: the prompt in the
+// right node, the negative left alone where there is none, the size, steps and
+// seed where each graph keeps them. The fake then fails the render.
+
+import http from 'http'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import zlib from 'zlib'
+
+const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-draw-styles-'))
+process.env['CACHE_DIR'] = cache
+
+let passed = 0
+let failed = 0
+function check(name: string, ok: boolean, detail = ''): void {
+  if (ok) { passed++; console.log(`  ✓ ${name}`) }
+  else    { failed++; console.log(`  ✗ ${name}${detail ? `\n      ${detail}` : ''}`) }
+}
+
+type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>
+const prompts: Graph[] = []
+let waiting: ((g: Graph) => void) | null = null
+
+const FILES = [
+  'krea2_turbo_fp8_scaled.safetensors', 'qwen3vl_4b_fp8_scaled.safetensors', 'qwen_image_vae.safetensors',
+  'animos_v2a_int8_convrot_bf16attn.safetensors', 'qwen3.5_9b_w4a8_gptq.safetensors', 'flux2-vae_small.safetensors',
+  'ideogram_4.6_int8_convrot.safetensors', 'qwen3vl_8b_int8_convrot.safetensors', 'flux2-vae.safetensors',
+]
+
+function fake(req: http.IncomingMessage, res: http.ServerResponse): void {
+  let body = ''
+  req.on('data', c => { body += c })
+  req.on('end', () => {
+    const url = req.url ?? ''
+    const json = (o: unknown) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)) }
+    if (url.startsWith('/object_info/')) {
+      const cls = url.slice('/object_info/'.length)
+      return json({ [cls]: { input: { required: {
+        unet_name: [FILES], clip_name: [FILES], vae_name: [FILES],
+        sampler_name: [['euler', 'uni_pc', 'dpmpp_2m']], scheduler: [['simple', 'normal', 'beta']],
+      } } } })
+    }
+    if (url.startsWith('/upload/image')) return json({ name: 'src.png', subfolder: '', type: 'input' })
+    if (url === '/prompt') {
+      const g = (JSON.parse(body) as { prompt: Graph }).prompt
+      prompts.push(g)
+      waiting?.(g)
+      res.statusCode = 400
+      return json({ error: { message: 'fake ComfyUI draws nothing' } })
+    }
+    if (url === '/queue') return json({ queue_running: [], queue_pending: [] })
+    if (url === '/system_stats') return json({ devices: [{ vram_free: 24e9, vram_total: 24e9 }] })
+    return json({})
+  })
+}
+
+/** A 2:3 PNG, which is all the gallery needs. */
+function png(w: number, h: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    return c >>> 0
+  })
+  const crc = (b: Buffer) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 0xff]! ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length)
+    const td = Buffer.concat([Buffer.from(type), data])
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc(td))
+    return Buffer.concat([len, td, c])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 0
+  const raw = Buffer.alloc((w + 1) * h)
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+async function main(): Promise<void> {
+  const server = http.createServer(fake)
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+  const port = (server.address() as { port: number }).port
+  process.env['COMFYUI_URL'] = `http://127.0.0.1:${port}`
+
+  const image = await import('../src/image')
+  const src = image.addUploadedImage(png(640, 960), 'test picture')
+
+  const render = async (opts: Record<string, unknown>): Promise<Graph> => {
+    const got = new Promise<Graph>((resolve, reject) => {
+      waiting = resolve
+      setTimeout(() => reject(new Error('no prompt reached ComfyUI in 30 s')), 30_000)
+    })
+    image.startImage({ improve: false, ...opts } as Parameters<typeof image.startImage>[0])
+    const g = await got
+    waiting = null
+    return g
+  }
+  const of = (g: Graph, cls: string) => Object.values(g).filter(n => n.class_type === cls)
+  const one = (g: Graph, cls: string) => of(g, cls)[0]?.inputs ?? {}
+
+  console.log('Krea 2 Turbo')
+  let g = await render({ prompt: 'a red fox in the snow', model: 'wf:krea-2-turbo', width: 896, height: 1152 })
+  const texts = of(g, 'CLIPTextEncode')
+  check('one text node, holding the prompt', texts.length === 1 && String(texts[0]!.inputs['text']).includes('a red fox in the snow'),
+    JSON.stringify(texts.map(t => t.inputs['text'])))
+  check('negative is a ZeroOut of the prompt', of(g, 'ConditioningZeroOut').length === 1)
+  check('8 steps, cfg 1, euler/simple', one(g, 'KSampler')['steps'] === 8 && one(g, 'KSampler')['cfg'] === 1
+    && one(g, 'KSampler')['sampler_name'] === 'euler')
+  check('portrait latent', Number(one(g, 'EmptyLatentImage')['height']) > Number(one(g, 'EmptyLatentImage')['width']))
+  check('krea2 encoder', one(g, 'CLIPLoader')['type'] === 'krea2')
+
+  console.log('AniMos v2a')
+  g = await render({ prompt: 'Sakura Haruno from Naruto at the beach', model: 'wf:animos-v2a', seed: 42 })
+  const sampler = one(g, 'KSampler')
+  const pos = g[(sampler['positive'] as [string])[0]]!.inputs['text']
+  const neg = g[(sampler['negative'] as [string])[0]]!.inputs['text']
+  check('prompt in the positive', String(pos).includes('Sakura Haruno'), String(pos))
+  check('negative is nsfw', String(neg).includes('nsfw'), String(neg))
+  check('50 steps at cfg 3', sampler['steps'] === 50 && sampler['cfg'] === 3)
+  check('seed 42', sampler['seed'] === 42)
+  check('shift 5 and skip-layer 22 on the model', one(g, 'ModelSamplingAuraFlow')['shift'] === 5
+    && one(g, 'SkipLayerGuidanceDiTSimple')['single_layers'] === '22')
+  check('w4a8 encoder by default', one(g, 'CLIPLoader')['clip_name'] === 'qwen3.5_9b_w4a8_gptq.safetensors')
+  g = await render({ prompt: 'x', model: 'wf:animos-v2a-full' })
+  check('full twin uses the bf16 encoder', one(g, 'CLIPLoader')['clip_name'] === 'qwen3.5_9b_bf16.safetensors')
+
+  console.log('Ideogram 4.6 edit')
+  g = await render({ prompt: 'Change her jacket to red leather.', model: 'wf:ideogram-4.6-edit', source: src.id, seed: 7 })
+  const load = Object.entries(g).find(([, n]) => n.class_type === 'LoadImage')!
+  check('source in the LoadImage', String(load[1].inputs['image']).length > 0)
+  const scale = one(g, 'ImageScale')
+  const sched = one(g, 'Ideogram4Scheduler')
+  check('scaled to ~1 MP in 64s, portrait', Number(scale['width']) % 64 === 0 && Number(scale['height']) % 64 === 0
+    && Number(scale['height']) > Number(scale['width'])
+    && Math.abs(Number(scale['width']) * Number(scale['height']) - 1024 * 1024) < 1024 * 1024 * 0.1,
+    `${scale['width']}×${scale['height']}`)
+  check('scheduler told the same size', sched['width'] === scale['width'] && sched['height'] === scale['height'])
+  check('12 steps', sched['steps'] === 12)
+  const sc = one(g, 'SamplerCustom')
+  check('seed 7, cfg 1', sc['noise_seed'] === 7 && sc['cfg'] === 1)
+  check('instruction verbatim in the text node', one(g, 'CLIPTextEncode')['text'] === 'Change her jacket to red leather.',
+    String(one(g, 'CLIPTextEncode')['text']))
+  check('snapback against the scaled source', (one(g, 'Ideogram46Snapback')['reference'] as [string])[0]
+    === Object.entries(g).find(([, n]) => n.class_type === 'ImageScale')![0])
+  check('no img2img splice on an editor', !g['touchsphere_source_latent'])
+
+  console.log(`\n${passed} passed, ${failed} failed`)
+  fs.rmSync(cache, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
+main().catch(err => { console.error(err); process.exit(1) })
