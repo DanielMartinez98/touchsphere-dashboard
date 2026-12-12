@@ -132,6 +132,13 @@ async function main(): Promise<void> {
   g = await render({ prompt: 'x', model: 'wf:animos-v2a-full' })
   check('full twin uses the bf16 encoder', one(g, 'CLIPLoader')['clip_name'] === 'qwen3.5_9b_bf16.safetensors')
 
+  console.log('Krea 2 Turbo (full quality)')
+  g = await render({ prompt: 'x', model: 'wf:krea-2-turbo-full' })
+  check('bf16 weights', one(g, 'UNETLoader')['unet_name'] === 'krea2_turbo_bf16.safetensors')
+  check('bf16 encoder, krea2 type', one(g, 'CLIPLoader')['clip_name'] === 'qwen3vl_4b_bf16.safetensors'
+    && one(g, 'CLIPLoader')['type'] === 'krea2')
+  check('still 8 steps at cfg 1', one(g, 'KSampler')['steps'] === 8 && one(g, 'KSampler')['cfg'] === 1)
+
   console.log('Ideogram 4.6 edit')
   g = await render({ prompt: 'Change her jacket to red leather.', model: 'wf:ideogram-4.6-edit', source: src.id, seed: 7 })
   const load = Object.entries(g).find(([, n]) => n.class_type === 'LoadImage')!
