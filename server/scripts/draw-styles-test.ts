@@ -30,6 +30,7 @@ let waiting: ((g: Graph) => void) | null = null
 
 const FILES = [
   'krea2_turbo_fp8_scaled.safetensors', 'qwen3vl_4b_fp8_scaled.safetensors', 'qwen_image_vae.safetensors',
+  'krea2_raw_fp8_scaled.safetensors',
   'animos_v2a_int8_convrot_bf16attn.safetensors', 'qwen3.5_9b_w4a8_gptq.safetensors', 'flux2-vae_small.safetensors',
   'ideogram_4.6_int8_convrot.safetensors', 'qwen3vl_8b_int8_convrot.safetensors', 'flux2-vae.safetensors',
 ]
@@ -127,6 +128,20 @@ async function main(): Promise<void> {
     g = await render({ prompt: 'x', model: 'wf:animos-v2a', width: 768, height: 1152 })
     const other = one(g, 'EmptyFlux2LatentImage')
     check('a style without a range keeps 768x1152', other['width'] === 768 && other['height'] === 1152, JSON.stringify(other))
+  }
+
+  console.log('Krea 2 Raw')
+  g = await render({ prompt: 'a red fox in the snow', model: 'wf:krea-2-raw', width: 768, height: 1152 })
+  {
+    const k = one(g, 'KSampler')
+    check('52 steps, cfg 3.5', k['steps'] === 52 && k['cfg'] === 3.5, JSON.stringify(k))
+    const neg = g[(k['negative'] as [string])[0]]!
+    check('negative is its own text encode', neg.class_type === 'CLIPTextEncode' && String(neg.inputs['text']).includes('blurry'),
+      JSON.stringify(neg))
+    const l = one(g, 'EmptyLatentImage')
+    check('768x1152 held to a 1024 long side (688x1024)', l['height'] === 1024 && l['width'] === 688, JSON.stringify(l))
+    g = await render({ prompt: 'x', model: 'wf:krea-2-raw-full' })
+    check('raw full twin uses int8', one(g, 'UNETLoader')['unet_name'] === 'krea2_raw_int8_convrot.safetensors')
   }
 
   console.log('AniMos v2a')

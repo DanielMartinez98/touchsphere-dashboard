@@ -2853,6 +2853,35 @@ function krea2TurboGraph(): ComfyGraph {
 }
 
 /**
+ * Krea 2 Raw (Krea, 12B, Krea 2 Community License): the undistilled base the
+ * Turbo was made from. Same encoder and VAE, but real classifier-free guidance,
+ * so the negative is a text encode of its own rather than a ZeroOut. Krea's own
+ * inference README runs it at 52 steps and cfg 3.5 and says it was trained up
+ * to 1k, which is what `sideRange` holds it to. Slower than Turbo by about
+ * 13x (52 steps with two passes each against 8 with one) and meant mainly as
+ * the base LoRAs are trained on; offered so it can be compared by eye.
+ */
+function krea2RawGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'krea2_raw_fp8_scaled.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_4b_fp8_scaled.safetensors', type: 'krea2', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '5': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '6': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '7': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps: 52, cfg: 3.5, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
+        model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
+      },
+    },
+    '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
+    '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['8', 0] } },
+  }
+}
+
+/**
  * AniMos v2a (ZoeJoe, 2026-12-05, kefallrain/AniMos-v2): a full-parameter
  * anime fine-tune of MOSS-Image Base, int8 with its attention kept in bf16. The
  * MOSS encoder and VAE, so a box with MOSS installed needs one more file. Its
@@ -3911,6 +3940,31 @@ const BUILTIN_WORKFLOWS: Record<string, {
       'vae/qwen_image_vae.safetensors',
     ],
   },
+  'krea-2-raw': {
+    label: 'Krea 2 Raw',
+    graph: krea2RawGraph(),
+    // 52 steps at cfg 3.5 are Krea's own numbers; the quality preset's 12/26/44
+    // would cut them. Advanced → Steps still overrides.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    improverGuide: KREA2_IMPROVER_GUIDE.replace('Krea 2 Turbo', 'Krea 2 Raw'),
+    promptLength: { unit: 'words', target: [50, 200], max: 300 },
+    // "Trained to generate up to 1k resolution" (krea-ai/krea-2 README).
+    sideRange: [512, 1024],
+    promptGuide:
+      'Write one concrete paragraph of plain English, never a tag list or (word:1.2) weights. Say the medium ' +
+      'first ("a 2D anime illustration", "a 35mm photograph"), then the subject and what it is doing, the ' +
+      'setting, the camera and the light, naming textures and materials rather than quality words. Named ' +
+      'characters go by full name and series. Words that should appear in the picture go in double quotes.',
+    // Krea publishes no negative; this is a short, neutral default for a CFG
+    // model, editable per style in Settings like every other.
+    negative: 'blurry, out of focus, low detail, distorted anatomy, extra fingers, watermark',
+    needs: [
+      'diffusion_models/krea2_raw_fp8_scaled.safetensors',
+      'text_encoders/qwen3vl_4b_fp8_scaled.safetensors',
+      'vae/qwen_image_vae.safetensors',
+    ],
+  },
   'animos-v2a': {
     label: 'AniMos v2a',
     graph: animosV2aGraph(),
@@ -4179,9 +4233,10 @@ const FULL_QUALITY_SWAP: Record<string, string> = {
   // which does not fit a 4090 and measured ~102 s a picture against ~8 s with
   // no visible gain. int8 is the file Comfy's own Krea 2 templates use.
   'krea2_turbo_fp8_scaled.safetensors': 'krea2_turbo_int8_convrot.safetensors',
+  'krea2_raw_fp8_scaled.safetensors': 'krea2_raw_int8_convrot.safetensors',
   'qwen3vl_4b_fp8_scaled.safetensors': 'qwen3vl_4b_bf16.safetensors',
 }
-for (const id of ['qwen-image-2.1', 'qwen-image-2.1-edit', 'moss-image-sft', 'animos-v2a', 'krea-2-turbo']) {
+for (const id of ['qwen-image-2.1', 'qwen-image-2.1-edit', 'moss-image-sft', 'animos-v2a', 'krea-2-turbo', 'krea-2-raw']) {
   const base = BUILTIN_WORKFLOWS[id]
   if (!base) continue
   const graph: ComfyGraph = structuredClone(base.graph)
