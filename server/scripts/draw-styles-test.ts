@@ -116,6 +116,18 @@ async function main(): Promise<void> {
     && one(g, 'KSampler')['sampler_name'] === 'euler')
   check('portrait latent', Number(one(g, 'EmptyLatentImage')['height']) > Number(one(g, 'EmptyLatentImage')['width']))
   check('krea2 encoder', one(g, 'CLIPLoader')['type'] === 'krea2')
+  {
+    const l = one(g, 'EmptyLatentImage')
+    check('896x1152 lifted into 1024-2048 (1024x1312)', l['width'] === 1024 && l['height'] === 1312, JSON.stringify(l))
+    g = await render({ prompt: 'x', model: 'wf:krea-2-turbo', width: 896, height: 896 })
+    const sq = one(g, 'EmptyLatentImage')
+    check('square 896 lifted to 1024', sq['width'] === 1024 && sq['height'] === 1024, JSON.stringify(sq))
+    const wide = image.fitSideRange({ width: 4000, height: 1000 }, 'wf:krea-2-turbo')
+    check('long side capped at 2048', wide.width === 2048 && wide.height === 512, JSON.stringify(wide))
+    g = await render({ prompt: 'x', model: 'wf:animos-v2a', width: 768, height: 1152 })
+    const other = one(g, 'EmptyFlux2LatentImage')
+    check('a style without a range keeps 768x1152', other['width'] === 768 && other['height'] === 1152, JSON.stringify(other))
+  }
 
   console.log('AniMos v2a')
   g = await render({ prompt: 'Sakura Haruno from Naruto at the beach', model: 'wf:animos-v2a', seed: 42 })
@@ -134,7 +146,7 @@ async function main(): Promise<void> {
 
   console.log('Krea 2 Turbo (full quality)')
   g = await render({ prompt: 'x', model: 'wf:krea-2-turbo-full' })
-  check('bf16 weights', one(g, 'UNETLoader')['unet_name'] === 'krea2_turbo_bf16.safetensors')
+  check('int8 weights', one(g, 'UNETLoader')['unet_name'] === 'krea2_turbo_int8_convrot.safetensors')
   check('bf16 encoder, krea2 type', one(g, 'CLIPLoader')['clip_name'] === 'qwen3vl_4b_bf16.safetensors'
     && one(g, 'CLIPLoader')['type'] === 'krea2')
   check('still 8 steps at cfg 1', one(g, 'KSampler')['steps'] === 8 && one(g, 'KSampler')['cfg'] === 1)

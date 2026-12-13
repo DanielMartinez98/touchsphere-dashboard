@@ -460,6 +460,8 @@ export interface StyleDefaults {
   turboKnown: boolean
   /** False for a distilled style (Anima Turbo), whose steps come from the model. */
   qualityApplies: boolean
+  /** The model's published side range in px (Krea 2: 1024-2048); absent = none. */
+  sideRange?: [number, number]
 }
 
 export const DEFAULT_PARAMS: ImageParams = {
@@ -1267,16 +1269,33 @@ function mergeJob(list: QueuedJob[], job: QueuedJob): QueuedJob[] {
  * would make the control feel broken. The formula is four lines; keeping it in
  * step is cheaper than an endpoint.
  */
-export function resolutionFor(o: Orientation, p: ImageParams): { width: number; height: number } {
+export function resolutionFor(
+  o: Orientation, p: ImageParams, sideRange?: [number, number],
+): { width: number; height: number } {
   const base = SIZES[o]
-  if (p.megapixels <= 0) return base
   const mult = p.multipleOf >= 8 ? Math.round(p.multipleOf / 8) * 8 : 8
   const aspect = base.width / base.height
   const target = p.megapixels * 1_000_000
   const snap = (n: number) =>
     Math.max(MIN_SIDE, Math.min(MAX_SIDE, Math.max(mult, Math.round(n / mult) * mult)))
-  return {
+  const size = p.megapixels <= 0 ? base : {
     width:  snap(Math.sqrt(target * aspect)),
     height: snap(Math.sqrt(target / aspect)),
   }
+  return sideRange ? fitSideRange(size, sideRange, Math.max(16, p.multipleOf)) : size
+}
+
+/** Mirrors fitSideRange() in server/src/image.ts: shape kept, sides brought into the model's range. */
+export function fitSideRange(
+  size: { width: number; height: number }, [lo, hi]: [number, number], multipleOf: number,
+): { width: number; height: number } {
+  const short = Math.min(size.width, size.height)
+  const long = Math.max(size.width, size.height)
+  let k = 1
+  if (short < lo) k = lo / short
+  if (long * k > hi) k = hi / long
+  if (k === 1) return size
+  const mult = Math.max(8, Math.round(multipleOf / 8) * 8)
+  const snap = (n: number) => Math.max(mult, Math.round(n * k / mult) * mult)
+  return { width: snap(size.width), height: snap(size.height) }
 }
