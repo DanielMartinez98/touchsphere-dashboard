@@ -433,6 +433,14 @@ export interface ImageParams {
   negativePrefix: string | null
   /** What the prompt improver is told about this model. Same null/'' contract. Optional: an older server omits it. */
   improverGuide?: string | null
+  /**
+   * Krea 2 prompt rebalance (server image-params.ts): '' off, a preset name, or
+   * 12 comma-separated layer gains; multiplier 0 = 1. Optional: an older server
+   * omits them.
+   */
+  rebalance?:            string
+  rebalanceMultiplier?:  number
+  rebalanceRenormalize?: boolean
   /** ANIMATE only: 0 / '' = the graph's own. Optional: an older server omits them. */
   shift?:       number
   highSteps?:   number
@@ -462,12 +470,22 @@ export interface StyleDefaults {
   qualityApplies: boolean
   /** The model's published side range in px (Krea 2: 1024-2048); absent = none. */
   sideRange?: [number, number]
+  /** The style's conditioning can be rebalanced (Krea 2). */
+  rebalance?: boolean
+  /** Whether the box has the rebalance node, and its named profiles. Filled in from the params response. */
+  rebalanceInfo?: RebalanceInfo | null
+}
+
+export interface RebalanceInfo {
+  installed: boolean
+  presets:   Record<string, number[]>
 }
 
 export const DEFAULT_PARAMS: ImageParams = {
   megapixels: 0, multipleOf: 8, steps: 0, cfg: 0,
   prefix: null, optimizations: null, negative: null, negativePrefix: null, improverGuide: null,
   turbo: false, lora: '', loraStrength: 1, inpaintPatch: true,
+  rebalance: '', rebalanceMultiplier: 0, rebalanceRenormalize: false,
   seedMode: 'random', seed: 0,
   shift: 0, highSteps: 0, videoRes: 0, shotSeconds: 0, sampler: '', scheduler: '',
 }
@@ -548,6 +566,8 @@ export interface ParamsResponse {
   autoLora?:   string
   /** Null (or absent, on an older server) for a style without a patch. */
   inpaintPatch?: InpaintPatchInfo | null
+  /** Krea 2's prompt rebalance; null (or absent) for any other style. */
+  rebalance?: RebalanceInfo | null
   /** An animating style's defaults and the sampler/scheduler names the box accepts. */
   anim?: { defaults: AnimDefaults; samplers: string[]; schedulers: string[] }
 }
@@ -744,7 +764,7 @@ export function useImages() {
 
   const applyParams = useCallback((j: ParamsResponse | null) => {
     setParamsState({ ...DEFAULT_PARAMS, ...(j?.values ?? {}) })
-    setDefaults(j?.defaults ? { ...j.defaults } as StyleDefaults : null)
+    setDefaults(j?.defaults ? { ...j.defaults, rebalanceInfo: j.rebalance ?? null } as StyleDefaults : null)
     setLoras(j?.loras ?? [])
     setAutoLora(j?.autoLora ?? '')
     setInpaintPatchInfo(j?.inpaintPatch ?? null)

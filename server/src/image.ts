@@ -28,7 +28,7 @@ import jpeg from 'jpeg-js'
 import { readStructure, CANNY, type HoldMode } from './image-structure'
 import path from 'path'
 import { broadcast } from './routes/system'
-import { advanceSeed, paramsFor, type ImageParams } from './image-params'
+import { advanceSeed, paramsFor, rebalanceWeights, type ImageParams } from './image-params'
 import { estimateRender, humanMs, recordRender } from './image-timing'
 import { serviceUrl, serviceUrlSettled, onAiServiceChange } from './ai-devices'
 import { freeLlama, setVramHooks } from './llm-backend'
@@ -478,6 +478,8 @@ export interface ImageSettings {
   controlnet?: string
   /** The model's own inpainting patch that shaped a masked edit, when one was installed (Anima's LLLite file). */
   inpaintPatch?: string
+  /** Krea 2 prompt rebalance as applied ("1, 1, … ×2"), or why it was not. */
+  rebalance?: string
   /**
    * Why a masked edit on a style that HAS a patch ran without it: switched
    * off in Advanced, or the file was not on the box. Absent when it was used,
@@ -896,6 +898,15 @@ export interface ImageJob {
   inpaintPatch: string
   /** The upscaler that enlarges a render drawn at the style's native size ('' = plain resize). See `nativePixels`. */
   nativeUpscaler: string
+  /**
+   * Krea 2 prompt rebalance, resolved at queue time from Draw → Advanced: the
+   * 12 gains, the global multiplier and whether the magnitude is held. Null
+   * when off or the style has no stacked conditioning. run() clears it (and
+   * sets `rebalanceMissing`) when the box lacks the node: a render is never
+   * failed over an optional nudge.
+   */
+  rebalance: { weights: number[]; multiplier: number; renormalize: boolean } | null
+  rebalanceMissing?: boolean
   /**
    * The user switched the patch OFF — for this style (Draw → Advanced) or for
    * everything (Settings → Drawing) — so run() does not even look for the
@@ -1552,6 +1563,13 @@ export function startImage(req: ImageRequest): ImageJob {
     // Off if EITHER switch says so: the global one in Settings → Drawing, or
     // this style's own in Draw → Advanced.
     inpaintPatchOff: !p.inpaintPatch || !inpaintPatchOn(),
+    rebalance: (() => {
+      if (!styleRebalances(style) || styleEdits(style)) return null
+      const weights = rebalanceWeights(p.rebalance ?? '')
+      return weights
+        ? { weights, multiplier: p.rebalanceMultiplier > 0 ? p.rebalanceMultiplier : 1, renormalize: !!p.rebalanceRenormalize }
+        : null
+    })(),
     source:     source?.id ?? '',
     sourceFile: source?.file ?? '',
     sourceWidth:  source?.width ?? 0,
@@ -1914,6 +1932,14 @@ async function run(job: ImageJob): Promise<void> {
     if (drawsSmallAndEnlarges(job)) {
       const have = await loaderOptions('UpscaleModelLoader', 'model_name').catch(() => [] as string[])
       job.nativeUpscaler = have.find(f => f.split(/[\\/]/).pop() === NATIVE_UPSCALER) ?? ''
+    }
+    if (job.rebalance && !(await rebalanceAvailable())) {
+      console.log(
+        `[image] ${job.id} prompt rebalance is on for ${styleLabel(job.model)} but the image server has no ${REBALANCE_NODE} node — ` +
+        'drawing without it; clone github.com/huwhitememes/comfyui-krea2-conditioning into ComfyUI/custom_nodes and restart ComfyUI',
+      )
+      job.rebalance = null
+      job.rebalanceMissing = true
     }
     if (job.source && (job.maskFile || job.region) && !edits) {
       const want = styleInpaintPatch(job.model)
@@ -3907,6 +3933,13 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   sideRange?: [number, number]
   /**
+   * The positive conditioning is Krea 2's 12 stacked Qwen3-VL layers, so
+   * Draw → Advanced may splice ConditioningKrea2Rebalance (the
+   * comfyui-krea2-conditioning node pack) in front of the sampler. See
+   * REBALANCE_NODE.
+   */
+  rebalance?: boolean
+  /**
    * How long a prompt this model reads well, from its own card or prompt
    * book: the range to aim for and the most it may be handed. Told to the
    * prompt improver (and the redraw composer) as a hard rule after the
@@ -3926,6 +3959,7 @@ const BUILTIN_WORKFLOWS: Record<string, {
     promptLength: { unit: 'words', target: [50, 200], max: 300 },
     // Krea's published range: 1024-2048 px a side (soft below, no gain above).
     sideRange: [1024, 2048],
+    rebalance: true,
     promptGuide:
       'Write one concrete paragraph of plain English, never a tag list or (word:1.2) weights. Say the medium ' +
       'first ("a 2D anime illustration", "a 35mm photograph"), then the subject and what it is doing, the ' +
@@ -3951,6 +3985,7 @@ const BUILTIN_WORKFLOWS: Record<string, {
     promptLength: { unit: 'words', target: [50, 200], max: 300 },
     // "Trained to generate up to 1k resolution" (krea-ai/krea-2 README).
     sideRange: [512, 1024],
+    rebalance: true,
     promptGuide:
       'Write one concrete paragraph of plain English, never a tag list or (word:1.2) weights. Say the medium ' +
       'first ("a 2D anime illustration", "a 35mm photograph"), then the subject and what it is doing, the ' +
@@ -4602,6 +4637,32 @@ function turboHints(style: string): string[] {
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.turboHints ?? []
 }
 
+/** Whether Draw → Advanced may rebalance this style's conditioning (Krea 2). */
+export function styleRebalances(style: string): boolean {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return false
+  return !!BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.rebalance
+}
+
+/**
+ * The node that rebalances Krea 2's conditioning: huwhitememes/
+ * comfyui-krea2-conditioning (Apache-2.0, plain PyTorch, no pip installs),
+ * cloned into ComfyUI/custom_nodes. Run with preset 'custom' and the gains
+ * written out, so a change to the pack's own presets cannot change a picture.
+ */
+export const REBALANCE_NODE = 'ConditioningKrea2Rebalance'
+
+let rebalanceCache: { at: number; ok: boolean } | null = null
+/** Whether the box has the rebalance node. Cached a minute; false when it cannot be asked. */
+export async function rebalanceAvailable(): Promise<boolean> {
+  if (!comfyUrl()) return false
+  if (rebalanceCache && Date.now() - rebalanceCache.at < 60_000) return rebalanceCache.ok
+  // An unknown class answers 200 with {}, so the body is what says it exists.
+  const ok = await comfyFetch(`/object_info/${REBALANCE_NODE}`, undefined, 8000)
+    .then(async r => r.ok && Object.keys(await r.json() as object).length > 0).catch(() => false)
+  rebalanceCache = { at: Date.now(), ok }
+  return ok
+}
+
 /** The inpainting patch a style was trained with, by filename; '' for a style without one. */
 export function styleInpaintPatch(style: string): string {
   if (!style.startsWith(WORKFLOW_PREFIX)) return ''
@@ -4962,6 +5023,23 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   const samplerId = findNode(graph, ['KSampler', 'KSamplerAdvanced', 'SamplerCustom'])
   if (!samplerId) throw new Error('workflow has no KSampler node')
   const sampler = graph[samplerId]!
+
+  // Krea 2 prompt rebalance: the node goes on the sampler's POSITIVE link
+  // only. Turbo's negative is a ConditioningZeroOut of the positive and would
+  // be zero either way; Raw's real negative is left as written.
+  if (job.rebalance && Array.isArray(sampler.inputs['positive'])) {
+    graph['touchsphere_rebalance'] = {
+      class_type: REBALANCE_NODE,
+      inputs: {
+        conditioning: sampler.inputs['positive'],
+        preset: 'custom',
+        per_layer_weights: job.rebalance.weights.join(', '),
+        multiplier: job.rebalance.multiplier,
+        renormalize: job.rebalance.renormalize,
+      },
+    }
+    sampler.inputs['positive'] = ['touchsphere_rebalance', 0]
+  }
 
   // KSamplerAdvanced calls it noise_seed; SamplerCustom too. Set whichever
   // key the node actually declares rather than adding a bogus one.
@@ -5536,6 +5614,9 @@ function renderedWith(job: ImageJob, graph: ComfyGraph, changed?: number | null)
       : job.maskFile && styleInpaintPatch(job.model)
         ? { inpaintPatchSkipped: job.inpaintPatchOff ? 'off' as const : 'missing' as const }
         : {}),
+    ...(job.rebalance
+      ? { rebalance: `${job.rebalance.weights.join(', ')} ×${job.rebalance.multiplier}${job.rebalance.renormalize ? ', magnitude held' : ''}` }
+      : job.rebalanceMissing ? { rebalance: 'off: the node is not installed on the image server' } : {}),
     ...(typeof changed === 'number' ? { changed } : {}),
     ...(job.seconds ? { seconds: job.seconds } : {}),
     ...(job.anim ? { anim: job.anim } : {}),
@@ -5564,6 +5645,8 @@ export interface StyleDefaults {
   qualityApplies: boolean
   /** The model's published side range in px (Krea 2: 1024-2048); absent = none. */
   sideRange?: [number, number]
+  /** The style's conditioning can be rebalanced (Krea 2); Draw → Advanced shows the control. */
+  rebalance?: boolean
 }
 
 /**
@@ -5612,6 +5695,7 @@ export function styleDefaults(style: string): StyleDefaults {
     turboKnown: fallback.turboKnown,
     qualityApplies: fallback.qualityApplies,
     ...(styleSideRange(style) ? { sideRange: styleSideRange(style)! } : {}),
+    ...(styleRebalances(style) ? { rebalance: true } : {}),
   }
 }
 
