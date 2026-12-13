@@ -30,6 +30,7 @@ let waiting: ((g: Graph) => void) | null = null
 
 const FILES = [
   'krea2_turbo_fp8_scaled.safetensors', 'qwen3vl_4b_fp8_scaled.safetensors', 'qwen_image_vae.safetensors',
+  'krea2_raw_fp8_scaled.safetensors',
   'animos_v2a_int8_convrot_bf16attn.safetensors', 'qwen3.5_9b_w4a8_gptq.safetensors', 'flux2-vae_small.safetensors',
   'ideogram_4.6_int8_convrot.safetensors', 'qwen3vl_8b_int8_convrot.safetensors', 'flux2-vae.safetensors',
 ]
@@ -116,6 +117,32 @@ async function main(): Promise<void> {
     && one(g, 'KSampler')['sampler_name'] === 'euler')
   check('portrait latent', Number(one(g, 'EmptyLatentImage')['height']) > Number(one(g, 'EmptyLatentImage')['width']))
   check('krea2 encoder', one(g, 'CLIPLoader')['type'] === 'krea2')
+  {
+    const l = one(g, 'EmptyLatentImage')
+    check('896x1152 lifted into 1024-2048 (1024x1312)', l['width'] === 1024 && l['height'] === 1312, JSON.stringify(l))
+    g = await render({ prompt: 'x', model: 'wf:krea-2-turbo', width: 896, height: 896 })
+    const sq = one(g, 'EmptyLatentImage')
+    check('square 896 lifted to 1024', sq['width'] === 1024 && sq['height'] === 1024, JSON.stringify(sq))
+    const wide = image.fitSideRange({ width: 4000, height: 1000 }, 'wf:krea-2-turbo')
+    check('long side capped at 2048', wide.width === 2048 && wide.height === 512, JSON.stringify(wide))
+    g = await render({ prompt: 'x', model: 'wf:animos-v2a', width: 768, height: 1152 })
+    const other = one(g, 'EmptyFlux2LatentImage')
+    check('a style without a range keeps 768x1152', other['width'] === 768 && other['height'] === 1152, JSON.stringify(other))
+  }
+
+  console.log('Krea 2 Raw')
+  g = await render({ prompt: 'a red fox in the snow', model: 'wf:krea-2-raw', width: 768, height: 1152 })
+  {
+    const k = one(g, 'KSampler')
+    check('52 steps, cfg 3.5', k['steps'] === 52 && k['cfg'] === 3.5, JSON.stringify(k))
+    const neg = g[(k['negative'] as [string])[0]]!
+    check('negative is its own text encode', neg.class_type === 'CLIPTextEncode' && String(neg.inputs['text']).includes('blurry'),
+      JSON.stringify(neg))
+    const l = one(g, 'EmptyLatentImage')
+    check('768x1152 held to a 1024 long side (688x1024)', l['height'] === 1024 && l['width'] === 688, JSON.stringify(l))
+    g = await render({ prompt: 'x', model: 'wf:krea-2-raw-full' })
+    check('raw full twin uses int8', one(g, 'UNETLoader')['unet_name'] === 'krea2_raw_int8_convrot.safetensors')
+  }
 
   console.log('AniMos v2a')
   g = await render({ prompt: 'Sakura Haruno from Naruto at the beach', model: 'wf:animos-v2a', seed: 42 })
@@ -134,7 +161,7 @@ async function main(): Promise<void> {
 
   console.log('Krea 2 Turbo (full quality)')
   g = await render({ prompt: 'x', model: 'wf:krea-2-turbo-full' })
-  check('bf16 weights', one(g, 'UNETLoader')['unet_name'] === 'krea2_turbo_bf16.safetensors')
+  check('int8 weights', one(g, 'UNETLoader')['unet_name'] === 'krea2_turbo_int8_convrot.safetensors')
   check('bf16 encoder, krea2 type', one(g, 'CLIPLoader')['clip_name'] === 'qwen3vl_4b_bf16.safetensors'
     && one(g, 'CLIPLoader')['type'] === 'krea2')
   check('still 8 steps at cfg 1', one(g, 'KSampler')['steps'] === 8 && one(g, 'KSampler')['cfg'] === 1)

@@ -172,7 +172,7 @@ export default function AdvancedPanel({
 }: Props) {
   const [open, setOpen] = useState(false)
 
-  const res = resolutionFor(orientation, params)
+  const res = resolutionFor(orientation, params, defaults?.sideRange)
   // Turbo splices an installed LoRA in front of the sampler; with none on the
   // box there is literally nothing for the switch to insert.
   const noLoras = loras.length === 0
@@ -258,6 +258,11 @@ export default function AdvancedPanel({
               auto="Preset — the fixed orientation sizes"
               ariaLabel="Megapixels"
             />
+            {defaults?.sideRange && (
+              <p className="text-[13px] text-white/45">
+                This model draws {defaults.sideRange[0]}–{defaults.sideRange[1]} px a side, so the size is kept in that range.
+              </p>
+            )}
             {params.megapixels > 0 && (
               <>
                 <div className={LABEL}>

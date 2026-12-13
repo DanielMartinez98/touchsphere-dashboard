@@ -1470,7 +1470,7 @@ export function startImage(req: ImageRequest): ImageJob {
   const upscales = styleUpscales(style)
   const animates = styleAnimates(style)
   const edits = styleEdits(style) || upscales || animates
-  const size = source
+  const size0 = source
     ? upscales
       ? { width: source.width * 4, height: source.height * 4 }
       : animates
@@ -1481,6 +1481,9 @@ export function startImage(req: ImageRequest): ImageJob {
     : p.megapixels > 0
       ? sizeForMegapixels(asked.width, asked.height, p.megapixels, p.multipleOf)
       : asked
+  // A style with a published side range (Krea 2) is fitted into it, fresh
+  // render or redraw alike. Editors, upscalers and clips keep their own size.
+  const size = edits ? size0 : fitSideRange(size0, style, Math.max(16, p.multipleOf))
   // How much of the source is thrown away. An editor takes none of this: it
   // runs at denoise 1 over the encoded source and decides what to keep from the
   // instruction, so the three strength words simply do not apply to it.
@@ -2850,6 +2853,35 @@ function krea2TurboGraph(): ComfyGraph {
 }
 
 /**
+ * Krea 2 Raw (Krea, 12B, Krea 2 Community License): the undistilled base the
+ * Turbo was made from. Same encoder and VAE, but real classifier-free guidance,
+ * so the negative is a text encode of its own rather than a ZeroOut. Krea's own
+ * inference README runs it at 52 steps and cfg 3.5 and says it was trained up
+ * to 1k, which is what `sideRange` holds it to. Slower than Turbo by about
+ * 13x (52 steps with two passes each against 8 with one) and meant mainly as
+ * the base LoRAs are trained on; offered so it can be compared by eye.
+ */
+function krea2RawGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'krea2_raw_fp8_scaled.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_4b_fp8_scaled.safetensors', type: 'krea2', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '5': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '6': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '7': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps: 52, cfg: 3.5, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
+        model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
+      },
+    },
+    '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
+    '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['8', 0] } },
+  }
+}
+
+/**
  * AniMos v2a (ZoeJoe, 2026-12-05, kefallrain/AniMos-v2): a full-parameter
  * anime fine-tune of MOSS-Image Base, int8 with its attention kept in bf16. The
  * MOSS encoder and VAE, so a box with MOSS installed needs one more file. Its
@@ -3868,6 +3900,13 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   nativePixels?: number
   /**
+   * The shortest and longest side, in pixels, this model was made for. A size
+   * outside it is scaled (shape kept) until both sides fit: Krea 2 Turbo is
+   * published for 1024-2048 px a side, and ComfyUI's guide says below that the
+   * picture goes soft, which Draw's Auto sizes (768x1152, 896x896) were.
+   */
+  sideRange?: [number, number]
+  /**
    * How long a prompt this model reads well, from its own card or prompt
    * book: the range to aim for and the most it may be handed. Told to the
    * prompt improver (and the redraw composer) as a hard rule after the
@@ -3885,6 +3924,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
     promptStyle: 'prose',
     improverGuide: KREA2_IMPROVER_GUIDE,
     promptLength: { unit: 'words', target: [50, 200], max: 300 },
+    // Krea's published range: 1024-2048 px a side (soft below, no gain above).
+    sideRange: [1024, 2048],
     promptGuide:
       'Write one concrete paragraph of plain English, never a tag list or (word:1.2) weights. Say the medium ' +
       'first ("a 2D anime illustration", "a 35mm photograph"), then the subject and what it is doing, the ' +
@@ -3895,6 +3936,31 @@ const BUILTIN_WORKFLOWS: Record<string, {
     // Comfy-Org/Krea-2 (ungated). The VAE is the one Anima already uses.
     needs: [
       'diffusion_models/krea2_turbo_fp8_scaled.safetensors',
+      'text_encoders/qwen3vl_4b_fp8_scaled.safetensors',
+      'vae/qwen_image_vae.safetensors',
+    ],
+  },
+  'krea-2-raw': {
+    label: 'Krea 2 Raw',
+    graph: krea2RawGraph(),
+    // 52 steps at cfg 3.5 are Krea's own numbers; the quality preset's 12/26/44
+    // would cut them. Advanced → Steps still overrides.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    improverGuide: KREA2_IMPROVER_GUIDE.replace('Krea 2 Turbo', 'Krea 2 Raw'),
+    promptLength: { unit: 'words', target: [50, 200], max: 300 },
+    // "Trained to generate up to 1k resolution" (krea-ai/krea-2 README).
+    sideRange: [512, 1024],
+    promptGuide:
+      'Write one concrete paragraph of plain English, never a tag list or (word:1.2) weights. Say the medium ' +
+      'first ("a 2D anime illustration", "a 35mm photograph"), then the subject and what it is doing, the ' +
+      'setting, the camera and the light, naming textures and materials rather than quality words. Named ' +
+      'characters go by full name and series. Words that should appear in the picture go in double quotes.',
+    // Krea publishes no negative; this is a short, neutral default for a CFG
+    // model, editable per style in Settings like every other.
+    negative: 'blurry, out of focus, low detail, distorted anatomy, extra fingers, watermark',
+    needs: [
+      'diffusion_models/krea2_raw_fp8_scaled.safetensors',
       'text_encoders/qwen3vl_4b_fp8_scaled.safetensors',
       'vae/qwen_image_vae.safetensors',
     ],
@@ -4163,12 +4229,14 @@ const FULL_QUALITY_SWAP: Record<string, string> = {
   'qwen3vl_8b_int8_convrot.safetensors': 'qwen3vl_8b_bf16.safetensors',
   'moss_image_sft_int8_convrot.safetensors': 'moss_image_sft_bf16.safetensors',
   'qwen3.5_9b_w4a8_gptq.safetensors': 'qwen3.5_9b_bf16.safetensors',
-  // Krea 2 Turbo's bf16 weights are 26.3 GB, more than a 4090 holds, so
-  // ComfyUI streams part of the model from RAM: same picture, slower.
-  'krea2_turbo_fp8_scaled.safetensors': 'krea2_turbo_bf16.safetensors',
+  // Krea 2 Turbo: Comfy-Org's int8 (12.6 GB) rather than bf16 (26.3 GB),
+  // which does not fit a 4090 and measured ~102 s a picture against ~8 s with
+  // no visible gain. int8 is the file Comfy's own Krea 2 templates use.
+  'krea2_turbo_fp8_scaled.safetensors': 'krea2_turbo_int8_convrot.safetensors',
+  'krea2_raw_fp8_scaled.safetensors': 'krea2_raw_int8_convrot.safetensors',
   'qwen3vl_4b_fp8_scaled.safetensors': 'qwen3vl_4b_bf16.safetensors',
 }
-for (const id of ['qwen-image-2.1', 'qwen-image-2.1-edit', 'moss-image-sft', 'animos-v2a', 'krea-2-turbo']) {
+for (const id of ['qwen-image-2.1', 'qwen-image-2.1-edit', 'moss-image-sft', 'animos-v2a', 'krea-2-turbo', 'krea-2-raw']) {
   const base = BUILTIN_WORKFLOWS[id]
   if (!base) continue
   const graph: ComfyGraph = structuredClone(base.graph)
@@ -4544,6 +4612,34 @@ export function styleInpaintPatch(style: string): string {
 function styleNativePixels(style: string): number {
   if (!style.startsWith(WORKFLOW_PREFIX)) return 0
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.nativePixels ?? 0
+}
+
+/** The side range a style was made for, or null for none. See `sideRange`. */
+export function styleSideRange(style: string): [number, number] | null {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return null
+  return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.sideRange ?? null
+}
+
+/**
+ * Scale a size, keeping its shape, until its short side is at least the
+ * style's minimum and its long side at most its maximum (the maximum wins
+ * for a shape too long to satisfy both). Snapped down to `multipleOf`.
+ */
+export function fitSideRange(
+  size: { width: number; height: number }, style: string, multipleOf = 16,
+): { width: number; height: number } {
+  const range = styleSideRange(style)
+  if (!range) return size
+  const [lo, hi] = range
+  const short = Math.min(size.width, size.height)
+  const long = Math.max(size.width, size.height)
+  let k = 1
+  if (short < lo) k = lo / short
+  if (long * k > hi) k = hi / long
+  if (k === 1) return size
+  const mult = Math.max(8, Math.round(multipleOf / 8) * 8)
+  const snap = (n: number) => Math.max(mult, Math.round(n * k / mult) * mult)
+  return { width: snap(size.width), height: snap(size.height) }
 }
 
 const NATIVE_UPSCALER = '4x-UltraSharpV2.safetensors'
@@ -5466,6 +5562,8 @@ export interface StyleDefaults {
   turboKnown: boolean
   /** False for a distilled style, whose steps come from the model, not the preset. */
   qualityApplies: boolean
+  /** The model's published side range in px (Krea 2: 1024-2048); absent = none. */
+  sideRange?: [number, number]
 }
 
 /**
@@ -5513,6 +5611,7 @@ export function styleDefaults(style: string): StyleDefaults {
     hasCfg:    guidanceId !== null || 'cfg' in inputs,
     turboKnown: fallback.turboKnown,
     qualityApplies: fallback.qualityApplies,
+    ...(styleSideRange(style) ? { sideRange: styleSideRange(style)! } : {}),
   }
 }
 
