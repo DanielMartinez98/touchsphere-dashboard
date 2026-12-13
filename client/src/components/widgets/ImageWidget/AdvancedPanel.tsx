@@ -21,7 +21,7 @@
 
 import { useState } from 'react'
 import {
-  ChevronDown, Dices, Gauge, Grid3x3, Hash, Layers, RotateCcw, Sliders, Zap,
+  AudioLines, ChevronDown, Dices, Gauge, Grid3x3, Hash, Layers, RotateCcw, Sliders, Zap,
 } from 'lucide-react'
 import { TouchInput } from '../../TouchInput'
 import {
@@ -187,6 +187,8 @@ export default function AdvancedPanel({
     // Only a departure from the default is worth a word in the header.
     inpaintPatchInfo && !params.inpaintPatch && 'inpaint patch off',
     params.seedMode !== 'random' && `seed ${params.seed}`,
+    defaults?.rebalance && params.rebalance &&
+      `rebalance ${/^[a-z]+$/.test(params.rebalance) ? params.rebalance : 'custom'} ×${params.rebalanceMultiplier || 1}`,
   ].filter(Boolean) as string[]
 
   const seedModes: { id: SeedMode; label: string; hint: string }[] = [
@@ -482,6 +484,19 @@ export default function AdvancedPanel({
             )
           })()}
 
+          {/* ── Prompt rebalance (Krea 2) ──
+              Krea 2 reads its prompt through 12 stacked layers of its text
+              encoder; this scales each layer (deeper ones carry fine detail
+              and identity), then the whole thing. Shown only for a style that
+              has that stack. */}
+          {defaults?.rebalance && (
+            <RebalanceRow
+              params={params}
+              info={defaults.rebalanceInfo ?? null}
+              onChange={onChange}
+            />
+          )}
+
           {/* ── Seed ──
               Random is right for "draw me a cat"; Fixed is what makes iterating
               on ONE picture possible, because changing a word in the prompt then
@@ -558,6 +573,117 @@ export default function AdvancedPanel({
           </button>
         </div>
       )}
+    </div>
+  )
+}
+
+/** Draw → Advanced for Krea 2: off, a named profile or 12 gains, a multiplier and the magnitude hold. */
+function RebalanceRow({ params, info, onChange }: {
+  params:   ImageParams
+  info:     { installed: boolean; presets: Record<string, number[]> } | null
+  onChange: (patch: Partial<ImageParams>) => void
+}) {
+  const value = params.rebalance ?? ''
+  const presets = info?.presets ?? {}
+  const isPreset = value !== '' && /^[a-z]+$/.test(value)
+  const custom = value !== '' && !isPreset
+  // What the custom field opens on: the 12 numbers of whatever is chosen now.
+  const shownWeights = custom ? value : (presets[isPreset ? value : 'balanced'] ?? []).join(', ')
+  const [draft, setDraft] = useState<string | null>(null)
+  const [bad, setBad] = useState(false)
+  const missing = info !== null && !info.installed
+  const chips: { id: string; label: string }[] = [
+    { id: '', label: 'Off' },
+    ...['balanced', 'detail', 'subtle', 'uniform'].filter(k => presets[k]).map(k => ({ id: k, label: k[0]!.toUpperCase() + k.slice(1) })),
+    { id: 'custom', label: 'Custom' },
+  ]
+  const commitCustom = (raw: string) => {
+    setDraft(null)
+    const nums = raw.split(/[,;\s]+/).filter(Boolean).map(Number)
+    const ok = nums.length === 12 && nums.every(n => Number.isFinite(n) && n >= 0 && n <= 20)
+    setBad(!ok)
+    if (ok) onChange({ rebalance: nums.join(', ') })
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      <div className={LABEL}>
+        <AudioLines size={13} />
+        Prompt rebalance
+      </div>
+      <div className="flex gap-2 overflow-x-auto no-scrollbar">
+        {chips.map(c => {
+          const on = c.id === 'custom' ? custom : c.id === '' ? value === '' : value === c.id
+          return (
+            <button
+              key={c.id || 'off'}
+              type="button"
+              onClick={() => {
+                setBad(false)
+                if (c.id === 'custom') onChange({ rebalance: shownWeights || '1, 1, 1, 1, 1, 1, 1, 2.5, 5, 1.1, 4, 1' })
+                else onChange({ rebalance: c.id })
+              }}
+              className={`${CHIP} ${on ? CHIP_ON : CHIP_OFF}`}
+            >
+              {c.label}
+            </button>
+          )
+        })}
+      </div>
+      {value !== '' && (
+        <>
+          {custom && (
+            <TouchInput
+              value={draft ?? value}
+              onChange={setDraft}
+              onCommit={commitCustom}
+              ariaLabel="Twelve layer gains"
+              plain
+              className="h-12 bg-white/[0.07] text-white rounded-xl px-4 text-[14px] font-mono
+                         tabular-nums border border-hairline"
+            />
+          )}
+          {!custom && shownWeights && (
+            <span className="text-[11px] text-white/35 font-mono">{shownWeights}</span>
+          )}
+          {bad && (
+            <span className="text-[11px] text-amber-300/80">Needs exactly 12 numbers from 0 to 20, separated by commas.</span>
+          )}
+          <div className={LABEL}>
+            Multiplier
+            <Range min={0.05} max={10} />
+          </div>
+          <NumberField
+            value={params.rebalanceMultiplier ?? 0}
+            onChange={rebalanceMultiplier => onChange({ rebalanceMultiplier })}
+            min={0.05} max={10} step={0.25} decimals={2}
+            auto="Auto — ×1"
+            ariaLabel="Rebalance multiplier"
+          />
+          <button
+            type="button"
+            onClick={() => onChange({ rebalanceRenormalize: !params.rebalanceRenormalize })}
+            className={`h-12 rounded-xl px-4 flex items-center gap-2.5 border transition-colors active:scale-[0.99] ${
+              params.rebalanceRenormalize
+                ? 'bg-pink-500/20 border-pink-400/40 text-white'
+                : 'bg-white/5 border-hairline text-white/55'
+            }`}
+          >
+            <span className="text-[13px] font-semibold">Hold the overall strength</span>
+            <span className={`ml-auto w-11 h-6 rounded-full p-0.5 transition-colors ${
+              params.rebalanceRenormalize ? 'bg-pink-400/70' : 'bg-white/15'
+            }`}>
+              <span className={`block w-5 h-5 rounded-full bg-white/70 transition-transform ${
+                params.rebalanceRenormalize ? 'translate-x-5' : ''
+              }`} />
+            </span>
+          </button>
+        </>
+      )}
+      <span className={`text-[11px] leading-snug ${missing ? 'text-amber-300/80' : 'text-white/30'}`}>
+        {missing
+          ? 'The node for this is not on the image server, so pictures are drawn without it. Install comfyui-krea2-conditioning in ComfyUI.'
+          : 'Turns up the deeper layers of Krea\'s text encoder, which carry fine detail and likeness, then scales the whole prompt by the multiplier. Above ×2 pictures can burn. "Hold the overall strength" keeps only the change in balance.'}
+      </span>
     </div>
   )
 }

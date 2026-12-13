@@ -130,6 +130,34 @@ async function main(): Promise<void> {
     check('a style without a range keeps 768x1152', other['width'] === 768 && other['height'] === 1152, JSON.stringify(other))
   }
 
+  console.log('Krea 2 prompt rebalance')
+  {
+    const params = await import('../src/image-params')
+    g = await render({ prompt: 'x', model: 'wf:krea-2-turbo' })
+    check('off by default: no rebalance node', of(g, 'ConditioningKrea2Rebalance').length === 0)
+    params.setParamsFor('wf:krea-2-turbo', { rebalance: 'balanced', rebalanceMultiplier: 2 })
+    g = await render({ prompt: 'a red fox', model: 'wf:krea-2-turbo' })
+    const rb = of(g, 'ConditioningKrea2Rebalance')
+    const k = one(g, 'KSampler')
+    check('balanced ×2 spliced on the positive link',
+      rb.length === 1 && (k['positive'] as [string])[0] === 'touchsphere_rebalance'
+        && rb[0]!.inputs['per_layer_weights'] === '1, 1, 1, 1, 1, 1, 1, 2.5, 5, 1.1, 4, 1'
+        && rb[0]!.inputs['multiplier'] === 2 && rb[0]!.inputs['renormalize'] === false
+        && rb[0]!.inputs['preset'] === 'custom', JSON.stringify(rb[0]?.inputs))
+    const zero = of(g, 'ConditioningZeroOut')[0]!
+    check('negative still zeroes the raw encode', g[(zero.inputs['conditioning'] as [string])[0]]!.class_type === 'CLIPTextEncode')
+    params.setParamsFor('wf:krea-2-turbo', { rebalance: '1,2,3' })
+    check('a list that is not 12 numbers turns it off', params.paramsFor('wf:krea-2-turbo').rebalance === '')
+    params.setParamsFor('wf:krea-2-turbo', { rebalance: '0.5 1 1 1 1 1 1 2 4 1 3 1', rebalanceRenormalize: true })
+    g = await render({ prompt: 'x', model: 'wf:krea-2-turbo' })
+    check('custom gains and the magnitude hold reach the node',
+      one(g, 'ConditioningKrea2Rebalance')['per_layer_weights'] === '0.5, 1, 1, 1, 1, 1, 1, 2, 4, 1, 3, 1'
+        && one(g, 'ConditioningKrea2Rebalance')['renormalize'] === true)
+    g = await render({ prompt: 'x', model: 'wf:animos-v2a' })
+    check('other styles never get it', of(g, 'ConditioningKrea2Rebalance').length === 0)
+    params.clearParamsFor('wf:krea-2-turbo')
+  }
+
   console.log('Krea 2 Raw')
   g = await render({ prompt: 'a red fox in the snow', model: 'wf:krea-2-raw', width: 768, height: 1152 })
   {

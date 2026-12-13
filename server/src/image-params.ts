@@ -47,6 +47,19 @@ export interface ImageParams {
    * edit runs the generic way, which occasionally suits a picture better.
    */
   inpaintPatch: boolean
+  /**
+   * KREA 2 PROMPT REBALANCE (a `rebalance` style only). Krea 2 conditions on
+   * 12 stacked Qwen3-VL hidden-state layers; the ConditioningKrea2Rebalance
+   * node (huwhitememes/comfyui-krea2-conditioning) scales each layer, then
+   * the whole tensor. '' = off; a preset name (balanced, detail, subtle,
+   * uniform); or 12 comma-separated gains. `rebalanceMultiplier` 0 = 1.
+   * `rebalanceRenormalize` holds the overall magnitude after the per-layer
+   * gains (the node's quality-preserving mode); off reproduces the original
+   * nova452 node, which is what "balanced at ×2" was published against.
+   */
+  rebalance:            string
+  rebalanceMultiplier:  number
+  rebalanceRenormalize: boolean
   /** Where the seed comes from when the caller doesn't pass one. */
   seedMode:     SeedMode
   /** The seed itself, for 'fixed' and as the running value for 'increment'. */
@@ -117,6 +130,9 @@ export const DEFAULT_PARAMS: ImageParams = {
   lora:         '',
   loraStrength: 1,
   inpaintPatch: true,
+  rebalance:            '',
+  rebalanceMultiplier:  0,
+  rebalanceRenormalize: false,
   seedMode:     'random',
   seed:         0,
   shift:        0,
@@ -170,6 +186,32 @@ export const MIN_VIDEO_RES = 384
 /** 1024 (1024×1536) is past what measured as fitting a 24 GB card at 5 s; it is allowed, with a warning on screen. */
 export const MAX_VIDEO_RES = 1024
 export const MAX_SHOT_SECONDS = 5
+/** The node's own range is ±1000; past ~3 the picture burns, so 10 is plenty. */
+export const MAX_REBALANCE_MULTIPLIER = 10
+export const MAX_REBALANCE_GAIN = 20
+/** The node's named profiles, copied from its source (nodes.py, PRESET_WEIGHTS). */
+export const REBALANCE_PRESETS: Record<string, number[]> = {
+  balanced: [1, 1, 1, 1, 1, 1, 1, 2.5, 5, 1.1, 4, 1],
+  detail:   [0.8, 0.8, 0.9, 0.9, 1, 1, 1.2, 3, 6, 1.5, 5, 1.2],
+  subtle:   [1, 1, 1, 1, 1, 1, 1, 1.5, 2, 1, 1.5, 1],
+  uniform:  [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+}
+
+/**
+ * A rebalance setting as 12 gains, or null when off or unreadable. A preset
+ * name maps to its profile; anything else must be exactly 12 numbers in
+ * 0..MAX_REBALANCE_GAIN (Krea 2 has 12 taps; the node silently falls back to
+ * a plain multiply on any other count, which would look like the gains did
+ * nothing).
+ */
+export function rebalanceWeights(v: string): number[] | null {
+  const t = v.trim().toLowerCase()
+  if (!t || t === 'off') return null
+  if (REBALANCE_PRESETS[t]) return REBALANCE_PRESETS[t]!
+  const parts = t.split(/[,;\s]+/).filter(Boolean).map(Number)
+  if (parts.length !== 12 || parts.some(n => !Number.isFinite(n) || n < 0 || n > MAX_REBALANCE_GAIN)) return null
+  return parts
+}
 
 /**
  * Cap on the two free-text fields. Long enough for the longest published
@@ -228,6 +270,15 @@ export function normalizeParams(raw: unknown, base: ImageParams = DEFAULT_PARAMS
       ? base.loraStrength
       : clamp(Math.round(strength * 100) / 100, 0, MAX_LORA),
     inpaintPatch: typeof o['inpaintPatch'] === 'boolean' ? o['inpaintPatch'] : base.inpaintPatch,
+    // Kept as typed (a preset name or the 12 numbers) when it parses, '' when
+    // it does not, so a bad paste turns the feature off rather than half-on.
+    rebalance:    typeof o['rebalance'] === 'string'
+      ? (rebalanceWeights(o['rebalance']) ? (REBALANCE_PRESETS[o['rebalance'].trim().toLowerCase()] ? o['rebalance'].trim().toLowerCase() : rebalanceWeights(o['rebalance'])!.join(', ')) : '')
+      : base.rebalance,
+    rebalanceMultiplier: num(o['rebalanceMultiplier']) === null
+      ? base.rebalanceMultiplier
+      : (num(o['rebalanceMultiplier'])! <= 0 ? 0 : clamp(Math.round(num(o['rebalanceMultiplier'])! * 100) / 100, 0.05, MAX_REBALANCE_MULTIPLIER)),
+    rebalanceRenormalize: typeof o['rebalanceRenormalize'] === 'boolean' ? o['rebalanceRenormalize'] : base.rebalanceRenormalize,
     seedMode:     mode === 'random' || mode === 'fixed' || mode === 'increment'
       ? mode
       : base.seedMode,
@@ -349,7 +400,8 @@ export function setParamsFor(style: string, patch: unknown): ImageParams {
     `${next.megapixels || 'preset'}MP/${next.multipleOf} steps=${next.steps || 'auto'} ` +
     `cfg=${next.cfg || 'graph'} turbo=${next.turbo ? `${next.lora || 'auto'}@${next.loraStrength}` : 'off'} ` +
     `seed=${next.seedMode}${next.seedMode === 'random' ? '' : `:${next.seed}`}` +
-    `${next.inpaintPatch ? '' : ' inpaint-patch=off'}`,
+    `${next.inpaintPatch ? '' : ' inpaint-patch=off'}` +
+    `${next.rebalance ? ` rebalance=${next.rebalance}×${next.rebalanceMultiplier || 1}${next.rebalanceRenormalize ? '/renorm' : ''}` : ''}`,
   )
   return next
 }
