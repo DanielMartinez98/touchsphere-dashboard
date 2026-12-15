@@ -168,8 +168,25 @@ async function main(): Promise<void> {
       JSON.stringify(neg))
     const l = one(g, 'EmptyLatentImage')
     check('768x1152 held to a 1024 long side (688x1024)', l['height'] === 1024 && l['width'] === 688, JSON.stringify(l))
+    const ms = Object.entries(g).find(([, n]) => n.class_type === 'ModelSamplingFlux')
+    check('sampler reads the model through a size-aware shift', !!ms && (k['model'] as [string])[0] === ms[0]
+      && g[(ms[1].inputs['model'] as [string])[0]]!.class_type === 'UNETLoader', JSON.stringify(ms))
+    check('shift told the render size', ms?.[1].inputs['width'] === 688 && ms?.[1].inputs['height'] === 1024,
+      JSON.stringify(ms?.[1].inputs))
+    // Krea's line: mu = 0.5 at 256 px, 1.15 at 1280 px, linear in 16 px tokens.
+    // ComfyUI's ModelSamplingFlux works the same line through 256 and 4096 tokens.
+    const krea = (w: number, h: number) => { const t = (w / 16) * (h / 16); return 0.5 + (1.15 - 0.5) * (t - 256) / (6400 - 256) }
+    const comfy = (w: number, h: number, i: Record<string, unknown>) => {
+      const mx = Number(i['max_shift']), b = Number(i['base_shift']), m = (mx - b) / (4096 - 256)
+      return (w * h / 256) * m + (b - m * 256)
+    }
+    const near = [[1024, 1024], [512, 512], [688, 1024], [1280, 1280]].every(([w, h]) =>
+      Math.abs(comfy(w!, h!, ms?.[1].inputs ?? {}) - krea(w!, h!)) < 1e-9)
+    check("ComfyUI's shift matches Krea's own at 512, 688x1024, 1024 and 1280", near)
+    check('turbo keeps ComfyUI\'s fixed shift (no patch)', of(await render({ prompt: 'x', model: 'wf:krea-2-turbo' }), 'ModelSamplingFlux').length === 0)
     g = await render({ prompt: 'x', model: 'wf:krea-2-raw-full' })
     check('raw full twin uses int8', one(g, 'UNETLoader')['unet_name'] === 'krea2_raw_int8_convrot.safetensors')
+    check('raw full twin keeps the shift', of(g, 'ModelSamplingFlux').length === 1)
   }
 
   console.log('AniMos v2a')
