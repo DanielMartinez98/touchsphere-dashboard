@@ -27,6 +27,8 @@ function check(name: string, ok: boolean, detail = ''): void {
 type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>
 const prompts: Graph[] = []
 let waiting: ((g: Graph) => void) | null = null
+/** Node classes the fake ComfyUI answers {} for, as an older ComfyUI does. */
+const absentNodes = new Set<string>()
 
 const FILES = [
   'krea2_turbo_fp8_scaled.safetensors', 'qwen3vl_4b_fp8_scaled.safetensors', 'qwen_image_vae.safetensors',
@@ -42,7 +44,8 @@ function fake(req: http.IncomingMessage, res: http.ServerResponse): void {
     const url = req.url ?? ''
     const json = (o: unknown) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)) }
     if (url.startsWith('/object_info/')) {
-      const cls = url.slice('/object_info/'.length)
+      const cls = decodeURIComponent(url.slice('/object_info/'.length))
+      if (absentNodes.has(cls)) return json({})
       return json({ [cls]: { input: { required: {
         unet_name: [FILES], clip_name: [FILES], vae_name: [FILES],
         sampler_name: [['euler', 'uni_pc', 'dpmpp_2m']], scheduler: [['simple', 'normal', 'beta']],
@@ -213,6 +216,16 @@ async function main(): Promise<void> {
   check('snapback against the scaled source', (one(g, 'Ideogram46Snapback')['reference'] as [string])[0]
     === Object.entries(g).find(([, n]) => n.class_type === 'ImageScale')![0])
   check('no img2img splice on an editor', !g['touchsphere_source_latent'])
+  {
+    const needs = image.styleNeeds('wf:ideogram-4.6-edit')
+    check('ready when ComfyUI has its nodes', (await image.missingFiles(needs)).length === 0)
+    absentNodes.add('Ideogram4Scheduler'); absentNodes.add('Ideogram46Snapback')
+    const gone = await image.missingFiles(needs)
+    check('greyed on a ComfyUI without its 0.48 nodes, files present',
+      gone.length === 2 && gone.includes('nodes/Ideogram4Scheduler') && gone.includes('nodes/Ideogram46Snapback'), JSON.stringify(gone))
+    check('other styles are not touched', (await image.missingFiles(image.styleNeeds('wf:krea-2-turbo'))).length === 0)
+    absentNodes.clear()
+  }
 
   console.log(`\n${passed} passed, ${failed} failed`)
   fs.rmSync(cache, { recursive: true, force: true })
