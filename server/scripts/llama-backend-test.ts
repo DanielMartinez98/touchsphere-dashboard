@@ -165,6 +165,41 @@ async function main(): Promise<void> {
   llamaStatus = 200
   check(be.llmTimeoutMs('vision', 45_000) === 225_000 && be.llmTimeoutMs('chat' as never, 45_000) === 45_000, 'a routed job gets its Ollama budget plus llama-server\'s')
 
+  // 10. A render waits for a running llama call before it unloads, and a call
+  // that starts during the unload waits for it rather than being cut off.
+  const order: string[] = []
+  const slow = http.createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      const p = req.url ?? ''
+      order.push(`start ${p}`)
+      setTimeout(() => {
+        order.push(`end ${p}`)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(p.startsWith('/v1') ? { choices: [{ message: { role: 'assistant', content: 'ok' } }] } : {}))
+      }, p.startsWith('/v1') ? 400 : 300)
+    })
+  })
+  await new Promise<void>(r => slow.listen(0, '127.0.0.1', () => r()))
+  process.env['LLAMA_URL'] = `http://127.0.0.1:${(slow.address() as AddressInfo).port}`
+  const ask = () => be.llmChatDetailed('guide', ollama.url, {
+    method: 'POST', signal: AbortSignal.timeout(10_000),
+    body: JSON.stringify({ model: 'qwen4', stream: false, messages: [{ role: 'user', content: 'x' }] }),
+  }, 'gemma4')
+  const running = ask()
+  await new Promise(r => setTimeout(r, 100))
+  await be.freeLlama()
+  check((await running).via === 'llama' && order.indexOf('start /api/models/unload/qwen4') > order.indexOf('end /v1/chat/completions'),
+    'a render waits for the running llama call, then unloads', order)
+  await ask(); order.length = 0
+  const handoff = be.freeLlama()
+  await new Promise(r => setTimeout(r, 50))
+  const during = ask()
+  await handoff
+  check((await during).via === 'llama' && order.indexOf('start /v1/chat/completions') > order.indexOf('end /api/models/unload/qwen4'),
+    'a call that starts during the unload goes out after it', order)
+  slow.close()
+
   llama.close(); ollama.close()
   console.log(failures ? `\n${failures} failed` : '\nall passed')
   process.exit(failures ? 1 : 0)
