@@ -14,7 +14,8 @@
     "test:animate": "ts-node --transpile-only scripts/animate-settings-test.ts",
     "test:agents": "ts-node --transpile-only scripts/agents-test.ts",
     "test:llama": "ts-node --transpile-only scripts/llama-backend-test.ts",
-    "test:deploy": "ts-node --transpile-only scripts/deploy-test.ts"
+    "test:deploy": "ts-node --transpile-only scripts/deploy-test.ts",
+    "test:draw-styles": "ts-node --transpile-only scripts/draw-styles-test.ts"
   },
   "keywords": [],
   "author": "",

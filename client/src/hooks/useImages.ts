@@ -59,6 +59,8 @@ export interface ImageSettings {
   improverNotes?:  string
   /** Every model conversation behind the prompt, verbatim. Only /lineage sends it; the gallery list leaves it out. */
   conversation?:   AiExchange[]
+  /** Which model did each AI step, in order, and whether a backup stood in for the main one. */
+  ai?:             AiStepUsed[]
   /** Drawn in two passes: the composition at this size first, then enlarged and re-detailed. */
   hiresFrom?:      string
   /** Booster text that was appended to the prompt, when there was any. */
@@ -81,6 +83,17 @@ export interface AiExchange {
   purpose: string
   model:   string
   turns:   AiTurn[]
+  /** The main model that was wanted, when it failed and `model` (its backup) answered instead. */
+  backupFor?: string
+  backupWhy?: string
+}
+
+/** One AI step behind a picture: which model did it, and whether it was the backup. */
+export interface AiStepUsed {
+  purpose:    string
+  model:      string
+  backupFor?: string
+  backupWhy?: string
 }
 
 /**
@@ -420,6 +433,14 @@ export interface ImageParams {
   negativePrefix: string | null
   /** What the prompt improver is told about this model. Same null/'' contract. Optional: an older server omits it. */
   improverGuide?: string | null
+  /**
+   * Krea 2 prompt rebalance (server image-params.ts): '' off, a preset name, or
+   * 12 comma-separated layer gains; multiplier 0 = 1. Optional: an older server
+   * omits them.
+   */
+  rebalance?:            string
+  rebalanceMultiplier?:  number
+  rebalanceRenormalize?: boolean
   /** ANIMATE only: 0 / '' = the graph's own. Optional: an older server omits them. */
   shift?:       number
   highSteps?:   number
@@ -447,12 +468,24 @@ export interface StyleDefaults {
   turboKnown: boolean
   /** False for a distilled style (Anima Turbo), whose steps come from the model. */
   qualityApplies: boolean
+  /** The model's published side range in px (Krea 2: 1024-2048); absent = none. */
+  sideRange?: [number, number]
+  /** The style's conditioning can be rebalanced (Krea 2). */
+  rebalance?: boolean
+  /** Whether the box has the rebalance node, and its named profiles. Filled in from the params response. */
+  rebalanceInfo?: RebalanceInfo | null
+}
+
+export interface RebalanceInfo {
+  installed: boolean
+  presets:   Record<string, number[]>
 }
 
 export const DEFAULT_PARAMS: ImageParams = {
   megapixels: 0, multipleOf: 8, steps: 0, cfg: 0,
   prefix: null, optimizations: null, negative: null, negativePrefix: null, improverGuide: null,
   turbo: false, lora: '', loraStrength: 1, inpaintPatch: true,
+  rebalance: '', rebalanceMultiplier: 0, rebalanceRenormalize: false,
   seedMode: 'random', seed: 0,
   shift: 0, highSteps: 0, videoRes: 0, shotSeconds: 0, sampler: '', scheduler: '',
 }
@@ -533,6 +566,8 @@ export interface ParamsResponse {
   autoLora?:   string
   /** Null (or absent, on an older server) for a style without a patch. */
   inpaintPatch?: InpaintPatchInfo | null
+  /** Krea 2's prompt rebalance; null (or absent) for any other style. */
+  rebalance?: RebalanceInfo | null
   /** An animating style's defaults and the sampler/scheduler names the box accepts. */
   anim?: { defaults: AnimDefaults; samplers: string[]; schedulers: string[] }
 }
@@ -729,7 +764,7 @@ export function useImages() {
 
   const applyParams = useCallback((j: ParamsResponse | null) => {
     setParamsState({ ...DEFAULT_PARAMS, ...(j?.values ?? {}) })
-    setDefaults(j?.defaults ? { ...j.defaults } as StyleDefaults : null)
+    setDefaults(j?.defaults ? { ...j.defaults, rebalanceInfo: j.rebalance ?? null } as StyleDefaults : null)
     setLoras(j?.loras ?? [])
     setAutoLora(j?.autoLora ?? '')
     setInpaintPatchInfo(j?.inpaintPatch ?? null)
@@ -1254,16 +1289,33 @@ function mergeJob(list: QueuedJob[], job: QueuedJob): QueuedJob[] {
  * would make the control feel broken. The formula is four lines; keeping it in
  * step is cheaper than an endpoint.
  */
-export function resolutionFor(o: Orientation, p: ImageParams): { width: number; height: number } {
+export function resolutionFor(
+  o: Orientation, p: ImageParams, sideRange?: [number, number],
+): { width: number; height: number } {
   const base = SIZES[o]
-  if (p.megapixels <= 0) return base
   const mult = p.multipleOf >= 8 ? Math.round(p.multipleOf / 8) * 8 : 8
   const aspect = base.width / base.height
   const target = p.megapixels * 1_000_000
   const snap = (n: number) =>
     Math.max(MIN_SIDE, Math.min(MAX_SIDE, Math.max(mult, Math.round(n / mult) * mult)))
-  return {
+  const size = p.megapixels <= 0 ? base : {
     width:  snap(Math.sqrt(target * aspect)),
     height: snap(Math.sqrt(target / aspect)),
   }
+  return sideRange ? fitSideRange(size, sideRange, Math.max(16, p.multipleOf)) : size
+}
+
+/** Mirrors fitSideRange() in server/src/image.ts: shape kept, sides brought into the model's range. */
+export function fitSideRange(
+  size: { width: number; height: number }, [lo, hi]: [number, number], multipleOf: number,
+): { width: number; height: number } {
+  const short = Math.min(size.width, size.height)
+  const long = Math.max(size.width, size.height)
+  let k = 1
+  if (short < lo) k = lo / short
+  if (long * k > hi) k = hi / long
+  if (k === 1) return size
+  const mult = Math.max(8, Math.round(multipleOf / 8) * 8)
+  const snap = (n: number) => Math.max(mult, Math.round(n * k / mult) * mult)
+  return { width: snap(size.width), height: snap(size.height) }
 }

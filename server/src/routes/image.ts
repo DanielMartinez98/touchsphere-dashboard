@@ -23,6 +23,8 @@ import {
   holdModes,
   safeTagsOn,
   inpaintPatchOn,
+  styleRebalances,
+  rebalanceAvailable,
   setInpaintPatchOn,
   fidelitySettings,
   setFidelity,
@@ -100,6 +102,7 @@ import {
   MULTIPLE_CHOICES,
   paramsFor,
   setParamsFor,
+  REBALANCE_PRESETS,
 } from '../image-params'
 
 const router = Router()
@@ -350,6 +353,11 @@ router.get('/params', async (req: Request, res: Response) => {
     // panel so "Auto" names a file instead of being a shrug.
     autoLora: pickLora(loras, []),
     inpaintPatch,
+    // Krea 2's prompt rebalance: null for any other style (the control is then
+    // not shown), else whether the box has the node and the named profiles.
+    rebalance: styleRebalances(style)
+      ? { installed: imagesEnabled() ? await rebalanceAvailable() : false, presets: REBALANCE_PRESETS }
+      : null,
     choices: { megapixels: MEGAPIXEL_CHOICES, multipleOf: MULTIPLE_CHOICES },
     // An animating style's sampling knobs: what Auto means for each, and the
     // sampler and scheduler names this ComfyUI accepts (empty when it cannot
@@ -927,7 +935,13 @@ router.get('/', (_req: Request, res: Response) => {
       // The model conversations are tens of kilobytes a picture, and only the
       // "How it was made" view reads them (from /lineage), so the list that
       // every screen polls and the phone caches leaves them out.
-      ...(e.settings?.conversation ? { settings: { ...e.settings, conversation: undefined } } : {}),
+      // A picture drawn before `ai` was recorded still says which models wrote it.
+      ...(e.settings?.conversation ? {
+        settings: {
+          ...e.settings, conversation: undefined,
+          ai: e.settings.ai ?? e.settings.conversation.map(c => ({ purpose: c.purpose, model: c.model })),
+        },
+      } : {}),
       url: `/api/image/file/${e.file}`,
       ...(e.video ? { videoUrl: `/api/image/file/${e.video}` } : {}),
       modelLabel: styleLabel(e.settings?.style ?? e.model ?? ''),

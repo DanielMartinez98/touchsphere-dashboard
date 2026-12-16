@@ -1,0 +1,266 @@
+// Proves the 2026-12-11 Draw styles (Krea 2 Turbo, AniMos v2a, Ideogram 4.6
+// edit) reach ComfyUI as the graphs measured on the GPU box — with no GPU.
+//
+//   npm run test:draw-styles      (from server/)
+//
+// A fake ComfyUI in this process records the prompts it is sent; each case
+// queues one picture (startImage) and reads the graph back: the prompt in the
+// right node, the negative left alone where there is none, the size, steps and
+// seed where each graph keeps them. The fake then fails the render.
+
+import http from 'http'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import zlib from 'zlib'
+
+const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-draw-styles-'))
+process.env['CACHE_DIR'] = cache
+
+let passed = 0
+let failed = 0
+function check(name: string, ok: boolean, detail = ''): void {
+  if (ok) { passed++; console.log(`  ✓ ${name}`) }
+  else    { failed++; console.log(`  ✗ ${name}${detail ? `\n      ${detail}` : ''}`) }
+}
+
+type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>
+const prompts: Graph[] = []
+let waiting: ((g: Graph) => void) | null = null
+/** Node classes the fake ComfyUI answers {} for, as an older ComfyUI does. */
+const absentNodes = new Set<string>()
+
+const FILES = [
+  'krea2_turbo_fp8_scaled.safetensors', 'qwen3vl_4b_fp8_scaled.safetensors', 'qwen_image_vae.safetensors',
+  'krea2_raw_fp8_scaled.safetensors',
+  'animos_v2a_int8_convrot_bf16attn.safetensors', 'qwen3.5_9b_w4a8_gptq.safetensors', 'flux2-vae_small.safetensors',
+  'ideogram_4.6_int8_convrot.safetensors', 'qwen3vl_8b_int8_convrot.safetensors', 'flux2-vae.safetensors',
+]
+
+function fake(req: http.IncomingMessage, res: http.ServerResponse): void {
+  let body = ''
+  req.on('data', c => { body += c })
+  req.on('end', () => {
+    const url = req.url ?? ''
+    const json = (o: unknown) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)) }
+    if (url.startsWith('/object_info/')) {
+      const cls = decodeURIComponent(url.slice('/object_info/'.length))
+      if (absentNodes.has(cls)) return json({})
+      return json({ [cls]: { input: { required: {
+        unet_name: [FILES], clip_name: [FILES], vae_name: [FILES],
+        sampler_name: [['euler', 'uni_pc', 'dpmpp_2m']], scheduler: [['simple', 'normal', 'beta']],
+      } } } })
+    }
+    if (url.startsWith('/upload/image')) return json({ name: 'src.png', subfolder: '', type: 'input' })
+    if (url === '/prompt') {
+      const g = (JSON.parse(body) as { prompt: Graph }).prompt
+      prompts.push(g)
+      waiting?.(g)
+      res.statusCode = 400
+      return json({ error: { message: 'fake ComfyUI draws nothing' } })
+    }
+    if (url === '/queue') return json({ queue_running: [], queue_pending: [] })
+    if (url === '/system_stats') return json({ devices: [{ vram_free: 24e9, vram_total: 24e9 }] })
+    return json({})
+  })
+}
+
+/** A 2:3 PNG, which is all the gallery needs. */
+function png(w: number, h: number): Buffer {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    return c >>> 0
+  })
+  const crc = (b: Buffer) => { let c = 0xffffffff; for (const x of b) c = crcTable[(c ^ x) & 0xff]! ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length)
+    const td = Buffer.concat([Buffer.from(type), data])
+    const c = Buffer.alloc(4); c.writeUInt32BE(crc(td))
+    return Buffer.concat([len, td, c])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 0
+  const raw = Buffer.alloc((w + 1) * h)
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+async function main(): Promise<void> {
+  const server = http.createServer(fake)
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+  const port = (server.address() as { port: number }).port
+  process.env['COMFYUI_URL'] = `http://127.0.0.1:${port}`
+
+  const image = await import('../src/image')
+  const src = image.addUploadedImage(png(640, 960), 'test picture')
+
+  const render = async (opts: Record<string, unknown>): Promise<Graph> => {
+    const got = new Promise<Graph>((resolve, reject) => {
+      waiting = resolve
+      setTimeout(() => reject(new Error('no prompt reached ComfyUI in 30 s')), 30_000)
+    })
+    image.startImage({ improve: false, ...opts } as Parameters<typeof image.startImage>[0])
+    const g = await got
+    waiting = null
+    return g
+  }
+  const of = (g: Graph, cls: string) => Object.values(g).filter(n => n.class_type === cls)
+  const one = (g: Graph, cls: string) => of(g, cls)[0]?.inputs ?? {}
+
+  console.log('Krea 2 Turbo')
+  let g = await render({ prompt: 'a red fox in the snow', model: 'wf:krea-2-turbo', width: 896, height: 1152 })
+  const texts = of(g, 'CLIPTextEncode')
+  check('one text node, holding the prompt', texts.length === 1 && String(texts[0]!.inputs['text']).includes('a red fox in the snow'),
+    JSON.stringify(texts.map(t => t.inputs['text'])))
+  check('negative is a ZeroOut of the prompt', of(g, 'ConditioningZeroOut').length === 1)
+  check('8 steps, cfg 1, euler/simple', one(g, 'KSampler')['steps'] === 8 && one(g, 'KSampler')['cfg'] === 1
+    && one(g, 'KSampler')['sampler_name'] === 'euler')
+  check('portrait latent', Number(one(g, 'EmptyLatentImage')['height']) > Number(one(g, 'EmptyLatentImage')['width']))
+  check('krea2 encoder', one(g, 'CLIPLoader')['type'] === 'krea2')
+  {
+    const l = one(g, 'EmptyLatentImage')
+    check('896x1152 lifted into 1024-2048 (1024x1312)', l['width'] === 1024 && l['height'] === 1312, JSON.stringify(l))
+    g = await render({ prompt: 'x', model: 'wf:krea-2-turbo', width: 896, height: 896 })
+    const sq = one(g, 'EmptyLatentImage')
+    check('square 896 lifted to 1024', sq['width'] === 1024 && sq['height'] === 1024, JSON.stringify(sq))
+    const wide = image.fitSideRange({ width: 4000, height: 1000 }, 'wf:krea-2-turbo')
+    check('long side capped at 2048', wide.width === 2048 && wide.height === 512, JSON.stringify(wide))
+    g = await render({ prompt: 'x', model: 'wf:animos-v2a', width: 768, height: 1152 })
+    const other = one(g, 'EmptyFlux2LatentImage')
+    check('a style without a range keeps 768x1152', other['width'] === 768 && other['height'] === 1152, JSON.stringify(other))
+  }
+
+  console.log('Krea 2 prompt rebalance')
+  {
+    const params = await import('../src/image-params')
+    g = await render({ prompt: 'x', model: 'wf:krea-2-turbo' })
+    check('off by default: no rebalance node', of(g, 'ConditioningKrea2Rebalance').length === 0)
+    params.setParamsFor('wf:krea-2-turbo', { rebalance: 'balanced', rebalanceMultiplier: 2 })
+    g = await render({ prompt: 'a red fox', model: 'wf:krea-2-turbo' })
+    const rb = of(g, 'ConditioningKrea2Rebalance')
+    const k = one(g, 'KSampler')
+    check('balanced ×2 spliced on the positive link',
+      rb.length === 1 && (k['positive'] as [string])[0] === 'touchsphere_rebalance'
+        && rb[0]!.inputs['per_layer_weights'] === '1, 1, 1, 1, 1, 1, 1, 2.5, 5, 1.1, 4, 1'
+        && rb[0]!.inputs['multiplier'] === 2 && rb[0]!.inputs['renormalize'] === false
+        && rb[0]!.inputs['preset'] === 'custom', JSON.stringify(rb[0]?.inputs))
+    const zero = of(g, 'ConditioningZeroOut')[0]!
+    check('negative still zeroes the raw encode', g[(zero.inputs['conditioning'] as [string])[0]]!.class_type === 'CLIPTextEncode')
+    params.setParamsFor('wf:krea-2-turbo', { rebalance: '1,2,3' })
+    check('a list that is not 12 numbers turns it off', params.paramsFor('wf:krea-2-turbo').rebalance === '')
+    params.setParamsFor('wf:krea-2-turbo', { rebalance: '0.5 1 1 1 1 1 1 2 4 1 3 1', rebalanceRenormalize: true })
+    g = await render({ prompt: 'x', model: 'wf:krea-2-turbo' })
+    check('custom gains and the magnitude hold reach the node',
+      one(g, 'ConditioningKrea2Rebalance')['per_layer_weights'] === '0.5, 1, 1, 1, 1, 1, 1, 2, 4, 1, 3, 1'
+        && one(g, 'ConditioningKrea2Rebalance')['renormalize'] === true)
+    g = await render({ prompt: 'x', model: 'wf:animos-v2a' })
+    check('other styles never get it', of(g, 'ConditioningKrea2Rebalance').length === 0)
+    params.clearParamsFor('wf:krea-2-turbo')
+
+    // Settings → AI devices moves the image service to a box without the node:
+    // the old box's cached yes must not outlive the move.
+    const bare = http.createServer((_req, res) => { res.setHeader('Content-Type', 'application/json'); res.end('{}') })
+    await new Promise<void>(r => bare.listen(0, '127.0.0.1', r))
+    const devices = await import('../src/ai-devices')
+    check('the first box has the rebalance node', await image.rebalanceAvailable())
+    const d = devices.upsertDevice({ name: 'bare box', host: `127.0.0.1:${(bare.address() as { port: number }).port}` })
+    devices.assignService('image', d.id)
+    check('a box without the node answers no at once, not after a minute', !(await image.rebalanceAvailable()))
+    devices.assignService('image', '')
+    check('and moving back answers yes again', await image.rebalanceAvailable())
+    devices.removeDevice(d.id)
+    bare.close()
+  }
+
+  console.log('Krea 2 Raw')
+  g = await render({ prompt: 'a red fox in the snow', model: 'wf:krea-2-raw', width: 768, height: 1152 })
+  {
+    const k = one(g, 'KSampler')
+    check('52 steps, cfg 3.5', k['steps'] === 52 && k['cfg'] === 3.5, JSON.stringify(k))
+    const neg = g[(k['negative'] as [string])[0]]!
+    check('negative is its own text encode', neg.class_type === 'CLIPTextEncode' && String(neg.inputs['text']).includes('blurry'),
+      JSON.stringify(neg))
+    const l = one(g, 'EmptyLatentImage')
+    check('768x1152 held to a 1024 long side (688x1024)', l['height'] === 1024 && l['width'] === 688, JSON.stringify(l))
+    const ms = Object.entries(g).find(([, n]) => n.class_type === 'ModelSamplingFlux')
+    check('sampler reads the model through a size-aware shift', !!ms && (k['model'] as [string])[0] === ms[0]
+      && g[(ms[1].inputs['model'] as [string])[0]]!.class_type === 'UNETLoader', JSON.stringify(ms))
+    check('shift told the render size', ms?.[1].inputs['width'] === 688 && ms?.[1].inputs['height'] === 1024,
+      JSON.stringify(ms?.[1].inputs))
+    // Krea's line: mu = 0.5 at 256 px, 1.15 at 1280 px, linear in 16 px tokens.
+    // ComfyUI's ModelSamplingFlux works the same line through 256 and 4096 tokens.
+    const krea = (w: number, h: number) => { const t = (w / 16) * (h / 16); return 0.5 + (1.15 - 0.5) * (t - 256) / (6400 - 256) }
+    const comfy = (w: number, h: number, i: Record<string, unknown>) => {
+      const mx = Number(i['max_shift']), b = Number(i['base_shift']), m = (mx - b) / (4096 - 256)
+      return (w * h / 256) * m + (b - m * 256)
+    }
+    const near = [[1024, 1024], [512, 512], [688, 1024], [1280, 1280]].every(([w, h]) =>
+      Math.abs(comfy(w!, h!, ms?.[1].inputs ?? {}) - krea(w!, h!)) < 1e-9)
+    check("ComfyUI's shift matches Krea's own at 512, 688x1024, 1024 and 1280", near)
+    check('turbo keeps ComfyUI\'s fixed shift (no patch)', of(await render({ prompt: 'x', model: 'wf:krea-2-turbo' }), 'ModelSamplingFlux').length === 0)
+    g = await render({ prompt: 'x', model: 'wf:krea-2-raw-full' })
+    check('raw full twin uses int8', one(g, 'UNETLoader')['unet_name'] === 'krea2_raw_int8_convrot.safetensors')
+    check('raw full twin keeps the shift', of(g, 'ModelSamplingFlux').length === 1)
+  }
+
+  console.log('AniMos v2a')
+  g = await render({ prompt: 'Sakura Haruno from Naruto at the beach', model: 'wf:animos-v2a', seed: 42 })
+  const sampler = one(g, 'KSampler')
+  const pos = g[(sampler['positive'] as [string])[0]]!.inputs['text']
+  const neg = g[(sampler['negative'] as [string])[0]]!.inputs['text']
+  check('prompt in the positive', String(pos).includes('Sakura Haruno'), String(pos))
+  check('negative is nsfw', String(neg).includes('nsfw'), String(neg))
+  check('50 steps at cfg 3', sampler['steps'] === 50 && sampler['cfg'] === 3)
+  check('seed 42', sampler['seed'] === 42)
+  check('shift 5 and skip-layer 22 on the model', one(g, 'ModelSamplingAuraFlow')['shift'] === 5
+    && one(g, 'SkipLayerGuidanceDiTSimple')['single_layers'] === '22')
+  check('w4a8 encoder by default', one(g, 'CLIPLoader')['clip_name'] === 'qwen3.5_9b_w4a8_gptq.safetensors')
+  g = await render({ prompt: 'x', model: 'wf:animos-v2a-full' })
+  check('full twin uses the bf16 encoder', one(g, 'CLIPLoader')['clip_name'] === 'qwen3.5_9b_bf16.safetensors')
+
+  console.log('Krea 2 Turbo (full quality)')
+  g = await render({ prompt: 'x', model: 'wf:krea-2-turbo-full' })
+  check('int8 weights', one(g, 'UNETLoader')['unet_name'] === 'krea2_turbo_int8_convrot.safetensors')
+  check('bf16 encoder, krea2 type', one(g, 'CLIPLoader')['clip_name'] === 'qwen3vl_4b_bf16.safetensors'
+    && one(g, 'CLIPLoader')['type'] === 'krea2')
+  check('still 8 steps at cfg 1', one(g, 'KSampler')['steps'] === 8 && one(g, 'KSampler')['cfg'] === 1)
+
+  console.log('Ideogram 4.6 edit')
+  g = await render({ prompt: 'Change her jacket to red leather.', model: 'wf:ideogram-4.6-edit', source: src.id, seed: 7 })
+  const load = Object.entries(g).find(([, n]) => n.class_type === 'LoadImage')!
+  check('source in the LoadImage', String(load[1].inputs['image']).length > 0)
+  const scale = one(g, 'ImageScale')
+  const sched = one(g, 'Ideogram4Scheduler')
+  check('scaled to ~1 MP in 64s, portrait', Number(scale['width']) % 64 === 0 && Number(scale['height']) % 64 === 0
+    && Number(scale['height']) > Number(scale['width'])
+    && Math.abs(Number(scale['width']) * Number(scale['height']) - 1024 * 1024) < 1024 * 1024 * 0.1,
+    `${scale['width']}×${scale['height']}`)
+  check('scheduler told the same size', sched['width'] === scale['width'] && sched['height'] === scale['height'])
+  check('12 steps', sched['steps'] === 12)
+  const sc = one(g, 'SamplerCustom')
+  check('seed 7, cfg 1', sc['noise_seed'] === 7 && sc['cfg'] === 1)
+  check('instruction verbatim in the text node', one(g, 'CLIPTextEncode')['text'] === 'Change her jacket to red leather.',
+    String(one(g, 'CLIPTextEncode')['text']))
+  check('snapback against the scaled source', (one(g, 'Ideogram46Snapback')['reference'] as [string])[0]
+    === Object.entries(g).find(([, n]) => n.class_type === 'ImageScale')![0])
+  check('no img2img splice on an editor', !g['touchsphere_source_latent'])
+  {
+    const needs = image.styleNeeds('wf:ideogram-4.6-edit')
+    check('ready when ComfyUI has its nodes', (await image.missingFiles(needs)).length === 0)
+    absentNodes.add('Ideogram4Scheduler'); absentNodes.add('Ideogram46Snapback')
+    const gone = await image.missingFiles(needs)
+    check('greyed on a ComfyUI without its 0.48 nodes, files present',
+      gone.length === 2 && gone.includes('nodes/Ideogram4Scheduler') && gone.includes('nodes/Ideogram46Snapback'), JSON.stringify(gone))
+    check('other styles are not touched', (await image.missingFiles(image.styleNeeds('wf:krea-2-turbo'))).length === 0)
+    absentNodes.clear()
+  }
+
+  console.log(`\n${passed} passed, ${failed} failed`)
+  fs.rmSync(cache, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
+main().catch(err => { console.error(err); process.exit(1) })

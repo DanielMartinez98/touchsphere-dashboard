@@ -50,7 +50,8 @@ async function main(): Promise<void> {
   process.env['CACHE_DIR'] = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'llama-test-'))
 
   const be = await import('../src/llm-backend')
-  const { locateBox, visionModel } = await import('../src/image-prompt')
+  const { locateBox, visionModel, composeRedrawPrompt } = await import('../src/image-prompt')
+  const { lastUse } = await import('../src/ai-usage')
   const { writeUp, claudeModel } = await import('../src/claude-jobs')
   const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex')
 
@@ -84,6 +85,8 @@ async function main(): Promise<void> {
 
   const w = await writeUp('the plex thing is broken again pls look')
   check(w.by === 'qwen4' && llama.seen.at(-1)!.body['messages'] !== undefined && w.prompt === llamaAnswer, 'the write-up for Claude comes from llama-server', w)
+  const u1 = lastUse('writeup')
+  check(!!u1 && u1.model === 'qwen4' && !u1.backup && u1.ok, 'the AI models table records qwen4 writing it up', u1)
 
   // 3. llama-server fails: the same request goes to Ollama's old model.
   llamaStatus = 503
@@ -93,6 +96,16 @@ async function main(): Promise<void> {
   check(w2.by === 'gemma4' && w2.prompt.startsWith('Written up by gemma4'), 'and the write-up says gemma4 wrote it', w2)
   const box2 = await locateBox(png, 'the hat')
   check(!!box2 && box2.right === 0.5, 'the picture reader falls back too', box2)
+  const u2 = lastUse('vision')
+  check(!!u2 && u2.model === 'gemma4' && u2.backup && u2.wanted === 'qwen4' && !!u2.why, 'the AI models table says the backup gemma4 stood in for qwen4, and why', u2)
+  const redraw = await composeRedrawPrompt(png, 'make it night', { label: 'Test' })
+  check(redraw.model === 'gemma4' && redraw.conversation?.model === 'gemma4' && redraw.conversation?.backupFor === 'qwen4' && !!redraw.conversation?.backupWhy,
+    "a picture's conversation names gemma4 as the backup for qwen4, not qwen4", { model: redraw.model, conv: { ...redraw.conversation, turns: undefined } })
+  const { aiModelRows } = await import('../src/routes/ai-models')
+  const rows = aiModelRows()
+  const vis = rows.find(r => r.id === 'vision'), imp = rows.find(r => r.id === 'improver')
+  check(vis?.model === 'qwen4' && vis?.backup === 'gemma4' && !!vis?.last?.backup, 'GET /api/ai-models: reading pictures is qwen4 with gemma4 as backup, last answered by the backup', vis)
+  check(!!imp && imp.backup === '' && imp.note.includes('on purpose'), 'and the improver says it stays on its own model on purpose', imp)
 
   // 4. llama-server down entirely.
   llamaStatus = 200
@@ -151,6 +164,41 @@ async function main(): Promise<void> {
   check(fb.via === 'ollama' && fb.res.ok, "a failed llama call falls back inside the caller's deadline", fb.via)
   llamaStatus = 200
   check(be.llmTimeoutMs('vision', 45_000) === 225_000 && be.llmTimeoutMs('chat' as never, 45_000) === 45_000, 'a routed job gets its Ollama budget plus llama-server\'s')
+
+  // 10. A render waits for a running llama call before it unloads, and a call
+  // that starts during the unload waits for it rather than being cut off.
+  const order: string[] = []
+  const slow = http.createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      const p = req.url ?? ''
+      order.push(`start ${p}`)
+      setTimeout(() => {
+        order.push(`end ${p}`)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(p.startsWith('/v1') ? { choices: [{ message: { role: 'assistant', content: 'ok' } }] } : {}))
+      }, p.startsWith('/v1') ? 400 : 300)
+    })
+  })
+  await new Promise<void>(r => slow.listen(0, '127.0.0.1', () => r()))
+  process.env['LLAMA_URL'] = `http://127.0.0.1:${(slow.address() as AddressInfo).port}`
+  const ask = () => be.llmChatDetailed('guide', ollama.url, {
+    method: 'POST', signal: AbortSignal.timeout(10_000),
+    body: JSON.stringify({ model: 'qwen4', stream: false, messages: [{ role: 'user', content: 'x' }] }),
+  }, 'gemma4')
+  const running = ask()
+  await new Promise(r => setTimeout(r, 100))
+  await be.freeLlama()
+  check((await running).via === 'llama' && order.indexOf('start /api/models/unload/qwen4') > order.indexOf('end /v1/chat/completions'),
+    'a render waits for the running llama call, then unloads', order)
+  await ask(); order.length = 0
+  const handoff = be.freeLlama()
+  await new Promise(r => setTimeout(r, 50))
+  const during = ask()
+  await handoff
+  check((await during).via === 'llama' && order.indexOf('start /v1/chat/completions') > order.indexOf('end /api/models/unload/qwen4'),
+    'a call that starts during the unload goes out after it', order)
+  slow.close()
 
   llama.close(); ollama.close()
   console.log(failures ? `\n${failures} failed` : '\nall passed')

@@ -34,7 +34,7 @@ import {
   type ImageJob,
 } from './image'
 import { visionModel, ollamaVisionModel, readPrompter } from './image-prompt'
-import { llmChat, llmTimeoutMs } from './llm-backend'
+import { answeredBy, llmChat, llmTimeoutMs, type Answered } from './llm-backend'
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
@@ -126,6 +126,8 @@ export interface EditPlan {
   resultUrl: string
   error:     string
   model:     string
+  /** Set when the main planning model failed and this one (its backup) planned instead. */
+  modelBackup?: { wanted: string; why?: string }
   createdAt: number
   /** Which tools were on offer when this was planned — explains a plan with no 'part' steps. */
   tools:     PlanMode[]
@@ -351,7 +353,7 @@ function unwrapJson(raw: string): string {
   return start >= 0 && end > start ? text.slice(start, end + 1) : text
 }
 
-async function askPlanner(image: Buffer, request: string, tools: PlanMode[], styles: DrawStyle[], model: string, minSteps = 0): Promise<{ summary: string; steps: PlanStep[]; changes: string[] }> {
+async function askPlanner(image: Buffer, request: string, tools: PlanMode[], styles: DrawStyle[], model: string, minSteps = 0): Promise<{ summary: string; steps: PlanStep[]; changes: string[]; answered?: Answered }> {
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', PLAN_TIMEOUT_MS))
   try {
@@ -374,7 +376,8 @@ async function askPlanner(image: Buffer, request: string, tools: PlanMode[], sty
         keep_alive: 0,   // the planner shares the card with the renders it plans
         options: { num_ctx: 16384, temperature: 0.3, num_predict: 900 },
       }),
-    }, ollamaVisionModel())
+    }, ollamaVisionModel(), 'planner')
+    const answered = answeredBy(res)
     if (!res.ok) {
       const body = await res.text().catch(() => '')
       throw new Error(`the planning model answered ${res.status}: ${body.slice(0, 160)}`)
@@ -416,7 +419,7 @@ async function askPlanner(image: Buffer, request: string, tools: PlanMode[], sty
       })
     }
     if (steps.length === 0) throw new Error('the planning model returned no steps')
-    return { summary: String(parsed.summary ?? '').trim().slice(0, 300), steps, changes }
+    return { summary: String(parsed.summary ?? '').trim().slice(0, 300), steps, changes, ...(answered ? { answered } : {}) }
   } finally {
     clearTimeout(timer)
   }
@@ -495,7 +498,11 @@ export function createPlan(source: string, request: string, run: boolean, minSte
       const { tools, editor, styles } = await availableTools()
       plan.tools = tools
       const bytes = fs.readFileSync(path.join(process.env['CACHE_DIR'] ?? '/tmp/touchsphere-cache', 'images', entry.file))
-      const { summary, steps } = await planWithRetry(bytes, plan.request, tools, styles, plan.model, Math.max(0, Math.min(MAX_STEPS, Math.round(minSteps))))
+      const { summary, steps, answered } = await planWithRetry(bytes, plan.request, tools, styles, plan.model, Math.max(0, Math.min(MAX_STEPS, Math.round(minSteps))))
+      if (answered) {
+        plan.model = answered.model
+        if (answered.backup) plan.modelBackup = { wanted: answered.wanted ?? '', ...(answered.why ? { why: answered.why } : {}) }
+      }
       // Every drawing step needs a drawing style. One the planner didn't pick
       // gets the fallback here, so execute() never inherits the panel's
       // selection — which may be the editor, which would drop the mask.

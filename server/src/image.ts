@@ -28,7 +28,7 @@ import jpeg from 'jpeg-js'
 import { readStructure, CANNY, type HoldMode } from './image-structure'
 import path from 'path'
 import { broadcast } from './routes/system'
-import { advanceSeed, paramsFor, type ImageParams } from './image-params'
+import { advanceSeed, paramsFor, rebalanceWeights, type ImageParams } from './image-params'
 import { estimateRender, humanMs, recordRender } from './image-timing'
 import { serviceUrl, serviceUrlSettled, onAiServiceChange } from './ai-devices'
 import { freeLlama, setVramHooks } from './llm-backend'
@@ -346,6 +346,9 @@ export async function structureAvailable(): Promise<boolean> {
 // Which loader input answers for each folder named in a style's `needs`.
 // `needs` is written as `<folder>/<filename>` because that is where the user has
 // to physically put the file; this maps that back to the node that reports it.
+// `nodes/<ClassName>` is the one entry that is not a file: a ComfyUI node the
+// graph uses that an older ComfyUI, or a box without its custom pack, lacks.
+const NEEDS_NODE = 'nodes'
 const NEEDS_LOADER: Record<string, [node: string, input: string]> = {
   diffusion_models: ['UNETLoader', 'unet_name'],
   text_encoders:    ['CLIPLoader', 'clip_name'],
@@ -371,15 +374,29 @@ const NEEDS_LOADER: Record<string, [node: string, input: string]> = {
  */
 export async function missingFiles(needs: string[]): Promise<string[]> {
   const wanted = new Map<string, string[]>()      // folder → filenames
+  const nodes = new Set<string>()                 // `nodes/` entries: class names
   for (const n of needs) {
     const slash = n.indexOf('/')
     if (slash < 0) continue
     const folder = n.slice(0, slash)
+    if (folder === NEEDS_NODE) { nodes.add(n.slice(slash + 1)); continue }
     if (!(folder in NEEDS_LOADER)) continue
     wanted.set(folder, [...(wanted.get(folder) ?? []), n.slice(slash + 1)])
   }
 
   const missing: string[] = []
+  // A node is asked for by name. An unknown class answers 200 with {}, so the
+  // body is what says it exists. A box that can't be asked is left alone, the
+  // same as for files below.
+  const nodeAnswers = await Promise.all([...nodes].map(async cls => {
+    try {
+      const r = await comfyFetch(`/object_info/${encodeURIComponent(cls)}`, undefined, 8000)
+      return { cls, have: !r.ok || Object.keys(await r.json() as object).length > 0 }
+    } catch {
+      return { cls, have: true }
+    }
+  }))
+  for (const a of nodeAnswers) if (!a.have) missing.push(`${NEEDS_NODE}/${a.cls}`)
   for (const [folder, files] of wanted) {
     const [node, input] = NEEDS_LOADER[folder]!
     let installed: string[]
@@ -478,6 +495,8 @@ export interface ImageSettings {
   controlnet?: string
   /** The model's own inpainting patch that shaped a masked edit, when one was installed (Anima's LLLite file). */
   inpaintPatch?: string
+  /** Krea 2 prompt rebalance as applied ("1, 1, … ×2"), or why it was not. */
+  rebalance?: string
   /**
    * Why a masked edit on a style that HAS a patch ran without it: switched
    * off in Advanced, or the file was not on the box. Absent when it was used,
@@ -532,6 +551,12 @@ export interface ImageSettings {
    * is worth reading.
    */
   conversation?:   AiExchange[]
+  /**
+   * Which model did each AI step behind this picture, in order, and whether a
+   * backup stood in for the main model. A short copy of `conversation` that
+   * rides in the gallery list, which leaves the conversations out.
+   */
+  ai?:             Array<{ purpose: string; model: string; backupFor?: string; backupWhy?: string }>
   /** Drawn in two passes: the composition at this size, then enlarged and re-detailed (SDXL above ~1.3 MP). */
   hiresFrom?:      string
   /** A clip: how many seconds of motion were asked for. */
@@ -890,6 +915,15 @@ export interface ImageJob {
   inpaintPatch: string
   /** The upscaler that enlarges a render drawn at the style's native size ('' = plain resize). See `nativePixels`. */
   nativeUpscaler: string
+  /**
+   * Krea 2 prompt rebalance, resolved at queue time from Draw → Advanced: the
+   * 12 gains, the global multiplier and whether the magnitude is held. Null
+   * when off or the style has no stacked conditioning. run() clears it (and
+   * sets `rebalanceMissing`) when the box lacks the node: a render is never
+   * failed over an optional nudge.
+   */
+  rebalance: { weights: number[]; multiplier: number; renormalize: boolean } | null
+  rebalanceMissing?: boolean
   /**
    * The user switched the patch OFF — for this style (Draw → Advanced) or for
    * everything (Settings → Drawing) — so run() does not even look for the
@@ -1464,7 +1498,7 @@ export function startImage(req: ImageRequest): ImageJob {
   const upscales = styleUpscales(style)
   const animates = styleAnimates(style)
   const edits = styleEdits(style) || upscales || animates
-  const size = source
+  const size0 = source
     ? upscales
       ? { width: source.width * 4, height: source.height * 4 }
       : animates
@@ -1475,6 +1509,9 @@ export function startImage(req: ImageRequest): ImageJob {
     : p.megapixels > 0
       ? sizeForMegapixels(asked.width, asked.height, p.megapixels, p.multipleOf)
       : asked
+  // A style with a published side range (Krea 2) is fitted into it, fresh
+  // render or redraw alike. Editors, upscalers and clips keep their own size.
+  const size = edits ? size0 : fitSideRange(size0, style, Math.max(16, p.multipleOf))
   // How much of the source is thrown away. An editor takes none of this: it
   // runs at denoise 1 over the encoded source and decides what to keep from the
   // instruction, so the three strength words simply do not apply to it.
@@ -1543,6 +1580,13 @@ export function startImage(req: ImageRequest): ImageJob {
     // Off if EITHER switch says so: the global one in Settings → Drawing, or
     // this style's own in Draw → Advanced.
     inpaintPatchOff: !p.inpaintPatch || !inpaintPatchOn(),
+    rebalance: (() => {
+      if (!styleRebalances(style) || styleEdits(style)) return null
+      const weights = rebalanceWeights(p.rebalance ?? '')
+      return weights
+        ? { weights, multiplier: p.rebalanceMultiplier > 0 ? p.rebalanceMultiplier : 1, renormalize: !!p.rebalanceRenormalize }
+        : null
+    })(),
     source:     source?.id ?? '',
     sourceFile: source?.file ?? '',
     sourceWidth:  source?.width ?? 0,
@@ -1905,6 +1949,14 @@ async function run(job: ImageJob): Promise<void> {
     if (drawsSmallAndEnlarges(job)) {
       const have = await loaderOptions('UpscaleModelLoader', 'model_name').catch(() => [] as string[])
       job.nativeUpscaler = have.find(f => f.split(/[\\/]/).pop() === NATIVE_UPSCALER) ?? ''
+    }
+    if (job.rebalance && !(await rebalanceAvailable())) {
+      console.log(
+        `[image] ${job.id} prompt rebalance is on for ${styleLabel(job.model)} but the image server has no ${REBALANCE_NODE} node — ` +
+        'drawing without it; clone github.com/huwhitememes/comfyui-krea2-conditioning into ComfyUI/custom_nodes and restart ComfyUI',
+      )
+      job.rebalance = null
+      job.rebalanceMissing = true
     }
     if (job.source && (job.maskFile || job.region) && !edits) {
       const want = styleInpaintPatch(job.model)
@@ -2397,6 +2449,9 @@ function sdxlAnimeGraph(
 function editSize(style: string, w: number, h: number): { width: number; height: number } {
   // Qwen-Image 2.1's encoder snaps to multiples of 32 rather than 8.
   if (style === `${WORKFLOW_PREFIX}qwen-image-2.1-edit`) return sizeForMegapixels(w, h, 1, 32)
+  // Ideogram 4.6: measured on the 4090 box, sizes in sixteens or thirty-twos
+  // sometimes came back with the edit missing; multiples of 64 worked every time.
+  if (style === `${WORKFLOW_PREFIX}ideogram-4.6-edit`) return sizeForMegapixels(w, h, 1, 64)
   return sizeForMegapixels(w, h, 1, 8)
 }
 
@@ -2805,6 +2860,180 @@ function mossImageGraph(): ComfyGraph {
     },
     '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
     '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['8', 0] } },
+  }
+}
+
+/**
+ * Krea 2 Turbo (Krea, 12B, Krea 2 Community License: free under US$1M a year)
+ * — the general painter. Transcribed from ComfyUI's own Krea 2 text-to-image
+ * template: Comfy-Org's fp8 transformer, Qwen3-VL 4B as the encoder (CLIPLoader
+ * type `krea2`) and the Qwen-Image VAE Anima already uses. Distilled: 8 steps
+ * at cfg 1, euler/simple, and no negative at all — the sampler's negative is a
+ * ConditioningZeroOut of the positive, the FLUX shape, so buildGraph leaves it
+ * alone. Measured on lokloComputer (2026-12-11, nine prompts × two seeds against
+ * Qwen-Image 2.1): it matched or beat Qwen on every test — a real sword-fight
+ * pose, a two-line sign spelled right, a convincing photo — in about 7 s a
+ * picture where Qwen took about 53.
+ */
+function krea2TurboGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'krea2_turbo_fp8_scaled.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_4b_fp8_scaled.safetensors', type: 'krea2', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '5': { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['4', 0] } },
+    '6': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '7': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps: 8, cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
+        model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
+      },
+    },
+    '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
+    '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['8', 0] } },
+  }
+}
+
+/**
+ * Krea 2 Raw (Krea, 12B, Krea 2 Community License): the undistilled base the
+ * Turbo was made from. Same encoder and VAE, but real classifier-free guidance,
+ * so the negative is a text encode of its own rather than a ZeroOut. Krea's own
+ * inference README runs it at 52 steps and cfg 3.5 and says it was trained up
+ * to 1k, which is what `sideRange` holds it to. Slower than Turbo by about
+ * 13x (52 steps with two passes each against 8 with one) and meant mainly as
+ * the base LoRAs are trained on; offered so it can be compared by eye.
+ *
+ * Its timestep shift depends on the size. ComfyUI loads every Krea 2 at
+ * Turbo's fixed mu of 1.15; Krea's own sampler (krea-2 sampling.py) gives Raw
+ * a mu drawn linearly in image tokens from 0.5 at 256 px to 1.15 at 1280 px,
+ * so a 1024 square wants about 0.91 and a 512 square about 0.58. The
+ * ModelSamplingFlux patch below is that same line: ComfyUI's node runs it
+ * through 256 and 4096 tokens (256 px and 1024 px at 16 px a token), and
+ * Krea's line passes 0.5 and 0.90625 there. buildGraph gives it the job's size.
+ */
+export const KREA2_RAW_SHIFT = { base: 0.5, max: 0.90625 }
+function krea2RawGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'krea2_raw_fp8_scaled.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_4b_fp8_scaled.safetensors', type: 'krea2', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '5': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '6': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '10': {
+      class_type: 'ModelSamplingFlux',
+      inputs: { model: ['1', 0], max_shift: KREA2_RAW_SHIFT.max, base_shift: KREA2_RAW_SHIFT.base, width: 1024, height: 1024 },
+    },
+    '7': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps: 52, cfg: 3.5, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
+        model: ['10', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
+      },
+    },
+    '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
+    '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['8', 0] } },
+  }
+}
+
+/**
+ * AniMos v2a (ZoeJoe, 2026-12-05, kefallrain/AniMos-v2): a full-parameter
+ * anime fine-tune of MOSS-Image Base, int8 with its attention kept in bf16. The
+ * MOSS encoder and VAE, so a box with MOSS installed needs one more file. Its
+ * card's settings rather than the MOSS template's: AuraFlow shift 5, skip-layer
+ * guidance on single layer 22 for the whole schedule, 50 steps at cfg 3 with
+ * euler/simple, and "nsfw" as the negative. Measured on lokloComputer
+ * (2026-12-11, against MOSS-Image, WAI v16 and Anima on the same seeds): the
+ * closest likeness of any model on the named-character prompts, text spelled
+ * perfectly, at about MOSS's speed (~75 s on the 4090).
+ */
+function animosV2aGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'animos_v2a_int8_convrot_bf16attn.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3.5_9b_w4a8_gptq.safetensors', type: 'moss_image', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'flux2-vae_small.safetensors' } },
+    '4': { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['1', 0], shift: 5 } },
+    '5': {
+      class_type: 'SkipLayerGuidanceDiTSimple',
+      inputs: { model: ['4', 0], double_layers: '', single_layers: '22', start_percent: 0, end_percent: 1 },
+    },
+    '6': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '7': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '8': { class_type: 'EmptyFlux2LatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '9': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps: 50, cfg: 3, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
+        model: ['5', 0], positive: ['6', 0], negative: ['7', 0], latent_image: ['8', 0],
+      },
+    },
+    '10': { class_type: 'VAEDecode', inputs: { samples: ['9', 0], vae: ['3', 0] } },
+    '11': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['10', 0] } },
+  }
+}
+
+/**
+ * Ideogram 4.6 Dev as an EDITOR (Ideogram, 9.3B, released 2026-12-09; weights
+ * under ideogram-4-6-non-commercial, free below US$1M revenue; gated on Hugging
+ * Face with automatic approval). Needs ComfyUI 0.48 or newer for
+ * Ideogram4Scheduler, ReferenceMultiLatent's "keep resolution" and
+ * Ideogram46Snapback.
+ *
+ * From ComfyUI's Ideogram 4.6 edit template, with two deliberate changes:
+ *
+ *   • SamplerCustom at cfg 1 with a ConditioningZeroOut negative in place of
+ *     SamplerCustomAdvanced + BasicGuider + RandomNoise. The same sampling —
+ *     cfg 1 never evaluates the negative — but in the one sampler shape every
+ *     part of this file already reads (seed, steps through `sigmas`, the
+ *     positive/negative links), so nothing else had to learn a guider.
+ *   • An ImageScale between the source and everything that reads it, set by
+ *     buildGraph to the size editSize() chose (~1 MP at the source's shape, in
+ *     sixteens). ReferenceMultiLatent keeps the resolution it is given, and the
+ *     snapback pass compares the result against the same scaled picture, so
+ *     the two always line up.
+ *
+ * The scheduler takes the output size too (its shift depends on it), and the
+ * "magic prompt" LoRA the template offers is left out: it rewrites short
+ * instructions and was seen adding text nobody asked for. Snapback is on, as
+ * shipped: it puts back every pixel the edit did not mean to touch, which is
+ * what made it change less of the untouched picture than Qwen-Image 2.1 Edit
+ * on 9 of 11 edits on lokloComputer (2026-12-11), at 18 s an edit against 61.
+ */
+function ideogram46EditGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'ideogram_4.6_int8_convrot.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'ideogram4', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'flux2-vae.safetensors' } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '5': { class_type: 'LoadImage', inputs: { image: '' } },
+    '6': {
+      class_type: 'ImageScale',
+      inputs: { image: ['5', 0], upscale_method: 'lanczos', width: 1024, height: 1024, crop: 'center' },
+    },
+    '7': {
+      class_type: 'ReferenceMultiLatent',
+      inputs: { positive: ['4', 0], vae: ['3', 0], 'images.image0': ['6', 0], resolution: 'keep resolution' },
+    },
+    '8': { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['7', 0] } },
+    '9': { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
+    '10': {
+      class_type: 'Ideogram4Scheduler',
+      inputs: { steps: 12, width: 1024, height: 1024, mu: 1.25, std: 2.25, alpha: 0.25 },
+    },
+    '11': {
+      class_type: 'SamplerCustom',
+      inputs: {
+        model: ['1', 0], add_noise: true, noise_seed: 0, cfg: 1,
+        positive: ['7', 0], negative: ['8', 0], sampler: ['9', 0], sigmas: ['10', 0], latent_image: ['7', 2],
+      },
+    },
+    '12': { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['3', 0] } },
+    '13': {
+      class_type: 'Ideogram46Snapback',
+      inputs: { image: ['12', 0], reference: ['6', 0], change_threshold: 15, blur: 8, feather: 60, shade_match: true },
+    },
+    '14': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['13', 0] } },
   }
 }
 
@@ -3550,6 +3779,17 @@ const MOSS_IMAGE_IMPROVER_GUIDE =
   'goes in double quotes exactly as it should read, with its role (title, sign, caption); put each line of it ' +
   'on its own line.\n' + PROSE_CHARACTER_RULES
 
+const KREA2_IMPROVER_GUIDE =
+  'THIS MODEL: Krea 2 Turbo (Krea, 12B) reads its prompt with Qwen3-VL 4B, a language model, and was built ' +
+  'against the glossy "AI look": it rewards concrete description over quality words. Write one paragraph of ' +
+  'plain English sentences, never tags, in this order: the medium and look first ("a 2D anime illustration ' +
+  'with cel shading", "a 35mm film photograph"), then the subject and exactly what they are doing, their ' +
+  'appearance, the setting, the camera (angle, distance, lens) and the light, naming textures and materials. ' +
+  'It leans photographic, so a drawn picture must say it is drawn, and say so first. Leave out "masterpiece", ' +
+  '"best quality", "8k" and the like. There is no negative prompt and "no X" draws X, so only describe what ' +
+  'is there. Text that should appear in the picture goes in double quotes exactly as it should read, with ' +
+  'its role (sign, title).\n' + PROSE_CHARACTER_RULES
+
 const FUSAL_IMPROVER_GUIDE =
   'THIS MODEL: Qwen-Image 2.1 with the FUSAL anime style LoRA. It was trained on prompts written in labelled ' +
   'sections, and it follows them best. Write the prompt in exactly this shape: the first line ' +
@@ -3716,6 +3956,20 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   nativePixels?: number
   /**
+   * The shortest and longest side, in pixels, this model was made for. A size
+   * outside it is scaled (shape kept) until both sides fit: Krea 2 Turbo is
+   * published for 1024-2048 px a side, and ComfyUI's guide says below that the
+   * picture goes soft, which Draw's Auto sizes (768x1152, 896x896) were.
+   */
+  sideRange?: [number, number]
+  /**
+   * The positive conditioning is Krea 2's 12 stacked Qwen3-VL layers, so
+   * Draw → Advanced may splice ConditioningKrea2Rebalance (the
+   * comfyui-krea2-conditioning node pack) in front of the sampler. See
+   * REBALANCE_NODE.
+   */
+  rebalance?: boolean
+  /**
    * How long a prompt this model reads well, from its own card or prompt
    * book: the range to aim for and the most it may be handed. Told to the
    * prompt improver (and the redraw composer) as a hard rule after the
@@ -3725,6 +3979,109 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   promptLength?: PromptLength
 }> = {
+  'krea-2-turbo': {
+    label: 'Krea 2 Turbo',
+    graph: krea2TurboGraph(),
+    // Distilled: 8 steps at cfg 1 are the model, so the quality row has no say.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    improverGuide: KREA2_IMPROVER_GUIDE,
+    promptLength: { unit: 'words', target: [50, 200], max: 300 },
+    // Krea's published range: 1024-2048 px a side (soft below, no gain above).
+    sideRange: [1024, 2048],
+    rebalance: true,
+    promptGuide:
+      'Write one concrete paragraph of plain English, never a tag list or (word:1.2) weights. Say the medium ' +
+      'first ("a 2D anime illustration", "a 35mm photograph"), then the subject and what it is doing, the ' +
+      'setting, the camera (low angle, close-up, wide shot) and the light, naming textures and materials ' +
+      'rather than quality words. Named characters go by full name and series. Words that should appear in ' +
+      'the picture go in double quotes. There is no negative prompt, so only describe what you want.',
+    negative: '',
+    // Comfy-Org/Krea-2 (ungated). The VAE is the one Anima already uses.
+    needs: [
+      'diffusion_models/krea2_turbo_fp8_scaled.safetensors',
+      'text_encoders/qwen3vl_4b_fp8_scaled.safetensors',
+      'vae/qwen_image_vae.safetensors',
+    ],
+  },
+  'krea-2-raw': {
+    label: 'Krea 2 Raw',
+    graph: krea2RawGraph(),
+    // 52 steps at cfg 3.5 are Krea's own numbers; the quality preset's 12/26/44
+    // would cut them. Advanced → Steps still overrides.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    improverGuide: KREA2_IMPROVER_GUIDE.replace('Krea 2 Turbo', 'Krea 2 Raw'),
+    promptLength: { unit: 'words', target: [50, 200], max: 300 },
+    // "Trained to generate up to 1k resolution" (krea-ai/krea-2 README).
+    sideRange: [512, 1024],
+    rebalance: true,
+    promptGuide:
+      'Write one concrete paragraph of plain English, never a tag list or (word:1.2) weights. Say the medium ' +
+      'first ("a 2D anime illustration", "a 35mm photograph"), then the subject and what it is doing, the ' +
+      'setting, the camera and the light, naming textures and materials rather than quality words. Named ' +
+      'characters go by full name and series. Words that should appear in the picture go in double quotes.',
+    // Krea publishes no negative; this is a short, neutral default for a CFG
+    // model, editable per style in Settings like every other.
+    negative: 'blurry, out of focus, low detail, distorted anatomy, extra fingers, watermark',
+    needs: [
+      'diffusion_models/krea2_raw_fp8_scaled.safetensors',
+      'text_encoders/qwen3vl_4b_fp8_scaled.safetensors',
+      'vae/qwen_image_vae.safetensors',
+    ],
+  },
+  'animos-v2a': {
+    label: 'AniMos v2a',
+    graph: animosV2aGraph(),
+    // The card's 50 steps are what was measured; the draft/standard/high preset
+    // (12/26/44) would quietly draw it worse. Advanced → Steps still overrides.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    // MOSS's encoder and MOSS's prompt book: a fine-tune changes what it
+    // draws, not how it reads.
+    improverGuide: MOSS_IMAGE_IMPROVER_GUIDE,
+    promptLength: { unit: 'words', target: [80, 250], max: 350 },
+    promptGuide:
+      'Write plain English sentences describing the finished picture: medium and style first, then the ' +
+      'subject and what it is doing, the setting, the light and the framing. Tags are understood too, so ' +
+      'keep any the user typed. Named characters go by full name and series. Words that should appear in ' +
+      'the picture go in double quotes.',
+    negative: 'nsfw',
+    needs: [
+      'diffusion_models/animos_v2a_int8_convrot_bf16attn.safetensors',
+      'text_encoders/qwen3.5_9b_w4a8_gptq.safetensors',
+      'vae/flux2-vae_small.safetensors',
+    ],
+  },
+  'ideogram-4.6-edit': {
+    label: 'Ideogram 4.6 (edit)',
+    graph: ideogram46EditGraph(),
+    edits: true,
+    // 12 steps through its own scheduler, no CFG: the model, not a preset.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    promptGuide:
+      'This model EDITS the picture it is shown from one plain-English sentence, so the prompt is an ' +
+      'instruction, not a description of a scene. Name the subject as it appears ("the girl with pink ' +
+      'hair", "the sign above the door") and say the change as a short, decided imperative: "Change her ' +
+      'jacket to red leather.", "Make it night.", "Replace the sign text with \"OPEN\"." Name only what ' +
+      'changes and never re-describe what stays: everything the instruction does not touch is put back ' +
+      'pixel for pixel afterwards. One or two changes at a time. Only text to be drawn goes in double quotes.',
+    negative: '',
+    // ideogram-ai/Ideogram-4.6-dev-Comfy (gated, auto-approved: HF_TOKEN).
+    // The encoder is Qwen-Image 2.1's; the VAE is FLUX.2's full one.
+    // The `nodes/` entries are the ComfyUI 0.48 nodes the graph runs: with the
+    // files on disk but an older ComfyUI, the style looked ready and every edit
+    // came back "node not found", so it stays greyed until ComfyUI is updated.
+    needs: [
+      'diffusion_models/ideogram_4.6_int8_convrot.safetensors',
+      'text_encoders/qwen3vl_8b_int8_convrot.safetensors',
+      'vae/flux2-vae.safetensors',
+      'nodes/Ideogram4Scheduler',
+      'nodes/ReferenceMultiLatent',
+      'nodes/Ideogram46Snapback',
+    ],
+  },
   'qwen-image-2.1': {
     label: 'Qwen-Image 2.1',
     graph: qwenImage21Graph(),
@@ -3943,8 +4300,14 @@ const FULL_QUALITY_SWAP: Record<string, string> = {
   'qwen3vl_8b_int8_convrot.safetensors': 'qwen3vl_8b_bf16.safetensors',
   'moss_image_sft_int8_convrot.safetensors': 'moss_image_sft_bf16.safetensors',
   'qwen3.5_9b_w4a8_gptq.safetensors': 'qwen3.5_9b_bf16.safetensors',
+  // Krea 2 Turbo: Comfy-Org's int8 (12.6 GB) rather than bf16 (26.3 GB),
+  // which does not fit a 4090 and measured ~102 s a picture against ~8 s with
+  // no visible gain. int8 is the file Comfy's own Krea 2 templates use.
+  'krea2_turbo_fp8_scaled.safetensors': 'krea2_turbo_int8_convrot.safetensors',
+  'krea2_raw_fp8_scaled.safetensors': 'krea2_raw_int8_convrot.safetensors',
+  'qwen3vl_4b_fp8_scaled.safetensors': 'qwen3vl_4b_bf16.safetensors',
 }
-for (const id of ['qwen-image-2.1', 'qwen-image-2.1-edit', 'moss-image-sft']) {
+for (const id of ['qwen-image-2.1', 'qwen-image-2.1-edit', 'moss-image-sft', 'animos-v2a', 'krea-2-turbo', 'krea-2-raw']) {
   const base = BUILTIN_WORKFLOWS[id]
   if (!base) continue
   const graph: ComfyGraph = structuredClone(base.graph)
@@ -4310,6 +4673,32 @@ function turboHints(style: string): string[] {
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.turboHints ?? []
 }
 
+/** Whether Draw → Advanced may rebalance this style's conditioning (Krea 2). */
+export function styleRebalances(style: string): boolean {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return false
+  return !!BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.rebalance
+}
+
+/**
+ * The node that rebalances Krea 2's conditioning: huwhitememes/
+ * comfyui-krea2-conditioning (Apache-2.0, plain PyTorch, no pip installs),
+ * cloned into ComfyUI/custom_nodes. Run with preset 'custom' and the gains
+ * written out, so a change to the pack's own presets cannot change a picture.
+ */
+export const REBALANCE_NODE = 'ConditioningKrea2Rebalance'
+
+let rebalanceCache: { at: number; ok: boolean } | null = null
+/** Whether the box has the rebalance node. Cached a minute; false when it cannot be asked. */
+export async function rebalanceAvailable(): Promise<boolean> {
+  if (!comfyUrl()) return false
+  if (rebalanceCache && Date.now() - rebalanceCache.at < 60_000) return rebalanceCache.ok
+  // An unknown class answers 200 with {}, so the body is what says it exists.
+  const ok = await comfyFetch(`/object_info/${REBALANCE_NODE}`, undefined, 8000)
+    .then(async r => r.ok && Object.keys(await r.json() as object).length > 0).catch(() => false)
+  rebalanceCache = { at: Date.now(), ok }
+  return ok
+}
+
 /** The inpainting patch a style was trained with, by filename; '' for a style without one. */
 export function styleInpaintPatch(style: string): string {
   if (!style.startsWith(WORKFLOW_PREFIX)) return ''
@@ -4320,6 +4709,34 @@ export function styleInpaintPatch(style: string): string {
 function styleNativePixels(style: string): number {
   if (!style.startsWith(WORKFLOW_PREFIX)) return 0
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.nativePixels ?? 0
+}
+
+/** The side range a style was made for, or null for none. See `sideRange`. */
+export function styleSideRange(style: string): [number, number] | null {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return null
+  return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.sideRange ?? null
+}
+
+/**
+ * Scale a size, keeping its shape, until its short side is at least the
+ * style's minimum and its long side at most its maximum (the maximum wins
+ * for a shape too long to satisfy both). Snapped down to `multipleOf`.
+ */
+export function fitSideRange(
+  size: { width: number; height: number }, style: string, multipleOf = 16,
+): { width: number; height: number } {
+  const range = styleSideRange(style)
+  if (!range) return size
+  const [lo, hi] = range
+  const short = Math.min(size.width, size.height)
+  const long = Math.max(size.width, size.height)
+  let k = 1
+  if (short < lo) k = lo / short
+  if (long * k > hi) k = hi / long
+  if (k === 1) return size
+  const mult = Math.max(8, Math.round(multipleOf / 8) * 8)
+  const snap = (n: number) => Math.max(mult, Math.round(n * k / mult) * mult)
+  return { width: snap(size.width), height: snap(size.height) }
 }
 
 const NATIVE_UPSCALER = '4x-UltraSharpV2.safetensors'
@@ -4643,6 +5060,23 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   if (!samplerId) throw new Error('workflow has no KSampler node')
   const sampler = graph[samplerId]!
 
+  // Krea 2 prompt rebalance: the node goes on the sampler's POSITIVE link
+  // only. Turbo's negative is a ConditioningZeroOut of the positive and would
+  // be zero either way; Raw's real negative is left as written.
+  if (job.rebalance && Array.isArray(sampler.inputs['positive'])) {
+    graph['touchsphere_rebalance'] = {
+      class_type: REBALANCE_NODE,
+      inputs: {
+        conditioning: sampler.inputs['positive'],
+        preset: 'custom',
+        per_layer_weights: job.rebalance.weights.join(', '),
+        multiplier: job.rebalance.multiplier,
+        renormalize: job.rebalance.renormalize,
+      },
+    }
+    sampler.inputs['positive'] = ['touchsphere_rebalance', 0]
+  }
+
   // KSamplerAdvanced calls it noise_seed; SamplerCustom too. Set whichever
   // key the node actually declares rather than adding a bogus one.
   if ('seed' in sampler.inputs) sampler.inputs['seed'] = job.seed
@@ -4651,6 +5085,14 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   const steps = job.steps > 0 ? job.steps : STEPS
   const stepsAt = stepsNodeOf(graph, samplerId)
   if (steps > 0 && stepsAt) graph[stepsAt]!.inputs['steps'] = steps
+  // A scheduler that shifts by resolution (Ideogram4Scheduler, Flux2Scheduler)
+  // is told the size it is scheduling for, or the shift is computed for its
+  // template's default and the picture comes out under- or over-cooked.
+  if (stepsAt && stepsAt !== samplerId) {
+    const sched = graph[stepsAt]!.inputs
+    if ('width' in sched && job.width > 0) sched['width'] = job.width
+    if ('height' in sched && job.height > 0) sched['height'] = job.height
+  }
   // cfg is only ever set when someone explicitly asked for one. Left alone the
   // graph keeps its own value, which for a style like Anima is the model
   // author's number and not something to overwrite with a house default.
@@ -4711,6 +5153,14 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
     graph[latentId]!.inputs['height'] = job.height
     graph[latentId]!.inputs['batch_size'] = 1
   }
+  // A model patch whose shift is worked out from the size (ModelSamplingFlux,
+  // Krea 2 Raw's) is told the size the job renders at, redraws included,
+  // the same as the schedulers above.
+  for (const node of Object.values(graph)) {
+    if (node.class_type !== 'ModelSamplingFlux') continue
+    if (job.width > 0) node.inputs['width'] = job.width
+    if (job.height > 0) node.inputs['height'] = job.height
+  }
 
   // ── Redraw: start from a picture instead of from noise ──
   //
@@ -4737,6 +5187,15 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
     const loadId = findNode(graph, ['LoadImage'])
     if (!loadId) throw new Error("this editing style's workflow has no LoadImage node to put the picture in")
     graph[loadId]!.inputs['image'] = sourceName
+    // An editor that fits the source itself through an ImageScale (Ideogram)
+    // is fitted to the size startImage() settled on, so the reference latent,
+    // the scheduler and the snapback all work at one size.
+    for (const node of Object.values(graph)) {
+      const from = node.inputs['image']
+      if (node.class_type !== 'ImageScale' || !Array.isArray(from) || from[0] !== loadId) continue
+      if (job.width > 0) node.inputs['width'] = job.width
+      if (job.height > 0) node.inputs['height'] = job.height
+    }
   } else if (sourceName) {
     const decodeId = findNode(graph, ['VAEDecode', 'VAEDecodeTiled'])
     const vae = decodeId ? graph[decodeId]!.inputs['vae'] : undefined
@@ -5177,6 +5636,12 @@ function renderedWith(job: ImageJob, graph: ComfyGraph, changed?: number | null)
     ...(job.improveState ? { improver: { state: job.improveState, ...(job.improveWhy ? { why: job.improveWhy } : {}) } } : {}),
     // The whole conversation, not just its result: see ImageSettings.
     ...(job.conversation.length ? { conversation: job.conversation } : {}),
+    ...(job.conversation.length ? {
+      ai: job.conversation.map(c => ({
+        purpose: c.purpose, model: c.model,
+        ...(c.backupFor !== undefined ? { backupFor: c.backupFor, ...(c.backupWhy ? { backupWhy: c.backupWhy.slice(0, 200) } : {}) } : {}),
+      })),
+    } : {}),
     // Drawn in two passes: the size the composition was laid out at.
     ...((graph[HIRES_SAMPLER] || graph[NATIVE_RESIZE]) && latentOf(graph)
       ? { hiresFrom: `${latentOf(graph)!.inputs['width']}×${latentOf(graph)!.inputs['height']}` } : {}),
@@ -5193,6 +5658,9 @@ function renderedWith(job: ImageJob, graph: ComfyGraph, changed?: number | null)
       : job.maskFile && styleInpaintPatch(job.model)
         ? { inpaintPatchSkipped: job.inpaintPatchOff ? 'off' as const : 'missing' as const }
         : {}),
+    ...(job.rebalance
+      ? { rebalance: `${job.rebalance.weights.join(', ')} ×${job.rebalance.multiplier}${job.rebalance.renormalize ? ', magnitude held' : ''}` }
+      : job.rebalanceMissing ? { rebalance: 'off: the node is not installed on the image server' } : {}),
     ...(typeof changed === 'number' ? { changed } : {}),
     ...(job.seconds ? { seconds: job.seconds } : {}),
     ...(job.anim ? { anim: job.anim } : {}),
@@ -5219,6 +5687,10 @@ export interface StyleDefaults {
   turboKnown: boolean
   /** False for a distilled style, whose steps come from the model, not the preset. */
   qualityApplies: boolean
+  /** The model's published side range in px (Krea 2: 1024-2048); absent = none. */
+  sideRange?: [number, number]
+  /** The style's conditioning can be rebalanced (Krea 2); Draw → Advanced shows the control. */
+  rebalance?: boolean
 }
 
 /**
@@ -5266,6 +5738,8 @@ export function styleDefaults(style: string): StyleDefaults {
     hasCfg:    guidanceId !== null || 'cfg' in inputs,
     turboKnown: fallback.turboKnown,
     qualityApplies: fallback.qualityApplies,
+    ...(styleSideRange(style) ? { sideRange: styleSideRange(style)! } : {}),
+    ...(styleRebalances(style) ? { rebalance: true } : {}),
   }
 }
 
@@ -5872,12 +6346,15 @@ export async function inpaintAvailable(): Promise<boolean> {
 }
 
 // What one GPU box has installed says nothing about another, so every answer
-// above is dropped when ComfyUI moves (Settings → AI box).
+// above is dropped when ComfyUI moves (Settings → AI box), the rebalance
+// node's too: a cached yes from the old box would send Krea 2 draws to one
+// without the node, where they fail instead of drawing without it.
 onAiServiceChange(() => {
   holdModesCache = null
   structureCache = null
   segCache = null
   inpaintCache = null
+  rebalanceCache = null
 })
 
 export interface FoundMask extends StoredMask { coverage: number; box: [number, number, number, number]; uploaded: string }
