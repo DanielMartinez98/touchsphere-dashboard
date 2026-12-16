@@ -198,6 +198,25 @@ async function main(): Promise<void> {
   await handoff
   check((await during).via === 'llama' && order.indexOf('start /v1/chat/completions') > order.indexOf('end /api/models/unload/qwen4'),
     'a call that starts during the unload goes out after it', order)
+
+  // 11. A render that asks for the card in the same moment a call starts still
+  // sees it: the first call after an unload (or after startup), and a call
+  // that the unload has just let go.
+  await be.freeLlama(); order.length = 0
+  const first = ask()
+  await be.freeLlama()
+  await first
+  check(order.indexOf('start /api/models/unload/qwen4') > order.indexOf('end /v1/chat/completions'),
+    'a render in the same moment as the first call waits for it, then unloads', order)
+  const again = be.freeLlama()
+  await new Promise(r => setTimeout(r, 50))
+  const letGo = ask()
+  await again
+  order.length = 0
+  await be.freeLlama()
+  await letGo
+  check(order.indexOf('start /api/models/unload/qwen4') > order.indexOf('end /v1/chat/completions'),
+    'a render in the same moment a call is let go waits for it, then unloads', order)
   slow.close()
 
   llama.close(); ollama.close()

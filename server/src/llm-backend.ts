@@ -89,9 +89,11 @@ export function setVramHooks(h: VramHooks): void { hooks = h }
 // for the render that follows, has no OpenAI-side equivalent.
 let inFlight = 0
 let mayHoldVram = false
-// Waiters for inFlight to reach 0, and the handoff to a render while it runs.
+// Waiters for inFlight to reach 0, the handoff to a render while it runs, and
+// the llama calls held back until it ends.
 let idleWaiters: Array<() => void> = []
 let unloading: Promise<void> | null = null
+let admitQueue: Array<() => void> = []
 
 /** Resolves when no llama call is in progress, or after `ms` either way. */
 function whenIdle(ms: number): Promise<boolean> {
@@ -110,20 +112,23 @@ function callEnded(): void {
 }
 
 /**
- * A new llama call waits here while a render is taking the card, so it cannot
- * start between the render's wait and its unload and be cut off by it. The
- * caller's signal still ends the wait.
+ * Lets a llama call start, counting it in flight before this returns, or holds
+ * it back while a render is taking the card and lets it go when the unload is
+ * done. Counting happens with no await in between, both here and where a
+ * handoff ends, so a render asking for the card in the same moment sees the
+ * call and waits for it rather than queueing under it. Resolves false when the
+ * caller stops waiting first; the call is then not counted.
  */
-async function waitForHandoff(signal?: AbortSignal | null): Promise<void> {
-  while (unloading) {
-    if (signal?.aborted) return
-    const gate = unloading
-    await new Promise<void>(resolve => {
-      const stop = () => resolve()
-      signal?.addEventListener('abort', stop, { once: true })
-      void gate.finally(() => { signal?.removeEventListener('abort', stop); resolve() })
-    })
-  }
+function admit(signal?: AbortSignal | null): Promise<boolean> {
+  const start = () => { inFlight++; mayHoldVram = true }
+  if (!unloading) { start(); return Promise.resolve(true) }
+  if (signal?.aborted) return Promise.resolve(false)
+  return new Promise(resolve => {
+    const stop = () => { admitQueue = admitQueue.filter(w => w !== go); resolve(false) }
+    const go = () => { signal?.removeEventListener('abort', stop); start(); resolve(true) }
+    signal?.addEventListener('abort', stop, { once: true })
+    admitQueue.push(go)
+  })
 }
 
 /**
@@ -159,7 +164,12 @@ export function freeLlama(): Promise<void> {
         mayHoldVram = false
         console.log(`[llm] asked llama-swap at ${base} to unload ${llamaModel()} before a render`)
       }
-    } catch { /* best effort */ } finally { unloading = null }
+    } catch { /* best effort */ } finally {
+      unloading = null
+      // Calls held back during the handoff count as in flight from this
+      // moment, so a render that asks next waits for them.
+      for (const go of admitQueue.splice(0)) go()
+    }
   })()
   return unloading
 }
@@ -251,12 +261,9 @@ function mark(res: Response, a: Answered, purpose: AiPurpose): Response {
 }
 
 async function tryLlama(body: OllamaBody, callerSignal?: AbortSignal | null): Promise<{ res?: Response; why?: string }> {
-  await waitForHandoff(callerSignal)
-  if (callerSignal?.aborted) return { why: `${llamaModel()} waited for a render to take the card until the caller stopped waiting` }
-  // Counted from here, before any other await, so a render that asks for the
-  // card from now on waits for this call instead of unloading under it.
-  inFlight++
-  mayHoldVram = true
+  // Counted in flight by admit() itself, so a render that asks for the card
+  // from then on waits for this call instead of unloading under it.
+  if (!await admit(callerSignal)) return { why: `${llamaModel()} waited for a render to take the card until the caller stopped waiting` }
   // llama's own deadline AND the caller's, whichever comes first. A caller
   // that stops waiting stops this call too; llmTimeoutMs() is how a caller
   // leaves room for the first call after a render, which pays ~60 s of load.
