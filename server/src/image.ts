@@ -6346,12 +6346,15 @@ export async function inpaintAvailable(): Promise<boolean> {
 }
 
 // What one GPU box has installed says nothing about another, so every answer
-// above is dropped when ComfyUI moves (Settings → AI box).
+// above is dropped when ComfyUI moves (Settings → AI box), the rebalance
+// node's too: a cached yes from the old box would send Krea 2 draws to one
+// without the node, where they fail instead of drawing without it.
 onAiServiceChange(() => {
   holdModesCache = null
   structureCache = null
   segCache = null
   inpaintCache = null
+  rebalanceCache = null
 })
 
 export interface FoundMask extends StoredMask { coverage: number; box: [number, number, number, number]; uploaded: string }

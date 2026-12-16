@@ -159,6 +159,20 @@ async function main(): Promise<void> {
     g = await render({ prompt: 'x', model: 'wf:animos-v2a' })
     check('other styles never get it', of(g, 'ConditioningKrea2Rebalance').length === 0)
     params.clearParamsFor('wf:krea-2-turbo')
+
+    // Settings → AI devices moves the image service to a box without the node:
+    // the old box's cached yes must not outlive the move.
+    const bare = http.createServer((_req, res) => { res.setHeader('Content-Type', 'application/json'); res.end('{}') })
+    await new Promise<void>(r => bare.listen(0, '127.0.0.1', r))
+    const devices = await import('../src/ai-devices')
+    check('the first box has the rebalance node', await image.rebalanceAvailable())
+    const d = devices.upsertDevice({ name: 'bare box', host: `127.0.0.1:${(bare.address() as { port: number }).port}` })
+    devices.assignService('image', d.id)
+    check('a box without the node answers no at once, not after a minute', !(await image.rebalanceAvailable()))
+    devices.assignService('image', '')
+    check('and moving back answers yes again', await image.rebalanceAvailable())
+    devices.removeDevice(d.id)
+    bare.close()
   }
 
   console.log('Krea 2 Raw')
