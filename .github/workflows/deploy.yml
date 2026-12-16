@@ -77,15 +77,26 @@ jobs:
             exit 0
           fi
 
-          code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' \
-            -X POST -H @"$hdr" -H 'Content-Type: application/json' \
-            --data "{\"sha\":\"${WANT}\"}" "$url" || echo 000)
-          cat /tmp/start.json 2>/dev/null || true; echo
-          case "$code" in
-            202) echo "Update started." ;;
-            409|429) echo "::notice::The server is already updating ($code); waiting for it." ;;
-            *) echo "::error::The server refused the deploy (HTTP $code)."; exit 1 ;;
-          esac
+          # Ask the server to start the update. 202: started. 409: another host
+          # task (apt, a reboot…) is running, which may not deploy anything, so
+          # ask again once it is done. 429: an update started moments ago.
+          start() {
+            local code
+            rm -f /tmp/start.json
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' \
+              -X POST -H @"$hdr" -H 'Content-Type: application/json' \
+              --data "{\"sha\":\"${WANT}\"}" "$url") || true
+            code=${code:-000}   # curl prints 000 when it could not connect
+            cat /tmp/start.json 2>/dev/null || true; echo
+            case "$code" in
+              202) echo "Update started."; started=1 ;;
+              409|429) echo "::notice::The server is busy ($code); asking again in a minute." ;;
+              000) echo "::notice::No answer from the server; asking again in a minute." ;;
+              *) echo "::error::The server refused the deploy (HTTP $code)."; exit 1 ;;
+            esac
+          }
+          started=0
+          start
 
           # The host waits up to 20 minutes for the image, then replaces the
           # container; while that happens the door is briefly down.
@@ -97,6 +108,8 @@ jobs:
               echo "Deployed ${now:0:7}."
               exit 0
             fi
+            # Not started yet (the host was busy): ask again every other poll.
+            if [ "$started" = 0 ] && [ $((i % 2)) = 0 ]; then start; fi
           done
           echo "::error::The server did not report ${WANT:0:7} within 25 minutes. Settings → Server shows how the update ended."
           exit 1

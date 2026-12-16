@@ -29,9 +29,11 @@ import crypto from 'crypto'
 export const MIN_TOKEN_LENGTH = 32
 /** One start per this long, whatever the caller says: a retry loop must not restart the box in a loop. */
 export const COOLDOWN_MS = 2 * 60_000
-/** Wrong tokens tolerated per window before every call is refused for the rest of it. */
+/** Wrong tokens tolerated from one source per window before that source is refused for the rest of it. */
 export const MAX_BAD_TOKENS = 20
 export const BAD_TOKEN_WINDOW_MS = 10 * 60_000
+/** Sources remembered at once, so a flood of addresses can't grow the map without bound. */
+export const MAX_SOURCES = 4096
 
 // Read lazily, never at module scope: index.ts calls dotenv.config() after its
 // imports are evaluated (see the same note in update-history.ts).
@@ -69,21 +71,43 @@ export type GateResult =
  * move it. Keeps its own memory of bad tokens and the last start.
  */
 export class DeployGate {
-  private bad: number[] = []
+  /** Wrong-token times per source address. A right token never looks here. */
+  private bad = new Map<string, number[]>()
   private lastStart = 0
 
-  check(authorization: string | undefined, header: string | undefined, now: number): GateResult {
+  /**
+   * A right token is let in whatever anyone else has sent: a stranger guessing
+   * at the public Funnel address must not be able to lock CI out. Wrong tokens
+   * are counted per source, and a source past the limit is refused before its
+   * token is even compared, for the rest of the window.
+   */
+  check(source: string, authorization: string | undefined, header: string | undefined, now: number): GateResult {
     if (!deployEnabled()) return { ok: false, status: 404, error: 'DEPLOY_TOKEN is not set' }
-    this.bad = this.bad.filter(t => now - t < BAD_TOKEN_WINDOW_MS)
-    if (this.bad.length >= MAX_BAD_TOKENS) {
-      const retry = Math.ceil((this.bad[0]! + BAD_TOKEN_WINDOW_MS - now) / 1000)
+    if (deployTokenOk(authorization, header)) return { ok: true }
+    const key = source || 'unknown'
+    const times = (this.bad.get(key) ?? []).filter(t => now - t < BAD_TOKEN_WINDOW_MS)
+    if (times.length >= MAX_BAD_TOKENS) {
+      this.bad.set(key, times)
+      const retry = Math.ceil((times[0]! + BAD_TOKEN_WINDOW_MS - now) / 1000)
       return { ok: false, status: 429, error: 'too many wrong tokens; try again later', retryAfterS: retry }
     }
-    if (!deployTokenOk(authorization, header)) {
-      this.bad.push(now)
-      return { ok: false, status: 401, error: 'bad deploy token' }
+    times.push(now)
+    this.bad.set(key, times)
+    this.prune(now)
+    return { ok: false, status: 401, error: 'bad deploy token' }
+  }
+
+  /** Forget sources whose window has passed, and never keep more than a few thousand. */
+  private prune(now: number): void {
+    if (this.bad.size <= MAX_SOURCES) return
+    for (const [k, times] of this.bad) {
+      if (!times.some(t => now - t < BAD_TOKEN_WINDOW_MS)) this.bad.delete(k)
     }
-    return { ok: true }
+    while (this.bad.size > MAX_SOURCES) {
+      const oldest = this.bad.keys().next().value
+      if (oldest === undefined) break
+      this.bad.delete(oldest)
+    }
   }
 
   /** May an update start now? Call only after check() passed. */

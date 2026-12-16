@@ -8,7 +8,7 @@
 
 import assert from 'assert'
 import {
-  BAD_TOKEN_WINDOW_MS, COOLDOWN_MS, DeployGate, MAX_BAD_TOKENS,
+  BAD_TOKEN_WINDOW_MS, COOLDOWN_MS, DeployGate, MAX_BAD_TOKENS, MAX_SOURCES,
   deployEnabled, deployTokenOk, expectedSha,
 } from '../src/deploy'
 
@@ -29,7 +29,7 @@ check('shut while DEPLOY_TOKEN is unset or short', () => {
   process.env['DEPLOY_TOKEN'] = 'short'
   assert.equal(deployEnabled(), false)
   assert.equal(deployTokenOk('Bearer short', undefined), false)
-  const r = new DeployGate().check('Bearer short', undefined, 0)
+  const r = new DeployGate().check('', 'Bearer short', undefined, 0)
   assert.equal(r.ok, false); if (!r.ok) assert.equal(r.status, 404)
 })
 
@@ -50,16 +50,32 @@ check('takes the token from Bearer or x-deploy-token, nothing else', () => {
   assert.equal(deployTokenOk(undefined, undefined), false)
 })
 
-check('a wrong token is 401; enough of them lock everyone out for the window', () => {
+check('a wrong token is 401; too many from one source lock out that source only', () => {
   const g = new DeployGate()
   for (let i = 0; i < MAX_BAD_TOKENS; i++) {
-    const r = g.check('Bearer nope', undefined, 1000 + i)
+    const r = g.check('1.2.3.4', 'Bearer nope', undefined, 1000 + i)
     assert.equal(r.ok, false); if (!r.ok) assert.equal(r.status, 401)
   }
-  const locked = g.check(`Bearer ${TOKEN}`, undefined, 2000)
+  const locked = g.check('1.2.3.4', 'Bearer nope', undefined, 2000)
   assert.equal(locked.ok, false)
   if (!locked.ok) { assert.equal(locked.status, 429); assert.ok((locked.retryAfterS ?? 0) > 0) }
-  assert.equal(g.check(`Bearer ${TOKEN}`, undefined, 1000 + BAD_TOKEN_WINDOW_MS + MAX_BAD_TOKENS).ok, true)
+  const other = g.check('5.6.7.8', 'Bearer nope', undefined, 2000)
+  assert.equal(other.ok, false); if (!other.ok) assert.equal(other.status, 401)
+  const after = g.check('1.2.3.4', 'Bearer nope', undefined, 1000 + BAD_TOKEN_WINDOW_MS + MAX_BAD_TOKENS)
+  assert.equal(after.ok, false); if (!after.ok) assert.equal(after.status, 401)   // window over: counted again, not locked
+})
+
+check('a right token gets in even while strangers are locked out', () => {
+  const g = new DeployGate()
+  for (let i = 0; i < MAX_BAD_TOKENS * 3; i++) g.check('9.9.9.9', 'Bearer nope', undefined, i)
+  assert.equal(g.check('9.9.9.9', `Bearer ${TOKEN}`, undefined, 100).ok, true)
+  assert.equal(g.check('', `Bearer ${TOKEN}`, undefined, 100).ok, true)
+})
+
+check('the memory of sources stays bounded', () => {
+  const g = new DeployGate()
+  for (let i = 0; i < MAX_SOURCES + 500; i++) g.check(`10.0.${i >> 8}.${i & 255}`, 'Bearer nope', undefined, i)
+  assert.ok((g as unknown as { bad: Map<string, number[]> }).bad.size <= MAX_SOURCES)
 })
 
 check('one start per cooldown', () => {

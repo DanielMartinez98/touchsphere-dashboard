@@ -28,7 +28,7 @@ router.use((req: Request, res: Response, next) => {
     res.status(404).json({ error: 'not found' })
     return
   }
-  const r = gate.check(req.header('authorization'), req.header('x-deploy-token'), Date.now())
+  const r = gate.check(req.ip ?? '', req.header('authorization'), req.header('x-deploy-token'), Date.now())
   if (!r.ok) {
     if (r.retryAfterS) res.setHeader('Retry-After', String(r.retryAfterS))
     res.status(r.status).json({ error: r.error })
