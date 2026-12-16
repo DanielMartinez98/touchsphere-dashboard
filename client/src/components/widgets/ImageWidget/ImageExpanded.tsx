@@ -1169,6 +1169,14 @@ export default function ImageExpanded({
                 Drop the file into ComfyUI's matching models folder on the GPU box and it
                 appears here — nothing to restart on this end.
               </span>
+              {/* A `nodes/` entry isn't a file: ComfyUI itself is older than the
+                  style's graph (Ideogram 4.6 needs 0.48), so no download fixes it. */}
+              {styles.some(st => !styleUsable(st) && st.missing!.some(m => m.startsWith('nodes/'))) && (
+                <span className="text-[11px] text-white/25 leading-snug">
+                  A <span className="font-mono">nodes/</span> entry is a ComfyUI node, not a file:
+                  update ComfyUI on the GPU box, then restart it.
+                </span>
+              )}
             </div>
           )}
           {/* The first picture after a switch reloads the checkpoint into VRAM,

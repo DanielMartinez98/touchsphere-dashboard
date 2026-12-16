@@ -346,6 +346,9 @@ export async function structureAvailable(): Promise<boolean> {
 // Which loader input answers for each folder named in a style's `needs`.
 // `needs` is written as `<folder>/<filename>` because that is where the user has
 // to physically put the file; this maps that back to the node that reports it.
+// `nodes/<ClassName>` is the one entry that is not a file: a ComfyUI node the
+// graph uses that an older ComfyUI, or a box without its custom pack, lacks.
+const NEEDS_NODE = 'nodes'
 const NEEDS_LOADER: Record<string, [node: string, input: string]> = {
   diffusion_models: ['UNETLoader', 'unet_name'],
   text_encoders:    ['CLIPLoader', 'clip_name'],
@@ -371,15 +374,29 @@ const NEEDS_LOADER: Record<string, [node: string, input: string]> = {
  */
 export async function missingFiles(needs: string[]): Promise<string[]> {
   const wanted = new Map<string, string[]>()      // folder → filenames
+  const nodes = new Set<string>()                 // `nodes/` entries: class names
   for (const n of needs) {
     const slash = n.indexOf('/')
     if (slash < 0) continue
     const folder = n.slice(0, slash)
+    if (folder === NEEDS_NODE) { nodes.add(n.slice(slash + 1)); continue }
     if (!(folder in NEEDS_LOADER)) continue
     wanted.set(folder, [...(wanted.get(folder) ?? []), n.slice(slash + 1)])
   }
 
   const missing: string[] = []
+  // A node is asked for by name. An unknown class answers 200 with {}, so the
+  // body is what says it exists. A box that can't be asked is left alone, the
+  // same as for files below.
+  const nodeAnswers = await Promise.all([...nodes].map(async cls => {
+    try {
+      const r = await comfyFetch(`/object_info/${encodeURIComponent(cls)}`, undefined, 8000)
+      return { cls, have: !r.ok || Object.keys(await r.json() as object).length > 0 }
+    } catch {
+      return { cls, have: true }
+    }
+  }))
+  for (const a of nodeAnswers) if (!a.have) missing.push(`${NEEDS_NODE}/${a.cls}`)
   for (const [folder, files] of wanted) {
     const [node, input] = NEEDS_LOADER[folder]!
     let installed: string[]
@@ -4040,10 +4057,16 @@ const BUILTIN_WORKFLOWS: Record<string, {
     negative: '',
     // ideogram-ai/Ideogram-4.6-dev-Comfy (gated, auto-approved: HF_TOKEN).
     // The encoder is Qwen-Image 2.1's; the VAE is FLUX.2's full one.
+    // The `nodes/` entries are the ComfyUI 0.48 nodes the graph runs: with the
+    // files on disk but an older ComfyUI, the style looked ready and every edit
+    // came back "node not found", so it stays greyed until ComfyUI is updated.
     needs: [
       'diffusion_models/ideogram_4.6_int8_convrot.safetensors',
       'text_encoders/qwen3vl_8b_int8_convrot.safetensors',
       'vae/flux2-vae.safetensors',
+      'nodes/Ideogram4Scheduler',
+      'nodes/ReferenceMultiLatent',
+      'nodes/Ideogram46Snapback',
     ],
   },
   'qwen-image-2.1': {
