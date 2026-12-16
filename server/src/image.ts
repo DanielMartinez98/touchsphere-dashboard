@@ -2903,7 +2903,16 @@ function krea2TurboGraph(): ComfyGraph {
  * to 1k, which is what `sideRange` holds it to. Slower than Turbo by about
  * 13x (52 steps with two passes each against 8 with one) and meant mainly as
  * the base LoRAs are trained on; offered so it can be compared by eye.
+ *
+ * Its timestep shift depends on the size. ComfyUI loads every Krea 2 at
+ * Turbo's fixed mu of 1.15; Krea's own sampler (krea-2 sampling.py) gives Raw
+ * a mu drawn linearly in image tokens from 0.5 at 256 px to 1.15 at 1280 px,
+ * so a 1024 square wants about 0.91 and a 512 square about 0.58. The
+ * ModelSamplingFlux patch below is that same line: ComfyUI's node runs it
+ * through 256 and 4096 tokens (256 px and 1024 px at 16 px a token), and
+ * Krea's line passes 0.5 and 0.90625 there. buildGraph gives it the job's size.
  */
+export const KREA2_RAW_SHIFT = { base: 0.5, max: 0.90625 }
 function krea2RawGraph(): ComfyGraph {
   return {
     '1': { class_type: 'UNETLoader', inputs: { unet_name: 'krea2_raw_fp8_scaled.safetensors', weight_dtype: 'default' } },
@@ -2912,11 +2921,15 @@ function krea2RawGraph(): ComfyGraph {
     '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
     '5': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
     '6': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '10': {
+      class_type: 'ModelSamplingFlux',
+      inputs: { model: ['1', 0], max_shift: KREA2_RAW_SHIFT.max, base_shift: KREA2_RAW_SHIFT.base, width: 1024, height: 1024 },
+    },
     '7': {
       class_type: 'KSampler',
       inputs: {
         seed: 0, steps: 52, cfg: 3.5, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
-        model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
+        model: ['10', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
       },
     },
     '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
@@ -5139,6 +5152,14 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
     graph[latentId]!.inputs['width'] = job.width
     graph[latentId]!.inputs['height'] = job.height
     graph[latentId]!.inputs['batch_size'] = 1
+  }
+  // A model patch whose shift is worked out from the size (ModelSamplingFlux,
+  // Krea 2 Raw's) is told the size the job renders at, redraws included,
+  // the same as the schedulers above.
+  for (const node of Object.values(graph)) {
+    if (node.class_type !== 'ModelSamplingFlux') continue
+    if (job.width > 0) node.inputs['width'] = job.width
+    if (job.height > 0) node.inputs['height'] = job.height
   }
 
   // ── Redraw: start from a picture instead of from noise ──
