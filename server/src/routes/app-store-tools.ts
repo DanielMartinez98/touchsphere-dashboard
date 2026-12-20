@@ -8,7 +8,8 @@
 
 import { addDays, appStoreConfigured, latestDay } from '../app-store'
 import { adsConfigured } from '../ads'
-import { buildReport, type Measures } from '../app-report'
+import { buildReport, type Measures, type Report } from '../app-report'
+import { appSummary } from '../app-summary'
 
 export const APP_STORE_TOOLS = [
   {
@@ -17,17 +18,25 @@ export const APP_STORE_TOOLS = [
       name: 'app_store_stats',
       description:
         "How the user's own apps are doing: App Store downloads, money earned from sales, what the " +
-        'ads in them earned (AdMob, Unity Ads), impressions and product page views. Use for "how is Sudoku doing", ' +
-        '"how many downloads did my apps get this week", "what did my apps earn this month", ' +
-        '"how many people saw my app". The numbers run a day behind — Apple publishes each day the ' +
-        'next morning — so "today" means yesterday.',
+        'ads in them earned (AdMob, Unity Ads), impressions and product page views, for any stretch of days, ' +
+        'one app or all, one country or all. Use for "how is Sudoku doing", "how many downloads did my apps get this week", ' +
+        '"what did my apps earn last month", "how are the ads doing", "which countries download it most", ' +
+        '"how did it do in Mexico", and with about="changes" for "what changed", "why did it drop", "anything I should know about my apps", ' +
+        '"am I on track this month". The numbers run a day behind (Apple publishes each day the next morning), so "today" means yesterday.',
       parameters: {
         type: 'object',
         properties: {
           app:    { type: 'string', description: 'An app name if they asked about one; empty for every app.' },
           period: {
-            type: 'string', enum: ['yesterday', 'week', 'month'],
-            description: 'Which stretch: yesterday, the last 7 days (the default), or the last 30 days.',
+            type: 'string', enum: ['yesterday', 'week', 'month', 'this_month', 'last_month', 'year'],
+            description: 'Which stretch: yesterday, the last 7 days (the default), the last 30 days, this calendar month so far, last calendar month, or the last 12 months.',
+          },
+          from:    { type: 'string', description: 'First day as YYYY-MM-DD, for a stretch the periods do not cover. Use with "to".' },
+          to:      { type: 'string', description: 'Last day as YYYY-MM-DD.' },
+          country: { type: 'string', description: 'A country name or two-letter code if they asked about one country; empty for all.' },
+          about:   {
+            type: 'string', enum: ['overview', 'changes', 'ads', 'countries'],
+            description: 'overview (the default): the figures. changes: what moved this week and why, anything that stopped reporting, and the month\'s pace. ads: by ad network. countries: the top countries.',
           },
         },
       },
@@ -39,19 +48,48 @@ function n(v: number | null): string {
   return v === null ? 'no figure yet' : v.toLocaleString('en-US')
 }
 
-type Period = 'yesterday' | 'week' | 'month'
+type Period = 'yesterday' | 'week' | 'month' | 'this_month' | 'last_month' | 'year'
+const PERIODS: Period[] = ['yesterday', 'week', 'month', 'this_month', 'last_month', 'year']
+const ISO = /^\d{4}-\d{2}-\d{2}$/
 
-function periodWords(period: Period): string {
-  return period === 'yesterday' ? 'yesterday' : period === 'week' ? 'over the last 7 days' : 'over the last 30 days'
+function rangeOf(period: Period, asOf: string): { from: string; to: string; words: string; before: string } {
+  const monthStart = `${asOf.slice(0, 7)}-01`
+  switch (period) {
+    case 'yesterday':  return { from: asOf, to: asOf, words: 'yesterday', before: 'the day before' }
+    case 'month':      return { from: addDays(asOf, -29), to: asOf, words: 'over the last 30 days', before: 'the 30 days before' }
+    case 'this_month': return { from: monthStart, to: asOf, words: 'this month so far', before: 'the same number of days before' }
+    case 'last_month': {
+      const end = addDays(monthStart, -1)
+      return { from: `${end.slice(0, 7)}-01`, to: end, words: 'last month', before: 'the stretch before' }
+    }
+    case 'year':       return { from: addDays(asOf, -364), to: asOf, words: 'over the last 12 months', before: 'the 12 months before' }
+    default:           return { from: addDays(asOf, -6), to: asOf, words: 'over the last 7 days', before: 'the 7 days before' }
+  }
 }
 
-function describe(name: string, t: Measures, prev: Measures | null, period: Period, currency: string): string {
+function countryName(code: string): string {
+  try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(code) ?? code } catch { return code }
+}
+
+/** A spoken country as the code the report filters on, looked for among the countries that have figures. */
+function countryCode(wanted: string, r: Report): string | null {
+  const w = wanted.trim().toLowerCase()
+  if (!w) return null
+  const codes = r.byCountry.map(c => c.code)
+  const exact = codes.find(c => c.toLowerCase() === w) ?? (w === 'uk' ? codes.find(c => c === 'GB') : undefined)
+    ?? (w === 'usa' || w === 'america' || w === 'the us' ? codes.find(c => c === 'US') : undefined)
+  if (exact) return exact
+  return codes.find(c => countryName(c).toLowerCase() === w)
+    ?? codes.find(c => countryName(c).toLowerCase().includes(w) || w.includes(countryName(c).toLowerCase())) ?? null
+}
+
+function describe(name: string, t: Measures, prev: Measures | null, before: string, currency: string): string {
   const cash = (v: number) => `${v.toFixed(2)} ${currency}`
   const parts: string[] = []
-  parts.push(`${n(t.downloads)} download${t.downloads === 1 ? '' : 's'}${prev ? ` (${n(prev.downloads)} the ${period} before)` : ''}`)
+  parts.push(`${n(t.downloads)} download${t.downloads === 1 ? '' : 's'}${prev ? ` (${n(prev.downloads)} ${before})` : ''}`)
   if (t.updates) parts.push(`${n(t.updates)} updates`)
   if (t.iap) parts.push(`${n(t.iap)} in-app purchases`)
-  parts.push(`earned ${cash(t.proceeds)} from sales`)
+  parts.push(`earned ${cash(t.proceeds + t.adRevenue)} in all${prev ? ` (${cash(prev.proceeds + prev.adRevenue)} ${before})` : ''}: ${cash(t.proceeds)} from sales`)
   if (t.adRevenue || t.adImpressions) parts.push(`${cash(t.adRevenue)} from ads (${n(t.adImpressions)} ad impressions)`)
   if (t.impressions !== null) parts.push(`${n(t.impressions)} App Store impressions`)
   if (t.pageViews !== null) parts.push(`${n(t.pageViews)} product page views`)
@@ -60,30 +98,81 @@ function describe(name: string, t: Measures, prev: Measures | null, period: Peri
   return `${name}: ${parts.join(', ')}.`
 }
 
+/** What moved and where the month is heading, as sentences the model can read out. */
+function changes(): string {
+  const s = appSummary()
+  const cash = (v: number) => `${v.toFixed(2)} ${s.currency}`
+  const lines: string[] = []
+  lines.push(s.notes.length
+    ? `What changed, most important first:\n${s.notes.map(x => `- ${x.text}`).join('\n')}`
+    : 'Nothing unusual: every app is within a quarter of last week, and every source is reporting.')
+  const m = s.month
+  lines.push(`This month so far: ${cash(m.soFar)} in ${m.daysIn} of ${m.daysTotal} days, on pace for about ${cash(m.projected)}.`
+    + (m.last ? ` Last month ended at ${cash(m.last.total)} (${cash(m.last.sameDays)} by the same day).` : '')
+    + (m.goal ? ` The goal is ${cash(m.goal)}.` : ''))
+  if (s.day.usual && s.day.verdict) {
+    lines.push(`The newest day (${s.asOf}) earned ${cash(s.day.totals.proceeds + s.day.totals.adRevenue)}; a usual ${s.weekday} is about ${cash(s.day.usual.revenue)}.`)
+  }
+  return lines.join('\n')
+}
+
 /** Text for the model, or null when the tool is not ours. */
 export function runAppStoreTool(name: string, args: Record<string, unknown>): string | null {
   if (name !== 'app_store_stats') return null
   if (!appStoreConfigured() && !adsConfigured()) {
     return 'App Store Connect is not set up yet. The key goes in Settings → App Store on the dashboard; until then there are no figures.'
   }
-  const wanted = typeof args['app'] === 'string' ? args['app'].trim().toLowerCase() : ''
-  const period: Period = args['period'] === 'yesterday' || args['period'] === 'month' ? args['period'] : 'week'
-  const to = latestDay()
-  const report = buildReport({ from: addDays(to, period === 'yesterday' ? 0 : period === 'week' ? -6 : -29), to })
-  let apps = report.byApp
-  if (wanted) {
-    const match = apps.filter(a => a.name.toLowerCase().includes(wanted) || wanted.includes(a.name.toLowerCase()))
-    if (match.length === 0) {
-      return `No app called "${args['app']}" — the apps are ${apps.map(a => a.name).join(', ') || 'none yet'}.`
-    }
-    apps = match
+  const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string).trim() : '')
+  const about = str('about')
+  if (about === 'changes') return changes()
+
+  const wanted = str('app').toLowerCase()
+  const period: Period = PERIODS.includes(str('period') as Period) ? (str('period') as Period) : 'week'
+  const asOf = latestDay()
+  let range = rangeOf(period, asOf)
+  if (ISO.test(str('from')) && ISO.test(str('to'))) {
+    const [a, b] = [str('from'), str('to')].sort() as [string, string]
+    range = { from: a, to: b > asOf ? asOf : b, words: `from ${a} to ${b > asOf ? asOf : b}`, before: 'the stretch before' }
   }
-  if (apps.length === 0) return 'There are no apps to report on yet — the first read may still be running, or every app is hidden from the list.'
-  const lines = apps.map(a => describe(a.name, a.totals, period === 'yesterday' ? null : a.prev, period, report.currency))
-  if (!wanted && apps.length > 1) lines.push(describe('All together', report.totals, period === 'yesterday' ? null : report.prev, period, report.currency))
+  const open = buildReport({ from: range.from, to: range.to })
+  let appIds: string[] | undefined
+  if (wanted) {
+    const match = open.byApp.filter(a => a.name.toLowerCase().includes(wanted) || wanted.includes(a.name.toLowerCase()))
+    if (match.length === 0) return `No app called "${args['app']}". The apps are ${open.byApp.map(a => a.name).join(', ') || 'none yet'}.`
+    appIds = match.map(a => a.id)
+  }
+  let cc: string | null = null
+  if (str('country')) {
+    cc = countryCode(str('country'), open)
+    if (!cc) return `Nothing from "${str('country')}" ${range.words}. The countries with figures are ${open.byCountry.slice(0, 8).map(c => countryName(c.code)).join(', ') || 'none yet'}.`
+  }
+  const report = cc || appIds ? buildReport({ from: range.from, to: range.to, ...(appIds ? { apps: appIds } : {}), ...(cc ? { countries: [cc] } : {}) }) : open
+  const apps = appIds ? report.byApp.filter(a => appIds!.includes(a.id)) : report.byApp
+  if (apps.length === 0) return 'There are no apps to report on yet. The first read may still be running, or every app is hidden from the list.'
+
+  const cash = (v: number) => `${v.toFixed(2)} ${report.currency}`
+  const lines: string[] = []
+  if (about === 'ads') {
+    if (report.ads.byNetwork.length === 0) lines.push('No ads were shown in that stretch, or no ad network is connected.')
+    for (const s of report.ads.byNetwork) {
+      lines.push(`${s.label}: ${cash(s.revenue)} from ${n(s.impressions)} ads shown`
+        + (s.impressions ? `, ${cash((s.revenue / s.impressions) * 1000)} per 1,000` : '')
+        + (s.requests ? `, ${Math.round((s.matched / s.requests) * 100)}% of requests filled` : '') + '.')
+    }
+    for (const s of report.ads.byUnit.slice(0, 5)) lines.push(`Ad unit "${s.label}"${s.sub ? ` (${s.sub})` : ''}: ${cash(s.revenue)}, ${n(s.impressions)} shown.`)
+  } else if (about === 'countries') {
+    for (const c of report.byCountry.slice(0, 8)) {
+      lines.push(`${countryName(c.code)}: ${n(c.downloads)} downloads, ${cash(c.proceeds + c.adRevenue)} earned.`)
+    }
+    if (lines.length === 0) lines.push('No country has figures in that stretch.')
+  } else {
+    for (const a of apps) lines.push(describe(a.name, a.totals, period === 'yesterday' ? null : a.prev, range.before, report.currency))
+    if (apps.length > 1) lines.push(describe('All together', report.totals, period === 'yesterday' ? null : report.prev, range.before, report.currency))
+  }
+  const where = `${appIds ? ` for ${apps.map(a => a.name).join(' and ')}` : ''}${cc ? ` in ${countryName(cc)}` : ''}`
   const lag = report.coverage.analytics === null && appStoreConfigured()
     ? ' Impressions and page views start arriving a day or two after the key is set up.'
     : ''
   const approx = report.approx ? ` Money is converted to ${report.currency} at today's rate, so it is approximate.` : ''
-  return `App figures ${periodWords(period)}, up to ${to} (Apple publishes a day late):\n${lines.join('\n')}${lag}${approx}`
+  return `App figures ${range.words}${where}, up to ${report.to} (Apple publishes a day late):\n${lines.join('\n')}${lag}${approx}`
 }

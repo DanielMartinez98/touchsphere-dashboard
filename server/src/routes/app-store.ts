@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from 'express'
 import crypto from 'crypto'
-import { clearAppStoreConfig, setAppHidden, setAppLink, setAppStoreConfig, setDisplayCurrency, syncNow } from '../app-store'
+import { clearAppStoreConfig, setAppHidden, setAppLink, setAppStoreConfig, setDisplayCurrency, setMonthlyGoal, syncNow } from '../app-store'
 import { appStoreView, buildReport, type Group } from '../app-report'
+import { appSummary, summaryGlance } from '../app-summary'
 import {
   admobAuthUrl, completeAdmobSignIn, forgetAdmob, forgetUnity, setGoogleApp, setUnityConfig, syncAdsNow,
 } from '../ads'
@@ -25,7 +26,7 @@ function redirectUri(req: Request): string {
 }
 
 function view(req: Request) {
-  return { ...appStoreView(), admobRedirectUri: redirectUri(req) }
+  return { ...appStoreView(), glance: summaryGlance(), admobRedirectUri: redirectUri(req) }
 }
 
 const fail = (res: Response, err: unknown) => {
@@ -49,6 +50,24 @@ router.get('/report', (req: Request, res: Response) => {
     from: q['from'] ?? '', to: q['to'] ?? '', group: q['group'] as Group | undefined,
     apps: list('apps'), countries: list('countries'), networks: list('networks'), units: list('units'),
   }))
+})
+
+// GET /api/app-store/summary — the corner's first screen: the newest day against
+// a usual one, the week, the month's pace, what changed, and a row per app.
+// See app-summary.ts.
+router.get('/summary', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json(appSummary())
+})
+
+// POST /api/app-store/goal { amount } — what the apps should earn in a month,
+// in the display currency; null or 0 takes the goal away.
+router.post('/goal', (req: Request, res: Response) => {
+  const raw = (req.body as { amount?: unknown } | undefined)?.amount
+  try {
+    setMonthlyGoal(raw === null || raw === undefined || raw === '' ? null : Number(raw))
+  } catch (err) { fail(res, err); return }
+  res.json(view(req))
 })
 
 // POST /api/app-store/config { issuerId, keyId, vendorNumber, privateKey? }

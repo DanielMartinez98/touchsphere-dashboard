@@ -70,7 +70,10 @@ const inHistory = (date: string) => dayIndex(date) > dayIndex(isoDaysAgo(HISTORY
 /** First downloads and paid in-app units for an app in a country on a day. */
 function sales(app: typeof APPS[number], c: typeof COUNTRIES[number], date: string) {
   if (!app.scale || !inHistory(date)) return { downloads: 0, iap: 0 }
-  const downloads = app.scale * c.share + wobble(date, Number(app.id) + c.share, 6)
+  let downloads = app.scale * c.share + wobble(date, Number(app.id) + c.share, 6)
+  // A story for the summary to find: Pixel Runner stopped being downloaded in
+  // Mexico a week ago, and slowed in Germany.
+  if (app.sku === 'RUNNER' && date >= ptDaysAgo(7)) downloads = c.cc === 'MX' ? 0 : c.cc === 'DE' ? Math.floor(downloads / 2) : downloads
   const iap = wobble(date, Number(app.id) * 3 + c.share, 3)
   return { downloads, iap }
 }
@@ -100,7 +103,11 @@ const UNITY_GAMES = [
 function adDay(salt: number, share: number, ecpm: number, date: string) {
   if (!inHistory(date)) return null
   const impressions = 200 * share + wobble(date, salt, 90)
-  return { impressions, requests: Math.round(impressions * 1.4), matched: Math.round(impressions * 1.2), clicks: Math.round(impressions / 50), revenue: Math.round(impressions * ecpm) / 1000 }
+  // Two more stories: Word Garden's one ad unit (salt 22) stopped showing ads
+  // two days ago, and Unity (salts 51-53) has filled fewer requests for a week.
+  if (salt === 22 && date >= ptDaysAgo(2)) return { impressions: 0, requests: 0, matched: 0, clicks: 0, revenue: 0 }
+  const fill = salt >= 51 && salt <= 53 && date >= ptDaysAgo(7) ? 0.9 : 1.2
+  return { impressions, requests: Math.round(impressions * 1.4), matched: Math.round(impressions * fill), clicks: Math.round(impressions / 50), revenue: Math.round(impressions * ecpm) / 1000 }
 }
 
 // ── The fake: Apple, Google, AdMob, Unity and the rate feed on one port ──────
@@ -223,7 +230,7 @@ async function fake(self: () => string) {
         for (let d = iso(spec.dateRange.startDate); d <= iso(spec.dateRange.endDate); d = new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)) {
           for (const a of AD_APPS) for (const [ui, un] of a.units.entries()) for (const c of COUNTRIES) {
             const x = adDay(Number(a.id.slice(-2)) + ui, c.share, un.ecpm, d)
-            if (!x) continue
+            if (!x || !x.impressions) continue
             out.push({ row: {
               dimensionValues: { DATE: { value: d.replace(/-/g, '') }, APP: { value: a.id, displayLabel: a.name }, AD_UNIT: { value: un.id, displayLabel: un.name }, COUNTRY: { value: c.cc }, FORMAT: { value: un.format }, PLATFORM: { value: a.platform } },
               // The account's currency is EUR: AdMob states earnings in it.
@@ -435,6 +442,39 @@ async function main(): Promise<void> {
     await api('POST', `/api/app-store/apps/${encodeURIComponent(android!.id)}/link`, { target: null })
     const split = await report(`from=${from}&to=${to}`)
     check('splitting it off puts it back', split.apps.some(a => a.id === android!.id) && near(split.byApp.find(a => a.name === 'Sudoku Zen')!.totals.adRevenue, sudoku!.totals.adRevenue, 0.1))
+
+    console.log('\nThe summary')
+    type Sum = {
+      asOf: string; weekday: string
+      day: { usual: { revenue: number } | null }
+      week: { totals: { downloads: number; proceeds: number; adRevenue: number } }
+      month: { from: string; soFar: number; projected: number; daysIn: number; daysTotal: number; goal: number | null }
+      notes: { id: string; tone: string; text: string; app?: string }[]
+      apps: { id: string; name: string; perDownload: number | null; trend: number[]; lifetime: { downloads: number } | null }[]
+      records: { bestDay: { date: string } | null }
+    }
+    const sm = (await api<Sum>('GET', '/api/app-store/summary')).data
+    const wk = await report(`from=${ptDaysAgo(7)}&to=${ptDaysAgo(1)}`)
+    check('the week is the report\'s last seven days', sm.asOf === ptDaysAgo(1) && sm.week.totals.downloads === wk.totals.downloads && near(sm.week.totals.adRevenue, wk.totals.adRevenue, 0.05), JSON.stringify(sm.week.totals))
+    const mo = await report(`from=${sm.month.from}&to=${sm.asOf}`)
+    check('the month so far is the report\'s, and the pace carries it to the end of the month',
+      near(sm.month.soFar, mo.totals.proceeds + mo.totals.adRevenue, 0.05) && sm.month.projected >= sm.month.soFar && sm.month.daysIn <= sm.month.daysTotal, JSON.stringify(sm.month))
+    check('the newest day has a usual day of the same weekday to stand against', !!sm.day.usual && sm.day.usual.revenue > 0 && sm.weekday.length > 3)
+    const stopped = sm.notes.find(n => n.id === 'ads-stopped:1000000002')
+    check('an app whose ads stopped is said first', sm.notes[0]?.id === 'ads-stopped:1000000002' && stopped?.tone === 'warn' && /Word Garden has shown no ads/.test(stopped?.text ?? ''), JSON.stringify(sm.notes))
+    const drop = sm.notes.find(n => n.id === 'downloads:1000000003')
+    check('a drop in downloads names the app, the size and the country behind it', drop?.tone === 'bad' && /Pixel Runner downloads are down \d+% this week/.test(drop?.text ?? '') && /mostly Mexico/.test(drop?.text ?? '') && drop?.app === '1000000003', JSON.stringify(sm.notes))
+    const fill = sm.notes.find(n => n.id === 'fill:unity')
+    check('a network filling fewer requests is said with both shares', /Unity Ads filled 64% of ad requests this week, down from 86%/.test(fill?.text ?? ''), JSON.stringify(sm.notes))
+    check('an app that only lost its ads gets one note, not two', !sm.notes.some(n => n.id === 'revenue:1000000002'))
+    const row = sm.apps.find(a => a.name === 'Sudoku Zen')
+    check('each app has a row: what a download is worth, two weeks of days, and its totals since the history starts',
+      sm.apps.length === wk.apps.length && !!row && (row.perDownload ?? 0) > 0 && row.trend.length === 14 && (row.lifetime?.downloads ?? 0) > 0 && !!sm.records.bestDay, JSON.stringify(row))
+    const goal = await api<{ glance: { attention: string | null } }>('POST', '/api/app-store/goal', { amount: 500 })
+    const withGoal = (await api<Sum>('GET', '/api/app-store/summary')).data
+    check('a monthly goal is kept and the pill carries the first thing that needs attention', withGoal.month.goal === 500 && goal.data.glance.attention === sm.notes[0]?.text, JSON.stringify(goal.data.glance))
+    await api('POST', '/api/app-store/goal', { amount: null })
+    check('…and can be taken away', (await api<Sum>('GET', '/api/app-store/summary')).data.month.goal === null)
 
     console.log('\nWhat is kept')
     const mode = fs.statSync(path.join(dir, 'ads.json')).mode & 0o777

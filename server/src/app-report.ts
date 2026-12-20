@@ -141,7 +141,7 @@ export interface Measures {
   adMatched:     number
 }
 
-function zero(): Measures {
+export function zero(): Measures {
   return {
     downloads: 0, redownloads: 0, updates: 0, iap: 0, refunds: 0, proceeds: 0,
     impressions: null, pageViews: null, taps: null, sessions: null, crashes: null,
@@ -152,12 +152,12 @@ function zero(): Measures {
 const NULLABLE = ['impressions', 'pageViews', 'taps', 'sessions', 'crashes'] as const
 const PLAIN = ['downloads', 'redownloads', 'updates', 'iap', 'refunds', 'proceeds', 'adRevenue', 'adImpressions', 'adClicks', 'adRequests', 'adMatched'] as const
 
-function add(into: Measures, m: Partial<Measures>): void {
+export function add(into: Measures, m: Partial<Measures>): void {
   for (const k of PLAIN) if (m[k]) into[k] += m[k]!
   for (const k of NULLABLE) { const v = m[k]; if (typeof v === 'number') into[k] = (into[k] ?? 0) + v }
 }
 
-function tidy(m: Measures): Measures {
+export function tidy(m: Measures): Measures {
   m.proceeds = Math.round(m.proceeds * 100) / 100
   m.adRevenue = Math.round(m.adRevenue * 100) / 100
   return m
@@ -217,11 +217,11 @@ function bucketOf(date: string, group: Group): string {
   return addDays(date, -back)
 }
 
-function daysBetween(a: string, b: string): number {
+export function daysBetween(a: string, b: string): number {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000)
 }
 
-const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads' }
+export const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads' }
 
 export function buildReport(q: ReportQuery): Report {
   const stats = readStats()

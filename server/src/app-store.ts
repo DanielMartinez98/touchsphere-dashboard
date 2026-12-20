@@ -830,6 +830,8 @@ export interface AppPrefs {
   currency: string
   /** Ad apps the user combined into another app: `ad:<network>:<id>` → the app it belongs to. */
   links: Record<string, string>
+  /** What the user hopes the apps earn in a month, in the display currency. null = no goal set. */
+  goal: number | null
 }
 
 const PREFS_FILE = 'app-store-prefs.json'
@@ -843,9 +845,10 @@ export function readPrefs(): AppPrefs {
       links: raw.links && typeof raw.links === 'object'
         ? Object.fromEntries(Object.entries(raw.links).filter(([k, v]) => k.startsWith('ad:') && typeof v === 'string' && v && v !== k).slice(0, 500))
         : {},
+      goal: typeof raw.goal === 'number' && Number.isFinite(raw.goal) && raw.goal > 0 ? Math.min(raw.goal, 1e9) : null,
     }
   } catch {
-    return { hidden: [], currency: 'USD', links: {} }
+    return { hidden: [], currency: 'USD', links: {}, goal: null }
   }
 }
 
@@ -891,6 +894,13 @@ export function setDisplayCurrency(currency: string): void {
   const c = currency.trim().toUpperCase()
   if (!/^[A-Z]{3}$/.test(c)) throw new Error('A currency is three letters, like USD or EUR.')
   writePrefs({ ...readPrefs(), currency: c })
+  broadcast('app-store', { prefs: true })
+}
+
+/** The monthly goal the summary's pace line is measured against; null (or 0) takes it away. */
+export function setMonthlyGoal(amount: number | null): void {
+  if (amount !== null && (!Number.isFinite(amount) || amount < 0)) throw new Error('A goal is an amount of money, like 500.')
+  writePrefs({ ...readPrefs(), goal: amount && amount > 0 ? Math.min(Math.round(amount * 100) / 100, 1e9) : null })
   broadcast('app-store', { prefs: true })
 }
 
