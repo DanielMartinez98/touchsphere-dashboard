@@ -166,16 +166,20 @@ export function appSummary(): AppSummary {
     verdict = ratio >= 1.15 ? 'above' : ratio <= 0.85 ? 'below' : 'usual'
   }
 
-  // ── The week ──
-  const week = sum(all, t - 6, t)
-  const weekPrev = sum(all, t - 13, t - 7)
+  // ── The week ── asked of the report itself, so the figures here and on the
+  // report's "7 days" agree to the cent (a sum of rounded days would not).
+  const weekFrom = addDays(asOf, -6)
+  const weekReport = buildReport({ from: weekFrom, to: asOf })
+  const prevReport = buildReport({ from: addDays(asOf, -13), to: addDays(asOf, -7) })
+  const week = weekReport.totals
+  const weekPrev = prevReport.totals
   const twoWeeks = have >= 14
 
   // ── The month ──
   const monthFrom = `${asOf.slice(0, 7)}-01`
   const daysIn = Number(asOf.slice(8, 10))
   const daysTotal = new Date(Date.UTC(Number(asOf.slice(0, 4)), Number(asOf.slice(5, 7)), 0)).getUTCDate()
-  const monthSoFar = sum(all, at(monthFrom), t)
+  const monthSoFar = buildReport({ from: monthFrom, to: asOf }).totals
   const recentDays = Math.max(1, Math.min(7, have))
   const recent = revenueOf(sum(all, t - recentDays + 1, t)) / recentDays
   const lastMonthEnd = addDays(monthFrom, -1)
@@ -214,8 +218,8 @@ export function appSummary(): AppSummary {
     return {
       id: a.id, name: a.name,
       day: tidy({ ...(s[t] ?? zero()) }),
-      week: sum(s, t - 6, t),
-      weekPrev: sum(s, t - 13, t - 7),
+      week: weekReport.byApp.find(x => x.id === a.id)?.totals ?? sum(s, t - 6, t),
+      weekPrev: prevReport.byApp.find(x => x.id === a.id)?.totals ?? sum(s, t - 13, t - 7),
       perDownload: month30.downloads >= 20 ? round2(revenueOf(month30) / month30.downloads) : null,
       adsPerSession: month30.sessions && month30.sessions >= 100 && month30.adImpressions > 0
         ? Math.round((month30.adImpressions / month30.sessions) * 10) / 10 : null,
@@ -232,9 +236,6 @@ export function appSummary(): AppSummary {
     notes.push({ id, tone, text, weight, ...(app ? { app } : {}) })
 
   const status = adsStatus()
-  const weekFrom = addDays(asOf, -6)
-  const weekReport = buildReport({ from: weekFrom, to: asOf })
-  const prevReport = buildReport({ from: addDays(asOf, -13), to: addDays(asOf, -7) })
 
   // A source that went quiet. These lead: every other figure is wrong while one is missing.
   if (stats.lastRun && !stats.lastRun.ok) {

@@ -47,8 +47,38 @@ export interface AppStoreView {
     admob: { connected: boolean; publisherId: string; currency: string; lastRun: RunNote | null }
     unity: { connected: boolean; orgId: string; keyTail: string; lastRun: RunNote | null }
   }
+  /** How the newest day compares with a usual one, and the first thing that needs attention: the pill's second half. */
+  glance?: { verdict: 'above' | 'below' | 'usual' | null; weekday: string; attention: string | null; monthSoFar: number }
   /** Where Google must be told to send the browser back, ready to paste into the Cloud console. */
   admobRedirectUri: string
+}
+
+export interface SummaryNote { id: string; tone: 'warn' | 'bad' | 'good'; text: string; app?: string }
+
+export interface SummaryApp {
+  id: string; name: string
+  day: Measures; week: Measures; weekPrev: Measures
+  perDownload: number | null
+  adsPerSession: number | null
+  trend: number[]
+  best: { date: string; revenue: number } | null
+  lifetime: { since: string; downloads: number; revenue: number } | null
+}
+
+/** The corner's first screen. See server/src/app-summary.ts. */
+export interface AppSummary {
+  asOf: string; currency: string; approx: boolean; dayComplete: boolean; weekday: string
+  day:   { totals: Measures; usual: { revenue: number; downloads: number } | null; verdict: 'above' | 'below' | 'usual' | null }
+  week:  { from: string; to: string; totals: Measures; prev: Measures }
+  month: {
+    from: string; daysIn: number; daysTotal: number
+    soFar: number; downloads: number; projected: number
+    last: { total: number; sameDays: number } | null
+    goal: number | null
+  }
+  notes: SummaryNote[]
+  apps:  SummaryApp[]
+  records: { bestDay: { date: string; revenue: number } | null; bestMonth: { month: string; revenue: number } | null; since: string | null }
 }
 
 export interface Measures {
@@ -171,12 +201,14 @@ export function useAppStore(active = true) {
   const setLink = useCallback((id: string, target: string | null) =>
     send('POST', `/api/app-store/apps/${encodeURIComponent(id)}/link`, { target }, 'hide'), [send])
   const setCurrency = useCallback((currency: string) => send('POST', '/api/app-store/currency', { currency }, 'save'), [send])
+  /** What the apps should earn in a month, in the display currency; null takes the goal away. */
+  const setGoal = useCallback((amount: number | null) => send('POST', '/api/app-store/goal', { amount }, 'save'), [send])
   const saveUnity = useCallback((orgId: string, apiKey: string) => send('POST', '/api/app-store/unity', { orgId, apiKey }, 'ads'), [send])
   const forgetUnity = useCallback(() => send('DELETE', '/api/app-store/unity', undefined, 'ads'), [send])
   const saveGoogleApp = useCallback((clientId: string, clientSecret: string) => send('POST', '/api/app-store/admob/app', { clientId, clientSecret }, 'ads'), [send])
   const forgetAdmob = useCallback(() => send('DELETE', '/api/app-store/admob', undefined, 'ads'), [send])
 
-  return { view, error, busy, save, forget, sync, setHidden, setLink, setCurrency, saveUnity, forgetUnity, saveGoogleApp, forgetAdmob }
+  return { view, error, busy, save, forget, sync, setHidden, setLink, setCurrency, setGoal, saveUnity, forgetUnity, saveGoogleApp, forgetAdmob }
 }
 
 export type AppStoreActions = ReturnType<typeof useAppStore>
@@ -218,4 +250,29 @@ export function useAppReport(query: ReportQuery | null) {
   }, [key, tick])
 
   return { report: state.report, loading: !!key && state.answered !== asked, error: state.error }
+}
+
+/**
+ * The summary the panel opens on. Asked while the panel wants it, and again
+ * whenever a read finishes or a preference (a hidden app, the goal) changes.
+ */
+export function useAppSummary(active: boolean) {
+  const [state, setState] = useState<{ summary: AppSummary | null; error: string | null }>({ summary: null, error: null })
+  useEffect(() => {
+    if (!active) return
+    let cancelled = false
+    const load = () => {
+      fetch('/api/app-store/summary', { cache: 'no-store' })
+        .then(async res => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          return await res.json() as AppSummary
+        })
+        .then(summary => { if (!cancelled) setState({ summary, error: null }) })
+        .catch(err => { if (!cancelled) setState(s => ({ ...s, error: err instanceof Error ? err.message : String(err) })) })
+    }
+    load()
+    const off = onServerEvent('app-store', load)
+    return () => { cancelled = true; off() }
+  }, [active])
+  return state
 }

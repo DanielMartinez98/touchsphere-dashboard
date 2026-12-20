@@ -1,13 +1,20 @@
 // The Apps panel: what the apps earned and how they were found, for any
 // stretch of days, narrowed however the question needs.
 //
-// WHEN (a preset or any two days, with ‹ › to step a stretch at a time) and
+// It opens on the SUMMARY (Summary.tsx): the newest day, the week, the month's
+// pace, what changed and a row per app, with no controls at all. "Full report"
+// is this file's other screen, and every figure on the summary opens it already
+// narrowed to that figure.
+//
+// The report: WHEN (a preset or any two days, with ‹ › to step a stretch at a time) and
 // FOR WHAT (apps, countries) come first; then six figures, each with its change
 // against the stretch before — and each a button, because tapping one draws it
 // in the chart: one line per app on one axis, each app in its own colour, the
 // same colour its chip and its row wear. Under the chart the same figures are
 // cut five ways: day by day, by app, by country, by ad and by how the app was
-// found on the App Store.
+// found on the App Store. The four stretches used most are chips; the rest are
+// in the "Other days" sheet with the calendar. Which apps and countries count
+// is one Filter button, so the controls are two rows however many apps there are.
 //
 // Three screens, one build. The kiosk (720 wide, portrait) and a phone get one
 // column; a computer gets the chart and the day table on the left and the
@@ -25,13 +32,14 @@
 // impressions over about three — so the footer says how far each source reads.
 
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, RotateCw, CalendarRange, Globe2, Download } from 'lucide-react'
+import { ChevronLeft, ChevronRight, RotateCw, CalendarRange, SlidersHorizontal, Download } from 'lucide-react'
 import {
-  useAppReport, type AppStoreActions, type AdSlice, type Group, type Measures, type Report, type ReportQuery,
+  useAppReport, useAppSummary, type AppStoreActions, type AdSlice, type Group, type Measures, type Report, type ReportQuery,
 } from '../../../hooks/useAppStore'
 import { keyboardMode } from '../../../hooks/useKeyboardMode'
 import { Chip, LineChart, SectionCard, ShareBar, Sheet, Spark, Tile, type ChartLine } from './parts'
 import { RangePicker } from './RangePicker'
+import { Summary } from './Summary'
 import {
   ADS_COLOR, METRICS, OTHER_COLOR, appColors, PRESETS, SALES_COLOR, addDays, ago, bucketLabel, cell, change, compact, countryName, daysBetween,
   ecpmOf, inMinutes, money, naturalGroup, percent, presetRange, prettyDay, rangeText, revenueOf, shortDay,
@@ -48,6 +56,8 @@ const TABS: { id: Tab; label: string }[] = [
 ]
 const TILES: MetricId[] = ['revenue', 'downloads', 'adRevenue', 'proceeds', 'impressions', 'adImpressions']
 const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads' }
+/** The stretches that get a chip of their own; the others are in the "Other days" sheet. */
+const MAIN_PRESETS: PresetId[] = ['yesterday', '7d', '30d', 'month']
 
 function remembered(): { preset: PresetId; from?: string; to?: string } {
   try {
@@ -99,7 +109,7 @@ function Headline({ r }: { r: Report }) {
   if (t.proceeds !== 0) parts.push(`${money(t.proceeds, r.currency)} from sales`)
   return (
     <p className="text-[15px] leading-snug text-white/70 px-0.5">
-      <span className="font-semibold text-white">{money(total, r.currency, r.approx)}</span> earned {r.days === 1 ? `on ${span}` : `in ${span}`}
+      <span className="font-semibold text-white">{money(total, r.currency)}</span> earned {r.days === 1 ? `on ${span}` : `in ${span}`}
       {parts.length > 1 ? ` (${parts.join(', ')})` : ''}
       {c && !c.flat && <span className={c.up ? ' text-emerald-300' : ' text-red-300'}>, {c.up ? 'up' : 'down'} {c.text.replace(/^[+−]/, '')}</span>}
       {' · '}{compact(t.downloads)} new download{t.downloads === 1 ? '' : 's'}
@@ -309,7 +319,7 @@ function AdsTab({ r, connected, networks, units, onNetwork, onUnit }: {
       <SectionCard title="What the ads did" note="Shown = an ad was displayed. Filled = the share of times an app asked for an ad and got one. Per 1,000 = what a thousand shown ads earned.">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {[
-            { k: 'Earned', v: money(t.adRevenue, r.currency, r.approx) },
+            { k: 'Earned', v: money(t.adRevenue, r.currency) },
             { k: 'Ads shown', v: compact(t.adImpressions) },
             { k: 'Per 1,000 ads', v: e === null ? '—' : money(e, r.currency) },
             { k: 'Filled', v: percent(t.adMatched, t.adRequests) },
@@ -428,7 +438,8 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   const [metric, setMetric] = useState<MetricId>('revenue')
   const [split, setSplit] = useState<Split>('apps')
   const [tab, setTab] = useState<Tab>('apps')
-  const [sheet, setSheet] = useState<'countries' | 'range' | null>(null)
+  const [sheet, setSheet] = useState<'filter' | 'range' | null>(null)
+  const [screen, setScreen] = useState<'summary' | 'report'>('summary')
 
   useEffect(() => { try { localStorage.setItem('apps.range', JSON.stringify(range)) } catch { /* private mode */ } }, [range])
 
@@ -441,8 +452,9 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   const days = from ? daysBetween(from, to) + 1 : 0
   const group = groupPick ?? naturalGroup(days)
   const ready = !!view && (view.configured || view.ads.admob.connected || view.ads.unity.connected || view.apps.length > 0)
-  const query: ReportQuery | null = ready && from ? { from, to, group, apps, countries, networks, units } : null
+  const query: ReportQuery | null = ready && from && screen === 'report' ? { from, to, group, apps, countries, networks, units } : null
   const { report: r, loading, error: reportError } = useAppReport(query)
+  const { summary, error: summaryError } = useAppSummary(ready)
   const colors = useMemo(() => appColors((view?.apps ?? []).map(a => a.id)), [view?.apps])
 
   if (!view) {
@@ -464,6 +476,13 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
     )
   }
 
+  const openReport = (preset: PresetId, app?: string) => {
+    setRange({ preset })
+    setGroupPick(null)
+    setCountries([]); setNetworks([]); setUnits([])
+    setApps(app ? [app] : [])
+    setScreen('report')
+  }
   const step = (dir: -1 | 1) => setRange({ preset: 'custom', from: addDays(from, dir * days), to: addDays(to, dir * days) })
   const canForward = to < asOf
   const filtered = apps.length + countries.length + networks.length + units.length > 0
@@ -474,12 +493,16 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   const appName = (id: string) => view.apps.find(a => a.id === id)?.name ?? id
   const unitName = (key: string) => r?.ads.byUnit.find(u => u.key === key)?.label ?? key
 
+  const filterLabel = apps.length + countries.length === 0 ? 'Filter'
+    : [apps.length === 1 ? appName(apps[0]!) : apps.length ? `${apps.length} apps` : null,
+       countries.length === 1 ? countryName(countries[0]!) : countries.length ? `${countries.length} countries` : null].filter(Boolean).join(' · ')
+
   const m = METRICS[metric]
   const cash = (v: number) => money(v, r?.currency ?? view.currency)
   const fmt = (v: number) => (m.money ? cash(v) : compact(v))
   const tileValue = (id: MetricId, t: Measures) => {
     const v = METRICS[id].value(t)
-    return v === null ? '—' : METRICS[id].money ? money(v, r?.currency ?? view.currency, id !== 'ecpm' && !!r?.approx) : compact(v)
+    return v === null ? '—' : METRICS[id].money ? money(v, r?.currency ?? view.currency) : compact(v)
   }
 
   // The lines. One per app while there are several to compare (the picked ones
@@ -554,9 +577,26 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
         </button>
       </div>
 
-      {(error || reportError) && <p className="text-[13px] text-red-300 rounded-xl bg-red-500/10 border border-red-400/30 px-3 py-2">{error || reportError}</p>}
+      <div className="flex rounded-xl bg-white/5 border border-white/8 p-0.5 self-start">
+        <button type="button" onClick={() => setScreen('summary')} aria-pressed={screen === 'summary'}
+          className={`h-10 px-4 rounded-[10px] text-[14px] font-semibold ${screen === 'summary' ? 'bg-white/15 text-white' : 'text-white/50'}`}>Summary</button>
+        <button type="button" onClick={() => setScreen('report')} aria-pressed={screen === 'report'}
+          className={`h-10 px-4 rounded-[10px] text-[14px] font-semibold ${screen === 'report' ? 'bg-white/15 text-white' : 'text-white/50'}`}>Full report</button>
+      </div>
 
-      <div className={`flex-1 min-h-0 overflow-y-auto scroll-fade-y -mt-3 pt-6 pb-8 space-y-3 transition-opacity ${loading && r ? 'opacity-60' : ''}`}>
+      {(error || (screen === 'report' ? reportError : summaryError)) && (
+        <p className="text-[13px] text-red-300 rounded-xl bg-red-500/10 border border-red-400/30 px-3 py-2">{error || (screen === 'report' ? reportError : summaryError)}</p>
+      )}
+
+      {screen === 'summary' && (
+        <div className="flex-1 min-h-0 overflow-y-auto scroll-fade-y -mt-3 pt-6 pb-8">
+          {summary
+            ? <Summary s={summary} store={store} colors={colors} onReport={openReport} />
+            : <p className="text-white/45 text-[15px] rounded-2xl bg-white/5 border border-white/8 p-4">{summaryError ? 'The summary could not be loaded.' : 'Adding it up…'}</p>}
+        </div>
+      )}
+
+      <div className={`flex-1 min-h-0 overflow-y-auto scroll-fade-y -mt-3 pt-6 pb-8 space-y-3 transition-opacity ${loading && r ? 'opacity-60' : ''} ${screen === 'report' ? '' : 'hidden'}`}>
         {/* When. On a computer the dates and the presets share a row. */}
         <div className="flex flex-col lg:flex-row lg:items-center gap-2">
           <div className="flex items-center gap-2 lg:w-[420px] shrink-0">
@@ -572,29 +612,18 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
               className="w-11 h-11 rounded-xl bg-white/10 flex items-center justify-center text-white/80 active:scale-95 disabled:opacity-25 shrink-0"><ChevronRight size={20} /></button>
           </div>
           <div className="flex gap-2 overflow-x-auto pb-1 lg:pb-0 -mx-4 px-4 lg:mx-0 lg:px-0 min-w-0" style={{ scrollbarWidth: 'none' }}>
-            {PRESETS.map(p => (
+            {PRESETS.filter(p => MAIN_PRESETS.includes(p.id)).map(p => (
               <Chip key={p.id} tone="plain" on={range.preset === p.id} onClick={() => { setRange({ preset: p.id }); setGroupPick(null) }}>{p.label}</Chip>
             ))}
-            <Chip tone="plain" on={range.preset === 'custom'} onClick={() => setSheet('range')}>
-              <span className="flex items-center gap-1.5"><CalendarRange size={14} /> Other days…</span>
+            <Chip tone="plain" on={!MAIN_PRESETS.includes(range.preset)} onClick={() => setSheet('range')}>
+              <span className="flex items-center gap-1.5"><CalendarRange size={14} /> {PRESETS.find(p => p.id === range.preset && !MAIN_PRESETS.includes(p.id))?.label ?? 'Other days…'}</span>
+            </Chip>
+            <Chip tone="plain" on={apps.length + countries.length > 0} onClick={() => setSheet('filter')}>
+              <span className="flex items-center gap-1.5"><SlidersHorizontal size={14} /> {filterLabel}</span>
             </Chip>
           </div>
         </div>
 
-        {/* For what. An app's chip wears the colour of its line. */}
-        <div className="flex gap-2 overflow-x-auto pb-1 -mx-4 px-4 lg:mx-0 lg:px-0" style={{ scrollbarWidth: 'none' }}>
-          <Chip tone="plain" on={countries.length > 0} onClick={() => setSheet('countries')}>
-            <span className="flex items-center gap-1.5"><Globe2 size={14} /> {countries.length === 0 ? 'All countries' : countries.length === 1 ? countryName(countries[0]!) : `${countries.length} countries`}</span>
-          </Chip>
-          <Chip tone="plain" on={apps.length === 0} onClick={() => setApps([])}>All apps</Chip>
-          {(r?.apps ?? view.apps.filter(a => !a.hidden)).map(a => (
-            <Chip key={a.id} tone="plain" on={apps.includes(a.id)} onClick={() => setApps(toggle(apps, a.id))}>
-              <span className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: colors.get(a.id) ?? OTHER_COLOR }} />{a.name}
-              </span>
-            </Chip>
-          ))}
-        </div>
         {filtered && (
           <div className="flex items-center gap-2 rounded-xl bg-white/[0.07] border border-white/15 pl-3.5 pr-1.5 py-1.5">
             <span className="flex-1 min-w-0 text-[13px] text-white/80 leading-snug">
@@ -649,7 +678,7 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
               </SectionCard>
               {r.approx && (
                 <p className="text-[12px] text-white/40 leading-snug px-1">
-                  ≈ Money earned in other currencies is converted to {r.currency} at today’s rate, so totals are close but not what Apple or Google will pay to the cent.
+                  Money earned in other currencies is converted to {r.currency} at today’s rate, so totals are close but not what Apple or Google will pay to the cent.
                   {r.unconverted.length ? ` No rate for ${r.unconverted.join(', ')}: counted at face value.` : ''}
                 </p>
               )}
@@ -667,16 +696,29 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
 
       {sheet === 'range' && from && (
         <RangePicker from={from} to={to} max={asOf} onClose={() => setSheet(null)}
+          quick={PRESETS.filter(p => !MAIN_PRESETS.includes(p.id)).map(p => ({ label: p.label, on: range.preset === p.id, pick: () => { setRange({ preset: p.id }); setGroupPick(null) } }))}
           onPick={(a, b) => { setRange({ preset: 'custom', from: a, to: b }); setGroupPick(null) }} />
       )}
-      {sheet === 'countries' && (
-        <Sheet title="Countries" onClose={() => setSheet(null)} footer={
+      {sheet === 'filter' && (
+        <Sheet title="Show only" onClose={() => setSheet(null)} footer={
           <div className="flex gap-2">
-            <button type="button" onClick={() => setCountries([])} className="flex-1 h-11 rounded-xl bg-white/10 text-white/80 text-[14px] font-semibold">All countries</button>
+            <button type="button" onClick={() => { setApps([]); setCountries([]) }} className="flex-1 h-11 rounded-xl bg-white/10 text-white/80 text-[14px] font-semibold">Everything</button>
             <button type="button" onClick={() => setSheet(null)} className="flex-1 h-11 rounded-xl bg-indigo-500 text-white text-[14px] font-semibold">Done</button>
           </div>
         }>
-          <p className="text-[13px] text-white/50 mb-3">Tap the countries to count. With none picked, every country is counted.</p>
+          <p className="text-[12px] uppercase tracking-wider text-white/40 mb-2">Apps</p>
+          <div className="flex flex-wrap gap-2 mb-5">
+            <Chip tone="plain" on={apps.length === 0} onClick={() => setApps([])}>All apps</Chip>
+            {(r?.apps ?? view.apps.filter(a => !a.hidden)).map(a => (
+              <Chip key={a.id} tone="plain" on={apps.includes(a.id)} onClick={() => setApps(toggle(apps, a.id))}>
+                <span className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: colors.get(a.id) ?? OTHER_COLOR }} />{a.name}
+                </span>
+              </Chip>
+            ))}
+          </div>
+          <p className="text-[12px] uppercase tracking-wider text-white/40 mb-2">Countries</p>
+          <p className="text-[13px] text-white/50 mb-3">With none picked, every country is counted.</p>
           <div className="space-y-1.5">
             {(r?.byCountry ?? []).map(c => {
               const on = countries.includes(c.code)
