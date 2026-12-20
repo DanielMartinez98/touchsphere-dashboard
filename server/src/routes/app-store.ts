@@ -3,6 +3,7 @@ import crypto from 'crypto'
 import { clearAppStoreConfig, setAppHidden, setAppLink, setAppStoreConfig, setDisplayCurrency, setMonthlyGoal, syncNow } from '../app-store'
 import { appStoreView, buildReport, type Group } from '../app-report'
 import { appSummary, summaryGlance } from '../app-summary'
+import { appDetail } from '../app-listing'
 import {
   admobAuthUrl, completeAdmobSignIn, forgetAdmob, forgetUnity, setGoogleApp, setUnityConfig, syncAdsNow,
 } from '../ads'
@@ -58,6 +59,16 @@ router.get('/report', (req: Request, res: Response) => {
 router.get('/summary', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store')
   res.json(appSummary())
+})
+
+// GET /api/app-store/apps/:id/detail?days=30 — one app's own page: its stars
+// and reviews, the version on sale and the one in review, installs against
+// uninstalls, where its downloads came from, crashes by version. See app-listing.ts.
+router.get('/apps/:id/detail', (req: Request, res: Response) => {
+  const d = appDetail(String(req.params['id'] ?? ''), Number(req.query['days']) || 30)
+  if (!d) { res.status(404).json({ error: 'No App Store app with that id.' }); return }
+  res.setHeader('Cache-Control', 'no-store')
+  res.json(d)
 })
 
 // POST /api/app-store/goal { amount } — what the apps should earn in a month,

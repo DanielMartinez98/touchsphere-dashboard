@@ -63,6 +63,43 @@ export interface SummaryApp {
   trend: number[]
   best: { date: string; revenue: number } | null
   lifetime: { since: string; downloads: number; revenue: number } | null
+  /** Its store page in brief; null for an app only an ad network knows. */
+  listing: ListingBrief | null
+}
+
+export type VersionTone = 'live' | 'waiting' | 'bad' | 'draft' | 'old'
+
+export interface ListingBrief {
+  icon: string
+  rating: { avg: number; count: number; cc: string } | null
+  live: string | null
+  next: { version: string; text: string; tone: VersionTone } | null
+  reviews7: number
+  low7: number
+}
+
+export interface AppReview { id: string; rating: number; title: string; body: string; name: string; at: string; territory: string; reply?: string }
+
+/** One app's own page. See server/src/app-listing.ts. */
+export interface AppDetail {
+  id: string; name: string; from: string; to: string
+  listing: ListingBrief
+  ratings: { cc: string; avg: number; count: number }[]
+  ratingTrend: { date: string; avg: number; count: number }[]
+  newRatings: number | null
+  reviews: AppReview[]
+  reviewsKept: number
+  /** Written reviews by star, five first. */
+  stars: number[]
+  summary: string | null
+  versions: { version: string; platform: string; state: string; text: string; tone: VersionTone; created: string }[]
+  stateLog: { at: string; version: string; from: string; to: string; text: string }[]
+  releases: { version: string; date: string }[]
+  installs: { installs: number; deletions: number; prevInstalls: number; prevDeletions: number; days: { date: string; installs: number; deletions: number }[] } | null
+  sources: { source: string; downloads: number }[] | null
+  crashes: { version: string; crashes: number; installs: number }[] | null
+  problems: string[]
+  checkedAt: string | null
 }
 
 /** The corner's first screen. See server/src/app-summary.ts. */
@@ -123,6 +160,8 @@ export interface Report {
   byCountry: { code: string; downloads: number; proceeds: number; impressions: number | null; pageViews: number | null; adRevenue: number; adImpressions: number }[]
   bySource: { source: string; impressions: number; pageViews: number; taps: number }[] | null
   ads: { byNetwork: AdSlice[]; byUnit: AdSlice[]; byFormat: AdSlice[]; byPlatform: AdSlice[] }
+  /** Versions that went out inside the range: the marks on the chart. */
+  releases?: { app: string; name: string; version: string; date: string; key: string }[]
 }
 
 export interface ReportQuery {
@@ -275,4 +314,26 @@ export function useAppSummary(active: boolean) {
     return () => { cancelled = true; off() }
   }, [active])
   return state
+}
+
+/** One app's page, asked while it is open and again whenever a read finishes. */
+export function useAppDetail(id: string | null, days: number) {
+  const [state, setState] = useState<{ id: string | null; detail: AppDetail | null; error: string | null }>({ id: null, detail: null, error: null })
+  useEffect(() => {
+    if (!id) return
+    let cancelled = false
+    const load = () => {
+      fetch(`/api/app-store/apps/${encodeURIComponent(id)}/detail?days=${days}`, { cache: 'no-store' })
+        .then(async res => {
+          if (!res.ok) throw new Error(res.status === 404 ? 'This app is not on the App Store, so it has no page of its own.' : `HTTP ${res.status}`)
+          return await res.json() as AppDetail
+        })
+        .then(detail => { if (!cancelled) setState({ id, detail, error: null }) })
+        .catch(err => { if (!cancelled) setState(s => ({ id, detail: s.id === id ? s.detail : null, error: err instanceof Error ? err.message : String(err) })) })
+    }
+    load()
+    const off = onServerEvent('app-store', load)
+    return () => { cancelled = true; off() }
+  }, [id, days])
+  return state.id === id ? state : { id, detail: null, error: null }
 }

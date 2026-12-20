@@ -23,6 +23,7 @@ import { AlertTriangle, ChevronRight, Target, TrendingDown, TrendingUp } from 'l
 import type { AppStoreActions, AppSummary, SummaryNote } from '../../../hooks/useAppStore'
 import { TouchInput } from '../../TouchInput'
 import { SectionCard, Sheet, Spark } from './parts'
+import { AppIcon, Stars, VersionChips } from './AppPage'
 import { OTHER_COLOR, change, compact, money, prettyDay, revenueOf, shortDay, type PresetId } from './format'
 
 const TONE: Record<SummaryNote['tone'], { icon: typeof AlertTriangle; cls: string }> = {
@@ -87,7 +88,9 @@ function GoalSheet({ s, store, onClose }: { s: AppSummary; store: AppStoreAction
   )
 }
 
-export function Summary({ s, store, colors, onReport }: {
+export function Summary({ s, store, colors, onReport, onApp }: {
+  /** Open an app's own page (its reviews, versions, uninstalls). */
+  onApp: (id: string) => void
   s: AppSummary
   store: AppStoreActions
   colors: Map<string, string>
@@ -165,24 +168,25 @@ export function Summary({ s, store, colors, onReport }: {
               )
               const cls = `w-full text-left rounded-xl border px-3 py-2.5 flex items-start gap-2.5 ${n.tone === 'warn' ? 'bg-amber-400/[0.08] border-amber-300/25' : 'bg-white/[0.04] border-white/8'}`
               return n.app
-                ? <button key={n.id} type="button" onClick={() => onReport('7d', n.app)} className={`${cls} active:bg-white/10`}>{body}</button>
+                ? <button key={n.id} type="button" onClick={() => (/^(version|review|live):/.test(n.id) ? onApp(n.app!) : onReport('7d', n.app))} className={`${cls} active:bg-white/10`}>{body}</button>
                 : <div key={n.id} className={cls}>{body}</div>
             })}
           </div>
         )}
       </SectionCard>
 
-      <SectionCard title="Each app" note="The last 7 days. Tap an app for its own report.">
+      <SectionCard title="Each app" note="The last 7 days. Tap an app for its reviews, versions and uninstalls.">
         {s.apps.length === 0 && <p className="text-[14px] text-white/45">Every app is switched off. Settings → App Store brings them back.</p>}
         <div className="grid gap-2 lg:grid-cols-2">
           {s.apps.map(a => {
             const color = colors.get(a.id) ?? OTHER_COLOR
             const c = change(revenueOf(a.week), revenueOf(a.weekPrev)) ?? change(a.week.downloads, a.weekPrev.downloads)
             return (
-              <button key={a.id} type="button" onClick={() => onReport('7d', a.id)}
+              <button key={a.id} type="button" onClick={() => (a.listing ? onApp(a.id) : onReport('7d', a.id))}
                 className="text-left rounded-xl bg-white/[0.04] border border-white/8 px-3.5 py-3 active:bg-white/10 min-w-0">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="text-[16px] font-semibold text-white flex items-center gap-2 min-w-0">
+                    {a.listing?.icon && <AppIcon listing={a.listing} size={28} />}
                     <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: color }} />
                     <span className="truncate">{a.name}</span>
                   </span>
@@ -192,6 +196,13 @@ export function Summary({ s, store, colors, onReport }: {
                   <span className="text-white/55 truncate">{compact(a.week.downloads)} downloads · {cash(a.week.adRevenue)} ads · {cash(a.week.proceeds)} sales</span>
                   {c && <span className={`shrink-0 ${c.flat ? 'text-white/40' : c.up ? 'text-emerald-300' : 'text-red-300'}`}>{c.flat ? c.text : `${c.up ? '▲' : '▼'} ${c.text.replace(/^[+−]/, '')}`}</span>}
                 </div>
+                {a.listing && (a.listing.rating || a.listing.live || a.listing.next) && (
+                  <div className="flex items-center gap-2 flex-wrap mt-1.5 text-[12px] text-white/60 tabular-nums">
+                    {a.listing.rating && <span className="inline-flex items-center gap-1"><Stars value={a.listing.rating.avg} size={12} /> {a.listing.rating.avg.toFixed(1)}</span>}
+                    {a.listing.reviews7 > 0 && <span className={a.listing.low7 > 0 ? 'text-red-300' : ''}>{a.listing.reviews7} new review{a.listing.reviews7 === 1 ? '' : 's'}</span>}
+                    <VersionChips listing={a.listing} />
+                  </div>
+                )}
                 {a.trend.some(v => v > 0) && <div className="mt-2"><Spark points={a.trend} color={color} /></div>}
                 <div className="text-[12px] text-white/45 leading-snug mt-2 tabular-nums">
                   {[

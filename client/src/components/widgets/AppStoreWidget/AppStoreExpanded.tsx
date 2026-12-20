@@ -40,6 +40,7 @@ import { keyboardMode } from '../../../hooks/useKeyboardMode'
 import { Chip, LineChart, SectionCard, ShareBar, Sheet, Spark, Tile, type ChartLine } from './parts'
 import { RangePicker } from './RangePicker'
 import { Summary } from './Summary'
+import { AppPage } from './AppPage'
 import {
   ADS_COLOR, METRICS, OTHER_COLOR, appColors, PRESETS, SALES_COLOR, addDays, ago, bucketLabel, cell, change, compact, countryName, daysBetween,
   ecpmOf, inMinutes, money, naturalGroup, percent, presetRange, prettyDay, rangeText, revenueOf, shortDay,
@@ -440,6 +441,8 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   const [tab, setTab] = useState<Tab>('apps')
   const [sheet, setSheet] = useState<'filter' | 'range' | null>(null)
   const [screen, setScreen] = useState<'summary' | 'report'>('summary')
+  /** The app whose own page is open over the summary. */
+  const [appOpen, setAppOpen] = useState<string | null>(null)
 
   useEffect(() => { try { localStorage.setItem('apps.range', JSON.stringify(range)) } catch { /* private mode */ } }, [range])
 
@@ -476,6 +479,7 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
     )
   }
 
+  const openApp = appOpen ? summary?.apps.find(a => a.id === appOpen) ?? null : null
   const openReport = (preset: PresetId, app?: string) => {
     setRange({ preset })
     setGroupPick(null)
@@ -578,7 +582,7 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
       </div>
 
       <div className="flex rounded-xl bg-white/5 border border-white/8 p-0.5 self-start">
-        <button type="button" onClick={() => setScreen('summary')} aria-pressed={screen === 'summary'}
+        <button type="button" onClick={() => { setScreen('summary'); setAppOpen(null) }} aria-pressed={screen === 'summary'}
           className={`h-10 px-4 rounded-[10px] text-[14px] font-semibold ${screen === 'summary' ? 'bg-white/15 text-white' : 'text-white/50'}`}>Summary</button>
         <button type="button" onClick={() => setScreen('report')} aria-pressed={screen === 'report'}
           className={`h-10 px-4 rounded-[10px] text-[14px] font-semibold ${screen === 'report' ? 'bg-white/15 text-white' : 'text-white/50'}`}>Full report</button>
@@ -591,7 +595,10 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
       {screen === 'summary' && (
         <div className="flex-1 min-h-0 overflow-y-auto scroll-fade-y -mt-3 pt-6 pb-8">
           {summary
-            ? <Summary s={summary} store={store} colors={colors} onReport={openReport} />
+            ? (openApp
+                ? <AppPage key={openApp.id} app={openApp} color={colors.get(openApp.id) ?? OTHER_COLOR} currency={summary.currency} days={30}
+                    onBack={() => setAppOpen(null)} onReport={() => openReport('30d', openApp.id)} />
+                : <Summary s={summary} store={store} colors={colors} onReport={openReport} onApp={setAppOpen} />)
             : <p className="text-white/45 text-[15px] rounded-2xl bg-white/5 border border-white/8 p-4">{summaryError ? 'The summary could not be loaded.' : 'Adding it up…'}</p>}
         </div>
       )}
@@ -674,6 +681,7 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
                   </div>
                 </div>
                 <LineChart points={points} lines={lines} format={fmt} unit={r.group}
+                  marks={(r.releases ?? []).map(x => ({ key: x.key, label: apps.length === 1 ? x.version : `${x.name} ${x.version}`, color: colors.get(x.app) ?? OTHER_COLOR }))}
                   total={lines.length > 1 && metric !== 'ecpm' ? i => m.value(r.series[i]!) : undefined} />
               </SectionCard>
               {r.approx && (

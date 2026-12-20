@@ -10,6 +10,7 @@ import { addDays, appStoreConfigured, latestDay } from '../app-store'
 import { adsConfigured } from '../ads'
 import { buildReport, type Measures, type Report } from '../app-report'
 import { appSummary } from '../app-summary'
+import { appDetail } from '../app-listing'
 
 export const APP_STORE_TOOLS = [
   {
@@ -22,7 +23,7 @@ export const APP_STORE_TOOLS = [
         'one app or all, one country or all. Use for "how is Sudoku doing", "how many downloads did my apps get this week", ' +
         '"what did my apps earn last month", "how are the ads doing", "which countries download it most", ' +
         '"how did it do in Mexico", and with about="changes" for "what changed", "why did it drop", "anything I should know about my apps", ' +
-        '"am I on track this month". The numbers run a day behind (Apple publishes each day the next morning), so "today" means yesterday.',
+        '"am I on track this month", and with about="reviews" for "what are people saying about Sudoku", "what is its rating", "any new reviews", "is the update approved yet", "how many people uninstall it". The numbers run a day behind (Apple publishes each day the next morning), so "today" means yesterday.',
       parameters: {
         type: 'object',
         properties: {
@@ -35,8 +36,8 @@ export const APP_STORE_TOOLS = [
           to:      { type: 'string', description: 'Last day as YYYY-MM-DD.' },
           country: { type: 'string', description: 'A country name or two-letter code if they asked about one country; empty for all.' },
           about:   {
-            type: 'string', enum: ['overview', 'changes', 'ads', 'countries'],
-            description: 'overview (the default): the figures. changes: what moved this week and why, anything that stopped reporting, and the month\'s pace. ads: by ad network. countries: the top countries.',
+            type: 'string', enum: ['overview', 'changes', 'ads', 'countries', 'reviews'],
+            description: 'overview (the default): the figures. changes: what moved this week and why, anything that stopped reporting, and the month\'s pace. ads: by ad network. countries: the top countries. reviews: the star rating, the newest reviews, which version is live and where the next one stands with App Review, and installs against uninstalls.',
           },
         },
       },
@@ -116,6 +117,33 @@ function changes(): string {
   return lines.join('\n')
 }
 
+/** The store page of each app in words: stars, the version, the newest reviews, uninstalls. */
+function reviews(ids: string[]): string {
+  const lines: string[] = []
+  const one = ids.length === 1
+  for (const id of ids.slice(0, 6)) {
+    const d = appDetail(id, 30)
+    if (!d) continue
+    const parts: string[] = []
+    const r = d.listing.rating
+    parts.push(r ? `${r.avg.toFixed(1)} stars from ${r.count.toLocaleString('en-US')} ratings` : 'no star rating yet')
+    if (d.newRatings !== null && d.newRatings > 0) parts.push(`${d.newRatings} new ratings in 30 days`)
+    if (d.listing.live) parts.push(`version ${d.listing.live} is live`)
+    if (d.listing.next) parts.push(`version ${d.listing.next.version}: ${d.listing.next.text}`)
+    if (d.installs && d.installs.installs > 0) parts.push(`${Math.round((d.installs.deletions / d.installs.installs) * 100)} uninstalls for every 100 installs over 30 days (devices that share analytics)`)
+    lines.push(`${d.name}: ${parts.join('; ')}.`)
+    if (d.summary && one) lines.push(`Apple's summary of its reviews: ${d.summary}`)
+    const shown = d.reviews.slice(0, one ? 5 : 2)
+    for (const v of shown) {
+      const words = [v.title, v.body].filter(Boolean).join('. ').replace(/\s+/g, ' ').slice(0, 220)
+      lines.push(`  ${v.rating} stars, ${v.at.slice(0, 10)}, ${v.territory}: ${words}${v.reply ? ' (answered)' : ''}`)
+    }
+    if (!d.reviews.length) lines.push('  No written reviews yet.')
+  }
+  if (!lines.length) return 'Reviews and ratings come from the App Store, and none of these apps is on it.'
+  return lines.join('\n')
+}
+
 /** Text for the model, or null when the tool is not ours. */
 export function runAppStoreTool(name: string, args: Record<string, unknown>): string | null {
   if (name !== 'app_store_stats') return null
@@ -152,6 +180,7 @@ export function runAppStoreTool(name: string, args: Record<string, unknown>): st
 
   const cash = (v: number) => `${v.toFixed(2)} ${report.currency}`
   const lines: string[] = []
+  if (about === 'reviews') return reviews(apps.map(a => a.id))
   if (about === 'ads') {
     if (report.ads.byNetwork.length === 0) lines.push('No ads were shown in that stretch, or no ad network is connected.')
     for (const s of report.ads.byNetwork) {

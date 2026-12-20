@@ -25,6 +25,7 @@
 
 import { addDays, appStoreConfigured, latestDay, readPrefs, readStats } from './app-store'
 import { adsStatus, readAds } from './ads'
+import { listingBrief, listingNotes, type ListingBrief } from './app-listing'
 import { NETWORK_NAME, add, buildReport, daysBetween, tidy, zero, type Measures, type Report } from './app-report'
 
 export type NoteTone = 'warn' | 'bad' | 'good'
@@ -51,6 +52,8 @@ export interface AppRow {
   trend:    number[]
   best:     { date: string; revenue: number } | null
   lifetime: { since: string; downloads: number; revenue: number } | null
+  /** Its store page (stars, the version on sale, the one in review). Null for an app only an ad network knows. */
+  listing:  ListingBrief | null
 }
 
 export interface AppSummary {
@@ -226,6 +229,7 @@ export function appSummary(): AppSummary {
       trend: s.slice(Math.max(0, t - 13), t + 1).map(m => round2(revenueOf(m))),
       best,
       lifetime: f <= t ? { since: addDays(start, f), downloads: life.downloads, revenue: round2(revenueOf(life)) } : null,
+      listing: stats.apps[a.id] ? listingBrief(a.id) : null,
     }
   }).sort((a, b) => revenueOf(b.week) - revenueOf(a.week) || b.week.downloads - a.week.downloads || a.name.localeCompare(b.name))
 
@@ -322,6 +326,10 @@ export function appSummary(): AppSummary {
   if (bestDay && bestDay.date === asOf && have >= 30 && dayComplete) {
     note('good', 'record', `${dayWords(asOf)} was the best day on record: ${cash(bestDay.revenue, currency)}.`, 70)
   }
+  // The store pages: a rejection, a release, a low review nobody has answered.
+  const storeApps = apps.filter(a => a.listing).map(a => a.id)
+  for (const n of listingNotes(storeApps, Object.fromEntries(apps.map(a => [a.id, a.name])))) note(n.tone, n.id, n.text, n.weight, n.app)
+
   notes.sort((a, b) => TONE[a.tone] - TONE[b.tone] || b.weight - a.weight)
 
   const value: AppSummary = {
@@ -334,7 +342,7 @@ export function appSummary(): AppSummary {
       projected: round2(revenueOf(monthSoFar) + recent * (daysTotal - daysIn)),
       last: lastMonth, goal: prefs.goal,
     },
-    notes: notes.slice(0, 5).map(({ weight: _weight, ...n }) => n),
+    notes: notes.slice(0, 6).map(({ weight: _weight, ...n }) => n),
     apps,
     records: { bestDay, bestMonth, since },
   }

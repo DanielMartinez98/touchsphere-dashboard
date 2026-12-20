@@ -31,6 +31,7 @@ import {
 } from './app-store'
 import { adsStatus, readAds, type AdRow, type AdStore, type AdsStatus, type Network } from './ads'
 import { convert, fxAsOf } from './fx'
+import { releasesOf } from './app-listing'
 
 // ── The joined app list ──────────────────────────────────────────────────────
 
@@ -204,6 +205,8 @@ export interface Report {
   /** null when a country filter is set: Apple's file does not cross source with territory here. */
   bySource: { source: string; impressions: number; pageViews: number; taps: number }[] | null
   ads: { byNetwork: AdSlice[]; byUnit: AdSlice[]; byFormat: AdSlice[]; byPlatform: AdSlice[] }
+  /** The versions that went out inside the range, oldest first: the marks on the chart. `key` is the bucket it falls in. */
+  releases: { app: string; name: string; version: string; date: string; key: string }[]
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/
@@ -437,6 +440,10 @@ export function buildReport(q: ReportQuery): Report {
       .filter(c => c.downloads || c.proceeds || c.impressions || c.adRevenue || c.adImpressions)
       .sort((a, b) => b.downloads - a.downloads || (b.proceeds + b.adRevenue) - (a.proceeds + a.adRevenue) || (b.impressions ?? 0) - (a.impressions ?? 0)),
     bySource: ccFilter ? null : [...bySource.values()].sort((a, b) => b.impressions - a.impressions),
+    releases: apps
+      .filter(a => a.store && (!appFilter || appFilter.has(a.id)))
+      .flatMap(a => releasesOf(a.id).filter(x => x.date >= from && x.date <= to).map(x => ({ app: a.id, name: a.name, version: x.version, date: x.date, key: bucketOf(x.date, group) })))
+      .sort((a, b) => a.date.localeCompare(b.date)),
     ads: {
       byNetwork: sortSlices(slices.byNetwork), byUnit: sortSlices(slices.byUnit),
       byFormat: sortSlices(slices.byFormat), byPlatform: sortSlices(slices.byPlatform),
