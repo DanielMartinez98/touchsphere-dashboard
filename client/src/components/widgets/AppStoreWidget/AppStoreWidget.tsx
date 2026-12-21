@@ -3,7 +3,9 @@
 // Yesterday, because that is the newest day Apple has published — the pill
 // says which day so a number a day old never reads as today's. What they
 // earned (sales and ads together) leads, then downloads, across every app
-// that is not hidden.
+// that is not hidden. The last line is the summary's: an amber sentence when
+// something needs attention (a source gone quiet, an app's ads stopped, a
+// drop), otherwise how the day stands against a usual one for that weekday.
 
 import type { AppStoreView } from '../../../hooks/useAppStore'
 import { compact, money, shortDay } from './format'
@@ -33,15 +35,22 @@ export function AppStoreCollapsed({ view, error }: Props) {
       ) : (
         <>
           <span className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold font-display tabular-nums text-white leading-none">{money(earned, view.currency, y.approx)}</span>
+            <span className="text-2xl font-bold font-display tabular-nums text-white leading-none">{money(earned, view.currency)}</span>
             <span className="text-sm text-ink-mid leading-none">earned</span>
           </span>
           <span className="text-[13px] text-indigo-200/90 leading-tight tabular-nums">
             {compact(y.downloads)} download{y.downloads === 1 ? '' : 's'}{y.adRevenue > 0 ? ` · ${money(y.adRevenue, view.currency)} ads` : y.impressions !== null ? ` · ${compact(y.impressions)} seen` : ''}
           </span>
-          <span className="text-[11px] text-white/40 leading-tight">
-            {shortDay(view.asOf)} · {y.apps} app{y.apps === 1 ? '' : 's'}
-          </span>
+          {view.glance?.attention ? (
+            <span className="text-[11px] text-amber-300 leading-tight line-clamp-2 text-left">{view.glance.attention}</span>
+          ) : (
+            <span className="text-[11px] text-white/40 leading-tight">
+              {shortDay(view.asOf)}
+              {view.glance?.verdict
+                ? ` · ${view.glance.verdict === 'usual' ? 'a usual' : `${view.glance.verdict} a usual`} ${view.glance.weekday}`
+                : ` · ${y.apps} app${y.apps === 1 ? '' : 's'}`}
+            </span>
+          )}
         </>
       )}
     </>

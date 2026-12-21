@@ -70,13 +70,47 @@ const inHistory = (date: string) => dayIndex(date) > dayIndex(isoDaysAgo(HISTORY
 /** First downloads and paid in-app units for an app in a country on a day. */
 function sales(app: typeof APPS[number], c: typeof COUNTRIES[number], date: string) {
   if (!app.scale || !inHistory(date)) return { downloads: 0, iap: 0 }
-  const downloads = app.scale * c.share + wobble(date, Number(app.id) + c.share, 6)
+  let downloads = app.scale * c.share + wobble(date, Number(app.id) + c.share, 6)
+  // A story for the summary to find: Pixel Runner stopped being downloaded in
+  // Mexico a week ago, and slowed in Germany.
+  if (app.sku === 'RUNNER' && date >= ptDaysAgo(7)) downloads = c.cc === 'MX' ? 0 : c.cc === 'DE' ? Math.floor(downloads / 2) : downloads
   const iap = wobble(date, Number(app.id) * 3 + c.share, 3)
   return { downloads, iap }
 }
 function seen(app: typeof APPS[number], c: typeof COUNTRIES[number], date: string) {
   const { downloads } = sales(app, c, date)
   return { impressions: downloads * 40, pageViews: downloads * 6 }
+}
+
+/** Sudoku Zen shipped 2.4 six days ago; the others have only ever had one version. */
+function versionOn(app: typeof APPS[number], date: string): string {
+  return app.sku === 'SUDOKU' ? (date >= isoDaysAgo(6) ? '2.4' : '2.3') : '1.0'
+}
+/** Installs and deletions on the devices that share analytics: a part of the downloads. Word Garden is deleted far more. */
+function installed(app: typeof APPS[number], c: typeof COUNTRIES[number], date: string) {
+  const installs = Math.floor(sales(app, c, date).downloads * 0.4)
+  return { installs, deletions: Math.floor(installs * (app.sku === 'WORDS' ? 0.6 : 0.2)) }
+}
+const REVIEWS = [
+  { app: '1000000001', id: 'rv-1', rating: 5, title: 'Calm and clean', body: 'The best sudoku I have tried. No clutter.', name: 'mapleleaf', territory: 'USA', hoursAgo: 30, reply: '' },
+  { app: '1000000001', id: 'rv-2', rating: 2, title: 'Too many ads', body: 'An ad after every single board now.', name: 'paco_77', territory: 'MEX', hoursAgo: 20, reply: 'Thank you. We reduced how often they show in 2.4.' },
+  { app: '1000000001', id: 'rv-3', rating: 4, title: 'Nice', body: 'Would like a dark theme.', name: 'kenji', territory: 'JPN', hoursAgo: 24 * 12, reply: '' },
+  { app: '1000000002', id: 'rv-4', rating: 1, title: 'Crashes when I open the daily word', body: 'Since the last update it closes by itself every time.', name: 'anna.b', territory: 'DEU', hoursAgo: 10, reply: '' },
+  { app: '1000000002', id: 'rv-5', rating: 5, title: 'Lovely', body: 'My morning habit.', name: 'tess', territory: 'USA', hoursAgo: 24 * 30, reply: '' },
+]
+const VERSIONS: Record<string, { version: string; state: string }[]> = {
+  '1000000001': [{ version: '2.5', state: 'WAITING_FOR_REVIEW' }, { version: '2.4', state: 'READY_FOR_DISTRIBUTION' }, { version: '2.3', state: 'REPLACED_WITH_NEW_VERSION' }],
+  '1000000002': [{ version: '1.0', state: 'READY_FOR_DISTRIBUTION' }],
+  '1000000003': [{ version: '1.1', state: 'REJECTED' }, { version: '1.0', state: 'READY_FOR_DISTRIBUTION' }],
+  '1000000004': [{ version: '1.0', state: 'PREPARE_FOR_SUBMISSION' }],
+}
+/** The test moves Sudoku Zen 2.5 into review part-way through, to see the change noticed. */
+let sudokuInReview = false
+function reviewState(appId: string, v: { version: string; state: string }): string {
+  return appId === '1000000001' && v.version === '2.5' && sudokuInReview ? 'IN_REVIEW' : v.state
+}
+const STARS: Record<string, { avg: number; count: number }> = {
+  '1000000001': { avg: 4.62, count: 1840 }, '1000000002': { avg: 3.9, count: 212 }, '1000000003': { avg: 4.1, count: 36 },
 }
 
 const AD_APPS = [
@@ -100,7 +134,11 @@ const UNITY_GAMES = [
 function adDay(salt: number, share: number, ecpm: number, date: string) {
   if (!inHistory(date)) return null
   const impressions = 200 * share + wobble(date, salt, 90)
-  return { impressions, requests: Math.round(impressions * 1.4), matched: Math.round(impressions * 1.2), clicks: Math.round(impressions / 50), revenue: Math.round(impressions * ecpm) / 1000 }
+  // Two more stories: Word Garden's one ad unit (salt 22) stopped showing ads
+  // two days ago, and Unity (salts 51-53) has filled fewer requests for a week.
+  if (salt === 22 && date >= ptDaysAgo(2)) return { impressions: 0, requests: 0, matched: 0, clicks: 0, revenue: 0 }
+  const fill = salt >= 51 && salt <= 53 && date >= ptDaysAgo(7) ? 0.9 : 1.2
+  return { impressions, requests: Math.round(impressions * 1.4), matched: Math.round(impressions * fill), clicks: Math.round(impressions / 50), revenue: Math.round(impressions * ecpm) / 1000 }
 }
 
 // ── The fake: Apple, Google, AdMob, Unity and the rate feed on one port ──────
@@ -138,6 +176,8 @@ function salesFile(date: string): Buffer | null {
 
 /** The days an app's standing analytics request has files for. */
 const ANALYTICS_DAYS = 40
+/** The newer reports (installs, downloads by source, crashes) keep fewer days, so one run reads them all. */
+const EXTRA_DAYS = 14
 
 async function fake(self: () => string) {
   return listen(async (req, res) => {
@@ -170,18 +210,97 @@ async function fake(self: () => string) {
     }
     m = /^\/v1\/analyticsReportRequests\/(on|snap)-(\d+)\/reports$/.exec(p)
     if (m) {
-      json(200, { data: m[1] === 'on' ? [{ type: 'analyticsReports', id: `rep-${m[2]}`, attributes: { name: 'App Store Discovery and Engagement Standard' } }] : [] })
+      json(200, { data: m[1] === 'on' ? [
+        { type: 'analyticsReports', id: `rep-${m[2]}`, attributes: { name: 'App Store Discovery and Engagement Standard' } },
+        { type: 'analyticsReports', id: `ins-${m[2]}`, attributes: { name: 'App Store Installations and Deletions Standard' } },
+        // The Detailed twin must be passed over, not read as well.
+        { type: 'analyticsReports', id: `insd-${m[2]}`, attributes: { name: 'App Store Installations and Deletions Detailed' } },
+        { type: 'analyticsReports', id: `dl-${m[2]}`, attributes: { name: 'App Store Downloads Standard' } },
+        { type: 'analyticsReports', id: `cr-${m[2]}`, attributes: { name: 'App Crashes' } },
+      ] : [] })
       return
     }
-    m = /^\/v1\/analyticsReports\/rep-(\d+)\/instances$/.exec(p)
+    m = /^\/v1\/analyticsReports\/(rep|ins|insd|dl|cr)-(\d+)\/instances$/.exec(p)
     if (m) {
       const data = []
-      for (let n = 2; n < 2 + ANALYTICS_DAYS; n++) data.push({ type: 'analyticsReportInstances', id: `inst-${m[1]}-${isoDaysAgo(n)}`, attributes: { granularity: 'DAILY', processingDate: isoDaysAgo(n) } })
+      const days = m[1] === 'rep' ? ANALYTICS_DAYS : EXTRA_DAYS
+      for (let n = 2; n < 2 + days; n++) data.push({ type: 'analyticsReportInstances', id: `inst-${m[1]}-${m[2]}-${isoDaysAgo(n)}`, attributes: { granularity: 'DAILY', processingDate: isoDaysAgo(n) } })
       json(200, { data }); return
     }
-    m = /^\/v1\/analyticsReportInstances\/inst-(\d+)-(\d{4}-\d{2}-\d{2})\/segments$/.exec(p)
-    if (m) { json(200, { data: [{ type: 'analyticsReportSegments', id: 's', attributes: { url: `${self()}/segment/${m[1]}/${m[2]}` } }] }); return }
-    m = /^\/segment\/(\d+)\/(\d{4}-\d{2}-\d{2})$/.exec(p)
+    m = /^\/v1\/analyticsReportInstances\/inst-(rep|ins|insd|dl|cr)-(\d+)-(\d{4}-\d{2}-\d{2})\/segments$/.exec(p)
+    if (m) { json(200, { data: [{ type: 'analyticsReportSegments', id: 's', attributes: { url: `${self()}/segment/${m[1]}/${m[2]}/${m[3]}` } }] }); return }
+    m = /^\/segment\/(ins|insd|dl|cr)\/(\d+)\/(\d{4}-\d{2}-\d{2})$/.exec(p)
+    if (m) {
+      const app = APPS.find(a => a.id === m![2])!
+      const date = m[3]!
+      const version = versionOn(app, date)
+      const head = `${date}\t${app.name}\t${app.id}`
+      const lines: string[] = []
+      if (m[1] === 'ins' || m[1] === 'insd') {
+        lines.push('Date\tApp Name\tApp Apple Identifier\tEvent\tDownload Type\tApp Version\tDevice\tPlatform Version\tSource Type\tPage Type\tApp Download Date\tTerritory\tCounts\tUnique Devices')
+        for (const c of COUNTRIES) {
+          const x = installed(app, c, date)
+          lines.push(`${head}\tInstall\tFirst-time download\t${version}\tiPhone\tiOS 19\tApp Store search\tProduct page\t\t${c.cc}\t${x.installs}\t${x.installs}`)
+          lines.push(`${head}\tDelete\t\t${version}\tiPhone\tiOS 19\t\t\t\t${c.cc}\t${x.deletions}\t${x.deletions}`)
+        }
+      } else if (m[1] === 'dl') {
+        lines.push('Date\tApp Name\tApp Apple Identifier\tDownload Type\tApp Version\tDevice\tPlatform Version\tSource Type\tPage Type\tPre-Order\tTerritory\tCounts')
+        for (const c of COUNTRIES) {
+          const { downloads } = sales(app, c, date)
+          const search = Math.floor(downloads * 0.6), browse = Math.floor(downloads * 0.25)
+          lines.push(`${head}\tFirst-time Download\t${version}\tiPhone\tiOS 19\tApp Store search\tProduct page\t\t${c.cc}\t${search}`)
+          lines.push(`${head}\tFirst-time Download\t${version}\tiPhone\tiOS 19\tApp Store browse\tProduct page\t\t${c.cc}\t${browse}`)
+          lines.push(`${head}\tFirst-time Download\t${version}\tiPhone\tiOS 19\tWeb referrer\tProduct page\t\t${c.cc}\t${downloads - search - browse}`)
+          // Not a first download: must not be counted as one.
+          lines.push(`${head}\tRedownload\t${version}\tiPhone\tiOS 19\tApp Store search\tProduct page\t\t${c.cc}\t500`)
+        }
+      } else {
+        lines.push('Date\tApp Name\tApp Apple Identifier\tApp Version\tDevice\tPlatform Version\tCrashes\tUnique Devices')
+        lines.push(`${head}\t${version}\tiPhone\tiOS 19\t${app.sku === 'SUDOKU' ? 3 : 1}\t1`)
+        lines.push(`${head}\t0.9\tiPhone\tiOS 18\t1\t1`)
+      }
+      res.end(zlib.gzipSync(lines.join('\n'))); return
+    }
+
+    // ── The store pages: reviews, versions, Apple's summary, the public stars ──
+    m = /^\/v1\/apps\/(\d+)\/customerReviews$/.exec(p)
+    if (m) {
+      const mine = REVIEWS.filter(r => r.app === m![1])
+      json(200, {
+        data: mine.map(r => ({
+          type: 'customerReviews', id: r.id,
+          attributes: { rating: r.rating, title: r.title, body: r.body, reviewerNickname: r.name, createdDate: new Date(Date.now() - r.hoursAgo * 3600_000).toISOString(), territory: r.territory },
+          relationships: { response: { data: r.reply ? { type: 'customerReviewResponses', id: `resp-${r.id}` } : null } },
+        })),
+        included: u.searchParams.get('include') === 'response'
+          ? mine.filter(r => r.reply).map(r => ({ type: 'customerReviewResponses', id: `resp-${r.id}`, attributes: { responseBody: r.reply, state: 'PUBLISHED' } }))
+          : [],
+      })
+      return
+    }
+    m = /^\/v1\/apps\/(\d+)\/appStoreVersions$/.exec(p)
+    if (m) {
+      json(200, { data: (VERSIONS[m[1]!] ?? []).map((v, i) => ({ type: 'appStoreVersions', id: `ver-${m![1]}-${v.version}`, attributes: { versionString: v.version, platform: 'IOS', appVersionState: reviewState(m![1]!, v), createdDate: new Date(Date.now() - (i + 1) * 9 * 86_400_000).toISOString() } })) })
+      return
+    }
+    m = /^\/v1\/apps\/(\d+)\/customerReviewSummarizations$/.exec(p)
+    if (m) {
+      // Apple requires the platform filter; forgetting it is a 400.
+      if (!u.searchParams.get('filter[platform]')) { json(400, { errors: [{ status: '400', detail: 'filter[platform] is required' }] }); return }
+      json(200, { data: m[1] === '1000000001' ? [{ type: 'customerReviewSummarizations', id: 'sum-1', attributes: { text: 'Players like the clean boards and the daily puzzle. Several ask for fewer ads between games.', locale: 'en-US', platform: 'IOS', createdDate: new Date().toISOString() } }] : [] })
+      return
+    }
+    if (p === '/lookup') {
+      const cc = (u.searchParams.get('country') ?? '').toUpperCase()
+      const ids = (u.searchParams.get('id') ?? '').split(',')
+      json(200, { results: ids.filter(id => STARS[id]).map(id => ({
+        trackId: Number(id), artworkUrl100: `https://example.com/icon-${id}.png`,
+        // Fewer ratings outside the United States, and none for Pixel Runner in Japan.
+        ...(cc === 'JP' && id === '1000000003' ? {} : { averageUserRating: STARS[id]!.avg, userRatingCount: cc === 'US' ? STARS[id]!.count : Math.round(STARS[id]!.count / 4) }),
+      })) })
+      return
+    }
+    m = /^\/segment\/rep\/(\d+)\/(\d{4}-\d{2}-\d{2})$/.exec(p)
     if (m) {
       const app = APPS.find(a => a.id === m![1])!
       const lines = ['Date\tApp Name\tApp Apple Identifier\tEvent\tPage Type\tSource Type\tEngagement Type\tDevice\tPlatform Version\tTerritory\tCounts\tUnique Counts']
@@ -223,7 +342,7 @@ async function fake(self: () => string) {
         for (let d = iso(spec.dateRange.startDate); d <= iso(spec.dateRange.endDate); d = new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)) {
           for (const a of AD_APPS) for (const [ui, un] of a.units.entries()) for (const c of COUNTRIES) {
             const x = adDay(Number(a.id.slice(-2)) + ui, c.share, un.ecpm, d)
-            if (!x) continue
+            if (!x || !x.impressions) continue
             out.push({ row: {
               dimensionValues: { DATE: { value: d.replace(/-/g, '') }, APP: { value: a.id, displayLabel: a.name }, AD_UNIT: { value: un.id, displayLabel: un.name }, COUNTRY: { value: c.cc }, FORMAT: { value: un.format }, PLATFORM: { value: a.platform } },
               // The account's currency is EUR: AdMob states earnings in it.
@@ -303,7 +422,7 @@ async function main(): Promise<void> {
   const port = SERVE ? 3001 : await freePort()
   const base = `http://127.0.0.1:${port}`
   const server = await boot({
-    CACHE_DIR: dir, ASC_API: f.url, ADMOB_API: f.url, UNITY_ADS_API: f.url, GOOGLE_TOKEN_URL: `${f.url}/token`, FX_API: `${f.url}/fx`,
+    CACHE_DIR: dir, ASC_API: f.url, ITUNES_API: f.url, ADMOB_API: f.url, UNITY_ADS_API: f.url, GOOGLE_TOKEN_URL: `${f.url}/token`, FX_API: `${f.url}/fx`,
     OPENWEATHER_API_KEY: 'x', OLLAMA_URL: 'http://127.0.0.1:9',
   }, port)
 
@@ -435,6 +554,103 @@ async function main(): Promise<void> {
     await api('POST', `/api/app-store/apps/${encodeURIComponent(android!.id)}/link`, { target: null })
     const split = await report(`from=${from}&to=${to}`)
     check('splitting it off puts it back', split.apps.some(a => a.id === android!.id) && near(split.byApp.find(a => a.name === 'Sudoku Zen')!.totals.adRevenue, sudoku!.totals.adRevenue, 0.1))
+
+    console.log('\nThe summary')
+    type Sum = {
+      asOf: string; weekday: string
+      day: { usual: { revenue: number } | null }
+      week: { totals: { downloads: number; proceeds: number; adRevenue: number } }
+      month: { from: string; soFar: number; projected: number; daysIn: number; daysTotal: number; goal: number | null }
+      notes: { id: string; tone: string; text: string; app?: string }[]
+      apps: { id: string; name: string; perDownload: number | null; trend: number[]; lifetime: { downloads: number } | null }[]
+      records: { bestDay: { date: string } | null }
+    }
+    const sm = (await api<Sum>('GET', '/api/app-store/summary')).data
+    const wk = await report(`from=${ptDaysAgo(7)}&to=${ptDaysAgo(1)}`)
+    check('the week is the report\'s last seven days', sm.asOf === ptDaysAgo(1) && sm.week.totals.downloads === wk.totals.downloads && near(sm.week.totals.adRevenue, wk.totals.adRevenue, 0.05), JSON.stringify(sm.week.totals))
+    const mo = await report(`from=${sm.month.from}&to=${sm.asOf}`)
+    check('the month so far is the report\'s, and the pace carries it to the end of the month',
+      near(sm.month.soFar, mo.totals.proceeds + mo.totals.adRevenue, 0.05) && sm.month.projected >= sm.month.soFar && sm.month.daysIn <= sm.month.daysTotal, JSON.stringify(sm.month))
+    check('the newest day has a usual day of the same weekday to stand against', !!sm.day.usual && sm.day.usual.revenue > 0 && sm.weekday.length > 3)
+    const stopped = sm.notes.find(n => n.id === 'ads-stopped:1000000002')
+    check('an app whose ads stopped is said first', sm.notes[0]?.id === 'ads-stopped:1000000002' && stopped?.tone === 'warn' && /Word Garden has shown no ads/.test(stopped?.text ?? ''), JSON.stringify(sm.notes))
+    const drop = sm.notes.find(n => n.id === 'downloads:1000000003')
+    check('a drop in downloads names the app, the size and the country behind it', drop?.tone === 'bad' && /Pixel Runner downloads are down \d+% this week/.test(drop?.text ?? '') && /mostly Mexico/.test(drop?.text ?? '') && drop?.app === '1000000003', JSON.stringify(sm.notes))
+    const fill = sm.notes.find(n => n.id === 'fill:unity')
+    check('a network filling fewer requests is said with both shares', /Unity Ads filled 64% of ad requests this week, down from 86%/.test(fill?.text ?? ''), JSON.stringify(sm.notes))
+    check('an app that only lost its ads gets one note, not two', !sm.notes.some(n => n.id === 'revenue:1000000002'))
+    const row = sm.apps.find(a => a.name === 'Sudoku Zen')
+    check('each app has a row: what a download is worth, two weeks of days, and its totals since the history starts',
+      sm.apps.length === wk.apps.length && !!row && (row.perDownload ?? 0) > 0 && row.trend.length === 14 && (row.lifetime?.downloads ?? 0) > 0 && !!sm.records.bestDay, JSON.stringify(row))
+    const goal = await api<{ glance: { attention: string | null } }>('POST', '/api/app-store/goal', { amount: 500 })
+    const withGoal = (await api<Sum>('GET', '/api/app-store/summary')).data
+    check('a monthly goal is kept and the pill carries the first thing that needs attention', withGoal.month.goal === 500 && goal.data.glance.attention === sm.notes[0]?.text, JSON.stringify(goal.data.glance))
+    await api('POST', '/api/app-store/goal', { amount: null })
+    check('…and can be taken away', (await api<Sum>('GET', '/api/app-store/summary')).data.month.goal === null)
+
+    console.log('\nThe store pages')
+    {
+    interface Detail {
+      name: string
+      listing: { icon: string; rating: { avg: number; count: number; cc: string } | null; live: string | null; next: { version: string; text: string; tone: string } | null; reviews7: number; low7: number }
+      ratings: { cc: string; count: number }[]
+      reviews: { id: string; rating: number; title: string; reply?: string; territory: string }[]
+      stars: number[]; summary: string | null
+      versions: { version: string; text: string; tone: string }[]
+      stateLog: { version: string; to: string; text: string }[]
+      releases: { version: string; date: string }[]
+      installs: { installs: number; deletions: number } | null
+      sources: { source: string; downloads: number }[] | null
+      crashes: { version: string; crashes: number }[] | null
+    }
+    const detail = async (id: string, days = 30) => (await api<Detail>('GET', `/api/app-store/apps/${id}/detail?days=${days}`)).data
+    const zen = await detail('1000000001')
+    check('an app has its stars from its biggest storefront, its icon, and the other storefronts beside it',
+      zen.listing.rating?.avg === 4.62 && zen.listing.rating.count === 1840 && zen.listing.rating.cc === 'US' && /^https:/.test(zen.listing.icon) && zen.ratings.length === 3, JSON.stringify([zen.listing, zen.ratings]))
+    check('its reviews come newest first, with the reply where one was published',
+      zen.reviews.length === 3 && zen.reviews[0]?.id === 'rv-2' && /reduced/.test(zen.reviews[0]?.reply ?? '') && !zen.reviews[1]?.reply && zen.stars.join() === '1,1,0,1,0', JSON.stringify(zen.reviews))
+    check('Apple\'s own summary of the reviews is kept when the app has one', /fewer ads/.test(zen.summary ?? '') && (await detail('1000000002')).summary === null)
+    check('the version on sale and the one waiting are told apart, in words',
+      zen.listing.live === '2.4' && zen.listing.next?.version === '2.5' && zen.listing.next.text === 'Waiting for review' && !zen.versions.some(v => v.version === '2.3'), JSON.stringify(zen.versions))
+    check('a version that went out inside the history is dated from the installs file',
+      zen.releases.length === 1 && zen.releases[0]?.version === '2.4' && zen.releases[0].date === isoDaysAgo(6), JSON.stringify(zen.releases))
+    const twoWeeks = await report(`from=${isoDaysAgo(13)}&to=${ptDaysAgo(1)}`)
+    check('the report carries that release as a mark for its chart, and only for the apps shown',
+      (twoWeeks as unknown as { releases: { app: string; version: string }[] }).releases.some(x => x.app === '1000000001' && x.version === '2.4')
+      && (await report(`from=${isoDaysAgo(13)}&to=${ptDaysAgo(1)}&apps=1000000002`) as unknown as { releases: unknown[] }).releases.length === 0)
+    const words = await detail('1000000002', 14)
+    const runner = await detail('1000000003', 14)
+    check('installs and deletions are read from the Standard file once, and Word Garden is deleted far more',
+      !!words.installs && !!runner.installs && words.installs.installs > 0 && words.installs.deletions / words.installs.installs > 0.5 && runner.installs.deletions / runner.installs.installs < 0.3, JSON.stringify([words.installs, runner.installs]))
+    const srcTotal = (zen.sources ?? []).reduce((n, x) => n + x.downloads, 0)
+    const dl14 = await report(`from=${isoDaysAgo(15)}&to=${isoDaysAgo(2)}&apps=1000000001`)
+    check('first downloads are split by where they came from, redownloads left out',
+      zen.sources?.[0]?.source === 'App Store search' && zen.sources.length === 3 && srcTotal === dl14.totals.downloads, `${srcTotal} vs ${dl14.totals.downloads} ${JSON.stringify(zen.sources)}`)
+    check('crashes are counted per version', zen.crashes?.some(c => c.version === '2.4' && c.crashes === 3 * 5) === true && zen.crashes.some(c => c.version === '0.9'), JSON.stringify(zen.crashes))
+    const sm2 = (await api<Sum>('GET', '/api/app-store/summary')).data
+    const rejected = sm2.notes.find(n => n.id === 'version:1000000003')
+    const lowReview = sm2.notes.find(n => n.id === 'review:1000000002')
+    check('a rejected version is a warning on the summary, after the ads that stopped',
+      rejected?.tone === 'warn' && /Pixel Runner 1\.1: rejected by App Review/.test(rejected.text) && sm2.notes[0]?.id === 'ads-stopped:1000000002', JSON.stringify(sm2.notes))
+    check('a one-star review nobody answered is quoted; an answered one is not a note',
+      lowReview?.tone === 'bad' && /Word Garden got a 1-star review: “Crashes when I open the daily word”/.test(lowReview.text) && !sm2.notes.some(n => n.id === 'review:1000000001'), JSON.stringify(sm2.notes))
+    check('each app\'s row on the summary carries its stars and version; an ad-only app has none',
+      (sm2.apps as unknown as { id: string; listing: { rating: { avg: number } | null; live: string | null } | null }[]).every(a => a.id.startsWith('ad:') ? a.listing === null : !!a.listing)
+      && (sm2.apps as unknown as { id: string; listing: { live: string | null } | null }[]).find(a => a.id === '1000000003')?.listing?.live === '1.0')
+    check('an app that is not an App Store app has no page', (await api('GET', '/api/app-store/apps/ad:admob:ca-app-pub-1~33/detail')).status === 404)
+    // Apple moves 2.5 into review; the next read notices and says so.
+    sudokuInReview = true
+    const before = (await api<View>('GET', '/api/app-store')).data.lastRun
+    await api('POST', '/api/app-store/sync')
+    await waitFor('the second read', async () => {
+      const v = (await api<View & { lastRun: { at?: string } | null }>('GET', '/api/app-store')).data
+      return !v.syncing && !v.ads.syncing && JSON.stringify(v.lastRun) !== JSON.stringify(before)
+    })
+    const after = await detail('1000000001')
+    check('a version changing state is noticed on the next read and kept in its history',
+      after.listing.next?.text === 'In review' && after.stateLog[0]?.version === '2.5' && after.stateLog[0].to === 'IN_REVIEW' && after.reviews.length === 3, JSON.stringify(after.stateLog))
+
+    }
 
     console.log('\nWhat is kept')
     const mode = fs.statSync(path.join(dir, 'ads.json')).mode & 0o777

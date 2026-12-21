@@ -54,8 +54,8 @@ const STATS_VERSION = 2
 const SYNC_EVERY_MS = 60 * 60_000
 const FIRST_SYNC_DELAY_MS = 20_000
 /** Analytics files processed per run — a standing request left for months has one waiting per day. */
-const MAX_INSTANCES_PER_RUN = 150
-const SEEN_CAP = 5000
+const MAX_INSTANCES_PER_RUN = 400
+const SEEN_CAP = 20000
 /** Apple's reporting day is Pacific time: "yesterday" is yesterday in Cupertino. */
 const PT = 'America/Los_Angeles'
 
@@ -189,12 +189,12 @@ export function bearerToken(cfg: AppStoreConfig): string {
 
 // ── The API ──────────────────────────────────────────────────────────────────
 
-interface AscResponse { status: number; type: string; body: Buffer }
+export interface AscResponse { status: number; type: string; body: Buffer }
 
-interface Resource { type: string; id: string; attributes?: Record<string, unknown> }
-interface Listing { data?: Resource | Resource[]; links?: { next?: string }; errors?: { status?: string; code?: string; title?: string; detail?: string }[] }
+export interface Resource { type: string; id: string; attributes?: Record<string, unknown> }
+export interface Listing { data?: Resource | Resource[]; links?: { next?: string }; errors?: { status?: string; code?: string; title?: string; detail?: string }[] }
 
-async function asc(
+export async function asc(
   cfg: AppStoreConfig, method: 'GET' | 'POST', route: string,
   opts: { params?: Record<string, string>; json?: unknown } = {},
 ): Promise<AscResponse> {
@@ -215,12 +215,12 @@ async function asc(
   return { status: res.status, type: String(res.headers['content-type'] ?? ''), body: Buffer.from(res.data) }
 }
 
-function jsonOf(r: AscResponse): Listing {
+export function jsonOf(r: AscResponse): Listing {
   try { return JSON.parse(r.body.toString('utf8')) as Listing } catch { return {} }
 }
 
 /** Apple's error as a sentence: its `detail` when it has one, else the title, else the status. */
-function errorOf(r: AscResponse): string {
+export function errorOf(r: AscResponse): string {
   const e = jsonOf(r).errors?.[0]
   const why = e?.detail || e?.title || e?.code
   if (r.status === 401) return `Apple refused the key (401${why ? `: ${why}` : ''}). Check the issuer id, the key id and that the key was not revoked.`
@@ -229,7 +229,7 @@ function errorOf(r: AscResponse): string {
 }
 
 /** Every page of a listing, following `links.next` (an absolute URL) up to a sane number of pages. */
-async function listAll(cfg: AppStoreConfig, route: string, params?: Record<string, string>): Promise<Resource[]> {
+export async function listAll(cfg: AppStoreConfig, route: string, params?: Record<string, string>): Promise<Resource[]> {
   const out: Resource[] = []
   let next: string | undefined = route
   let query = params
@@ -386,6 +386,20 @@ export interface DayStats {
   sources?:     Record<string, SeenCounts>
   /** The same by territory, as Apple's file names it (a country code). */
   territories?: Record<string, SeenCounts>
+  /** Crashes by app version ("App Crashes"). */
+  crashVersions?: Record<string, number>
+  /**
+   * Installs and deletions on devices whose owner shares analytics with
+   * developers ("App Store Installations and Deletions"). A sample of the
+   * devices, so the two are only comparable with each other, never with the
+   * ledger's downloads.
+   */
+  installs?:   number
+  deletions?:  number
+  /** Installs by app version from the same file: the first day a version shows up is the day it went out. */
+  installVersions?: Record<string, number>
+  /** First-time downloads by where they came from ("App Store Downloads"): search, browse, another app, the web. */
+  dlSources?:  Record<string, number>
 }
 
 /** One country's share of a day's ledger. Short keys: there is one of these per app, day and country. */
@@ -519,6 +533,11 @@ export function applySales(s: Stats, date: string, rows: Record<string, string>[
 
 interface ReportSpec {
   name:   string
+  /**
+   * Raised when `apply` learns to keep more from the same file, so the files
+   * already folded in are read once more. Absent = the first reading.
+   */
+  rev?:   number
   /** The DayStats fields this report owns; a new file for a date replaces exactly these. */
   fields: (keyof DayStats)[]
   apply:  (d: DayStats, row: Record<string, string>) => void
@@ -560,10 +579,46 @@ const REPORTS: ReportSpec[] = [
   },
   {
     name: 'App Crashes',
-    fields: ['crashes'],
-    apply: (d, row) => { if ('crashes' in row) d.crashes = (d.crashes ?? 0) + num(row['crashes']) },
+    rev: 2,
+    fields: ['crashes', 'crashVersions'],
+    apply: (d, row) => {
+      if (!('crashes' in row)) return
+      const n = num(row['crashes'])
+      d.crashes = (d.crashes ?? 0) + n
+      const v = (row['app version'] ?? '').trim()
+      if (v && n) { const by = d.crashVersions ?? (d.crashVersions = {}); by[v] = (by[v] ?? 0) + n }
+    },
+  },
+  {
+    // Counted on devices that share analytics only (Apple withholds a row under five users).
+    name: 'App Store Installations and Deletions',
+    fields: ['installs', 'deletions', 'installVersions'],
+    apply: (d, row) => {
+      const event = (row['event'] ?? '').toLowerCase()
+      const n = num(row['counts'])
+      if (event === 'delete') { d.deletions = (d.deletions ?? 0) + n; return }
+      if (event !== 'install') return
+      d.installs = (d.installs ?? 0) + n
+      const v = (row['app version'] ?? '').trim()
+      if (v && n) { const by = d.installVersions ?? (d.installVersions = {}); by[v] = (by[v] ?? 0) + n }
+    },
+  },
+  {
+    name: 'App Store Downloads',
+    fields: ['dlSources'],
+    apply: (d, row) => {
+      if (!/^first/i.test(row['download type'] ?? '')) return
+      const n = num(row['counts'])
+      if (!n) return
+      const by = d.dlSources ?? (d.dlSources = {})
+      const key = row['source type'] || 'Unavailable'
+      by[key] = (by[key] ?? 0) + n
+    },
   },
 ]
+
+/** The mark kept for a file once it is folded in: its id, and the reading it was folded in with. */
+function seenKey(spec: ReportSpec, id: string): string { return spec.rev ? `${id}#${spec.rev}` : id }
 
 /** The Standard variant of a report — the Detailed one carries the same counts split finer. */
 function wantedName(name: string, base: string): boolean {
@@ -635,7 +690,7 @@ async function syncAnalytics(cfg: AppStoreConfig, s: Stats, app: AppInfo, budget
       if (!report) continue
       const instances = await listAll(cfg, `/v1/analyticsReports/${report.id}/instances`, { 'filter[granularity]': 'DAILY', limit: '200' })
       const fresh = instances
-        .filter(i => !seen.has(i.id))
+        .filter(i => !seen.has(seenKey(spec, i.id)))
         .sort((a, b) => str(attr(a, 'processingDate')).localeCompare(str(attr(b, 'processingDate'))))
       for (const inst of fresh) {
         if (budget.left <= 0) return
@@ -665,8 +720,8 @@ async function syncAnalytics(cfg: AppStoreConfig, s: Stats, app: AppInfo, budget
             if (v !== undefined) (stored as unknown as Record<string, unknown>)[f] = v
           }
         }
-        markSeen(s, inst.id)
-        seen.add(inst.id)
+        markSeen(s, seenKey(spec, inst.id))
+        seen.add(seenKey(spec, inst.id))
         await pause(100)
       }
     }
@@ -684,6 +739,15 @@ function ptDate(daysAgo: number): string {
 function ptHour(): number {
   return Number(new Intl.DateTimeFormat('en-US', { timeZone: PT, hour: 'numeric', hour12: false }).format(new Date()))
 }
+
+/**
+ * Work that rides the same hourly run with the same key (the store-page side:
+ * reviews, versions, stars). Registered rather than imported, because that
+ * module reads this one.
+ */
+type After = (cfg: AppStoreConfig, apps: AppInfo[]) => Promise<string>
+const afterHooks: After[] = []
+export function afterSync(fn: After): void { afterHooks.push(fn) }
 
 let inFlight: Promise<void> | null = null
 let nextRunAt: string | null = null
@@ -753,6 +817,10 @@ async function run(): Promise<void> {
         log.push(`analytics for ${a.name} failed: ${err instanceof Error ? err.message : err}`)
       }
       if (budget.left <= 0) { log.push('more analytics files wait for the next run'); break }
+    }
+    for (const hook of afterHooks) {
+      try { const said = await hook(cfg, apps); if (said) log.push(said) }
+      catch (err) { log.push(`store pages failed: ${err instanceof Error ? err.message : err}`) }
     }
     const files = MAX_INSTANCES_PER_RUN - budget.left
     const detail = [`${apps.length} app${apps.length === 1 ? '' : 's'}`, `${read} sales day${read === 1 ? '' : 's'} read`, `${empty} with nothing sold`, `${files} analytics file${files === 1 ? '' : 's'}`, ...log].join(' · ')
@@ -830,6 +898,8 @@ export interface AppPrefs {
   currency: string
   /** Ad apps the user combined into another app: `ad:<network>:<id>` → the app it belongs to. */
   links: Record<string, string>
+  /** What the user hopes the apps earn in a month, in the display currency. null = no goal set. */
+  goal: number | null
 }
 
 const PREFS_FILE = 'app-store-prefs.json'
@@ -843,9 +913,10 @@ export function readPrefs(): AppPrefs {
       links: raw.links && typeof raw.links === 'object'
         ? Object.fromEntries(Object.entries(raw.links).filter(([k, v]) => k.startsWith('ad:') && typeof v === 'string' && v && v !== k).slice(0, 500))
         : {},
+      goal: typeof raw.goal === 'number' && Number.isFinite(raw.goal) && raw.goal > 0 ? Math.min(raw.goal, 1e9) : null,
     }
   } catch {
-    return { hidden: [], currency: 'USD', links: {} }
+    return { hidden: [], currency: 'USD', links: {}, goal: null }
   }
 }
 
@@ -891,6 +962,13 @@ export function setDisplayCurrency(currency: string): void {
   const c = currency.trim().toUpperCase()
   if (!/^[A-Z]{3}$/.test(c)) throw new Error('A currency is three letters, like USD or EUR.')
   writePrefs({ ...readPrefs(), currency: c })
+  broadcast('app-store', { prefs: true })
+}
+
+/** The monthly goal the summary's pace line is measured against; null (or 0) takes it away. */
+export function setMonthlyGoal(amount: number | null): void {
+  if (amount !== null && (!Number.isFinite(amount) || amount < 0)) throw new Error('A goal is an amount of money, like 500.')
+  writePrefs({ ...readPrefs(), goal: amount && amount > 0 ? Math.min(Math.round(amount * 100) / 100, 1e9) : null })
   broadcast('app-store', { prefs: true })
 }
 

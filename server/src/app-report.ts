@@ -31,6 +31,7 @@ import {
 } from './app-store'
 import { adsStatus, readAds, type AdRow, type AdStore, type AdsStatus, type Network } from './ads'
 import { convert, fxAsOf } from './fx'
+import { releasesOf } from './app-listing'
 
 // ── The joined app list ──────────────────────────────────────────────────────
 
@@ -141,7 +142,7 @@ export interface Measures {
   adMatched:     number
 }
 
-function zero(): Measures {
+export function zero(): Measures {
   return {
     downloads: 0, redownloads: 0, updates: 0, iap: 0, refunds: 0, proceeds: 0,
     impressions: null, pageViews: null, taps: null, sessions: null, crashes: null,
@@ -152,12 +153,12 @@ function zero(): Measures {
 const NULLABLE = ['impressions', 'pageViews', 'taps', 'sessions', 'crashes'] as const
 const PLAIN = ['downloads', 'redownloads', 'updates', 'iap', 'refunds', 'proceeds', 'adRevenue', 'adImpressions', 'adClicks', 'adRequests', 'adMatched'] as const
 
-function add(into: Measures, m: Partial<Measures>): void {
+export function add(into: Measures, m: Partial<Measures>): void {
   for (const k of PLAIN) if (m[k]) into[k] += m[k]!
   for (const k of NULLABLE) { const v = m[k]; if (typeof v === 'number') into[k] = (into[k] ?? 0) + v }
 }
 
-function tidy(m: Measures): Measures {
+export function tidy(m: Measures): Measures {
   m.proceeds = Math.round(m.proceeds * 100) / 100
   m.adRevenue = Math.round(m.adRevenue * 100) / 100
   return m
@@ -204,6 +205,8 @@ export interface Report {
   /** null when a country filter is set: Apple's file does not cross source with territory here. */
   bySource: { source: string; impressions: number; pageViews: number; taps: number }[] | null
   ads: { byNetwork: AdSlice[]; byUnit: AdSlice[]; byFormat: AdSlice[]; byPlatform: AdSlice[] }
+  /** The versions that went out inside the range, oldest first: the marks on the chart. `key` is the bucket it falls in. */
+  releases: { app: string; name: string; version: string; date: string; key: string }[]
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/
@@ -217,11 +220,11 @@ function bucketOf(date: string, group: Group): string {
   return addDays(date, -back)
 }
 
-function daysBetween(a: string, b: string): number {
+export function daysBetween(a: string, b: string): number {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000)
 }
 
-const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads' }
+export const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads' }
 
 export function buildReport(q: ReportQuery): Report {
   const stats = readStats()
@@ -437,6 +440,10 @@ export function buildReport(q: ReportQuery): Report {
       .filter(c => c.downloads || c.proceeds || c.impressions || c.adRevenue || c.adImpressions)
       .sort((a, b) => b.downloads - a.downloads || (b.proceeds + b.adRevenue) - (a.proceeds + a.adRevenue) || (b.impressions ?? 0) - (a.impressions ?? 0)),
     bySource: ccFilter ? null : [...bySource.values()].sort((a, b) => b.impressions - a.impressions),
+    releases: apps
+      .filter(a => a.store && (!appFilter || appFilter.has(a.id)))
+      .flatMap(a => releasesOf(a.id).filter(x => x.date >= from && x.date <= to).map(x => ({ app: a.id, name: a.name, version: x.version, date: x.date, key: bucketOf(x.date, group) })))
+      .sort((a, b) => a.date.localeCompare(b.date)),
     ads: {
       byNetwork: sortSlices(slices.byNetwork), byUnit: sortSlices(slices.byUnit),
       byFormat: sortSlices(slices.byFormat), byPlatform: sortSlices(slices.byPlatform),
