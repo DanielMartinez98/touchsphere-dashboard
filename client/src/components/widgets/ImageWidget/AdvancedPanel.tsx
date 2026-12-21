@@ -309,7 +309,12 @@ export default function AdvancedPanel({
               value={params.steps}
               onChange={steps => onChange({ steps })}
               min={LIMITS.steps.min} max={LIMITS.steps.max} step={1}
-              auto={`Auto — ${qualitySteps} from Quality`}
+              // A distilled style takes its steps from the model, not the
+              // Quality row: "26 from Quality" over Krea 2 Turbo's 8 invited
+              // typing 26 in, which is three times slower and no better.
+              auto={defaults && !defaults.qualityApplies
+                ? `Auto — ${defaults.steps} from this style`
+                : `Auto — ${qualitySteps} from Quality`}
               ariaLabel="Sampling steps"
             />
           </div>
@@ -333,10 +338,17 @@ export default function AdvancedPanel({
                 auto={defaults ? `Auto — ${defaults.cfg} from this style` : 'Auto'}
                 ariaLabel="Guidance scale"
               />
-              <span className="text-[11px] text-white/25 leading-snug">
-                How hard the model is pushed toward the prompt. Too high burns the
-                image; turbo LoRAs usually want 1–2.
-              </span>
+              {defaults?.cfgFixed ? (
+                <span className={`text-[11px] leading-snug ${params.cfg > 1 ? 'text-amber-300/80' : 'text-white/25'}`}>
+                  This model is distilled to run at 1 with no negative prompt. Anything
+                  higher burns the picture and takes twice as long, so leave it on Auto.
+                </span>
+              ) : (
+                <span className="text-[11px] text-white/25 leading-snug">
+                  How hard the model is pushed toward the prompt. Too high burns the
+                  image; turbo LoRAs usually want 1–2.
+                </span>
+              )}
             </div>
           )}
 
@@ -345,6 +357,11 @@ export default function AdvancedPanel({
               flattening the graph for /prompt threw the switch away, and this
               puts it back. Offered for any style — a LoRA is a LoRA — but the
               auto-pick only knows which one belongs to the styles that say so. */}
+          {/* Only where a turbo LoRA belongs (Anima's), or where one was
+              already switched on and has to stay reachable to switch off: on
+              Krea, AniMos or Ideogram the Auto pick was Anima's LoRA, which
+              does not fit those models and spoils the picture. */}
+          {(defaults?.turboKnown || params.turbo) && (
           <div className="flex flex-col gap-2">
             <button
               type="button"
@@ -436,6 +453,7 @@ export default function AdvancedPanel({
               </>
             )}
           </div>
+          )}
 
           {/* ── Inpainting patch ──
               Only for a style that declares one (Anima's ControlNet-LLLite

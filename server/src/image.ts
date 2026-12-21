@@ -497,6 +497,8 @@ export interface ImageSettings {
   inpaintPatch?: string
   /** Krea 2 prompt rebalance as applied ("1, 1, … ×2"), or why it was not. */
   rebalance?: string
+  /** Ideogram's snapback, when it was bypassed because the edit was about the whole picture. */
+  snapback?: string
   /**
    * Why a masked edit on a style that HAS a patch ran without it: switched
    * off in Advanced, or the file was not on the box. Absent when it was used,
@@ -923,6 +925,8 @@ export interface ImageJob {
    * failed over an optional nudge.
    */
   rebalance: { weights: number[]; multiplier: number; renormalize: boolean } | null
+  /** False when buildGraph bypassed Ideogram's snapback for a whole-picture edit. */
+  snapback?: boolean
   rebalanceMissing?: boolean
   /**
    * The user switched the patch OFF — for this style (Draw → Advanced) or for
@@ -1537,7 +1541,7 @@ export function startImage(req: ImageRequest): ImageJob {
     // default. `??` and not `||` throughout, because an override of '' is a
     // real answer meaning "add nothing" and must not fall through to the
     // built-in it was set to switch off.
-    negative:  (req.negative ?? p.negative ?? (styleNegative(style) || DEFAULT_NEGATIVE))
+    negative:  (req.negative ?? p.negative ?? (styleNegative(style) ?? DEFAULT_NEGATIVE))
       .slice(0, limit),
     prefix:         (p.prefix ?? stylePrefixFor(style)).slice(0, limit),
     optimizations:  (p.optimizations ?? styleOptimizations(style)).slice(0, limit),
@@ -1860,6 +1864,7 @@ async function run(job: ImageJob): Promise<void> {
       bestPractices: styleImproverGuide(job.model),
       maxChars: promptLimit(job.model),
       length:   stylePromptLength(job.model),
+      prose:    stylePromptStyle(job.model) === 'prose',
     }, job.promptOption)
     job.improveMs += better.ms
     if (better.conversation) job.conversation.push(better.conversation)
@@ -3790,6 +3795,55 @@ const KREA2_IMPROVER_GUIDE =
   'is there. Text that should appear in the picture goes in double quotes exactly as it should read, with ' +
   'its role (sign, title).\n' + PROSE_CHARACTER_RULES
 
+/**
+ * The prose rules for a model that DOES sample a negative (Krea 2 Raw at
+ * cfg 3.5, AniMos and MOSS at cfg 3): the same rules, minus the claim that
+ * there is none. Writing a negation in the positive is still wrong — "no hat"
+ * draws a hat — but the reason is the encoder, and the negative is the
+ * dashboard's to fill.
+ */
+const PROSE_CHARACTER_RULES_WITH_NEGATIVE = PROSE_CHARACTER_RULES.replace(
+  'or anything about what you do NOT want (there is no negative prompt).',
+  'or anything about what you do NOT want — "no hat" draws a hat; the negative prompt is filled in for you.',
+)
+
+/**
+ * Krea 2 Raw: Turbo's page, with the two things that differ said plainly —
+ * it samples a real negative at cfg 3.5, and it was trained up to 1k.
+ */
+const KREA2_RAW_IMPROVER_GUIDE =
+  'THIS MODEL: Krea 2 Raw (Krea, 12B), the undistilled base Krea 2 Turbo was made from. It reads its prompt ' +
+  'with Qwen3-VL 4B, a language model, and rewards concrete description over quality words; Krea\'s own docs ' +
+  'say long, detailed prompts give the best results. Write one paragraph of plain English sentences, never ' +
+  'tags, in this order: the medium and look first ("a 2D anime illustration with cel shading", "a 35mm film ' +
+  'photograph"), then the subject and exactly what they are doing, their appearance, the setting, the camera ' +
+  '(angle, distance, lens) and the light, naming textures and materials. It leans photographic, so a drawn ' +
+  'picture must say it is drawn, and say so first. Leave out "masterpiece", "best quality", "8k" and the ' +
+  'like, and never write "no X" in the prompt — it draws X; the negative prompt is filled in for you. Text ' +
+  'that should appear in the picture goes in double quotes exactly as it should read, with its role.\n' +
+  PROSE_CHARACTER_RULES_WITH_NEGATIVE
+
+/**
+ * AniMos v2a (kefallrain/AniMos-v2): a full anime fine-tune of MOSS-Image,
+ * reading through MOSS's own Qwen3.5 9B encoder, so MOSS's prompt book still
+ * says how it reads. What the card adds: it was trained on anime pictures
+ * progressively at 512, 768 and 1024, it works from a bare prompt ("1girl")
+ * as well as a long description, and its negative is empty or "nsfw". So the
+ * page asks for a medium-length paragraph rather than MOSS's long caption, and
+ * names Danbooru-style character names as understood.
+ */
+const ANIMOS_IMPROVER_GUIDE =
+  'THIS MODEL: AniMos v2a, an anime fine-tune of MOSS-Image (5B). It reads its prompt with Qwen3.5 9B, a ' +
+  'language model, and was trained on anime art, so it already draws in an anime style: do not spend words ' +
+  'on "anime style", quality or resolution. It works from a short prompt as well as a long one; write one ' +
+  'clear paragraph of plain English sentences of moderate length rather than a long caption, in this order: ' +
+  'the character and what they are doing, their outfit, the setting, the camera and framing, the light. ' +
+  'Booru tags are understood too: keep any tags the user typed, near the front, in the order count, ' +
+  'character, series, then the rest. Say each thing once and definitely, with no "or" and no "maybe", and ' +
+  'never write a negation ("no hat" draws a hat). It follows lighting and effect words strongly, so ask for ' +
+  'glows, auras, rim light or deep shadows only when the user did; otherwise plain, even light. Text that ' +
+  'should appear in the picture goes in double quotes exactly as it should read.\n' + PROSE_CHARACTER_RULES_WITH_NEGATIVE
+
 const FUSAL_IMPROVER_GUIDE =
   'THIS MODEL: Qwen-Image 2.1 with the FUSAL anime style LoRA. It was trained on prompts written in labelled ' +
   'sections, and it follows them best. Write the prompt in exactly this shape: the first line ' +
@@ -4011,7 +4065,7 @@ const BUILTIN_WORKFLOWS: Record<string, {
     // would cut them. Advanced → Steps still overrides.
     ignoresQuality: true,
     promptStyle: 'prose',
-    improverGuide: KREA2_IMPROVER_GUIDE.replace('Krea 2 Turbo', 'Krea 2 Raw'),
+    improverGuide: KREA2_RAW_IMPROVER_GUIDE,
     promptLength: { unit: 'words', target: [50, 200], max: 300 },
     // "Trained to generate up to 1k resolution" (krea-ai/krea-2 README).
     sideRange: [512, 1024],
@@ -4037,10 +4091,10 @@ const BUILTIN_WORKFLOWS: Record<string, {
     // (12/26/44) would quietly draw it worse. Advanced → Steps still overrides.
     ignoresQuality: true,
     promptStyle: 'prose',
-    // MOSS's encoder and MOSS's prompt book: a fine-tune changes what it
-    // draws, not how it reads.
-    improverGuide: MOSS_IMAGE_IMPROVER_GUIDE,
-    promptLength: { unit: 'words', target: [80, 250], max: 350 },
+    // MOSS's encoder, so MOSS's prompt book on how it reads, plus what the
+    // AniMos card says about what it draws: see ANIMOS_IMPROVER_GUIDE.
+    improverGuide: ANIMOS_IMPROVER_GUIDE,
+    promptLength: { unit: 'words', target: [50, 180], max: 300 },
     promptGuide:
       'Write plain English sentences describing the finished picture: medium and style first, then the ' +
       'subject and what it is doing, the setting, the light and the framing. Tags are understood too, so ' +
@@ -4334,10 +4388,19 @@ function stylePrefixes(style: string): { positive: string; negative: string } {
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.prefixes ?? none
 }
 
-/** The negative a style wants by default, or '' to fall back to DEFAULT_NEGATIVE. */
-function styleNegative(style: string): string {
-  if (!style.startsWith(WORKFLOW_PREFIX)) return ''
-  return withSafety(BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.negative ?? '')
+/**
+ * The negative a style wants by default, or null to fall back to
+ * DEFAULT_NEGATIVE. A published negative that the safety switch empties
+ * ("nsfw" alone, AniMos's) is '' — deliberately nothing — and NOT the house
+ * negative: with `||` the safety switch used to swap AniMos's card-specified
+ * one-word negative for "text, watermark, signature, blurry, lowres,
+ * deformed, extra limbs", which that model was never tuned against.
+ */
+function styleNegative(style: string): string | null {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return null
+  const own = BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.negative ?? ''
+  if (!own) return null
+  return withSafety(own)
 }
 
 // ── Safety tags ──────────────────────────────────────────────────────────────
@@ -4529,7 +4592,7 @@ export function styleImproverGuideDefault(style: string): string {
  * is empty for most of them and would read as "no negative at all".
  */
 export function styleNegativeFor(style: string): string {
-  return styleNegative(style) || DEFAULT_NEGATIVE
+  return styleNegative(style) ?? DEFAULT_NEGATIVE
 }
 
 /**
@@ -5010,6 +5073,16 @@ async function ensureSamplers(graph: ComfyGraph, job: ImageJob): Promise<void> {
   }
 }
 
+/**
+ * Whether an edit instruction is about the WHOLE picture rather than a part of
+ * it: time of day, light, weather, season, background, or the art style. Read
+ * by buildGraph to bypass Ideogram's snapback, which only suits local edits.
+ */
+export function wholeSceneEdit(prompt: string): boolean {
+  const p = prompt.toLowerCase()
+  return /\b(night|night-?time|daytime|sunset|sunrise|dawn|dusk|twilight|golden hour|lighting|relight|light(?:er|en)|dark(?:er|en)|brighter|moonlight|sunlight|weather|rain(?:y|ing)?|snow(?:y|ing)?|fog(?:gy)?|mist|storm|season|winter|summer|autumn|spring|background|backdrop|sky|scenery|setting|style|watercolou?r|oil painting|pixel art|sketch|photo(?:graph|realistic)?|realistic|cartoon|anime|ghibli|manga|colou?r grad\w*|tone|mood|atmosphere|whole|entire|everything|overall)\b/.test(p)
+}
+
 function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   // A `wf:` style brings its own whole graph (Anima, or one the user dropped in);
   // anything else is a checkpoint name patched into the default txt2img graph.
@@ -5195,6 +5268,24 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
       if (node.class_type !== 'ImageScale' || !Array.isArray(from) || from[0] !== loadId) continue
       if (job.width > 0) node.inputs['width'] = job.width
       if (job.height > 0) node.inputs['height'] = job.height
+    }
+    // Ideogram's snapback puts back every pixel the edit changed by less than
+    // its threshold. Right for "make the jacket red", wrong for an edit of the
+    // whole picture: a relight, night, weather, a new background or another
+    // art style shifts most pixels only a little, so the snapback restores a
+    // patchwork of them and the result comes back blotchy and half-edited.
+    // ComfyUI's own Ideogram notes say to bypass it for large-area edits;
+    // this does that when the instruction is about the whole scene.
+    if (wholeSceneEdit(job.prompt)) {
+      for (const node of Object.values(graph)) {
+        if (node.class_type !== 'SaveImage') continue
+        const from = node.inputs['images']
+        const src = Array.isArray(from) && typeof from[0] === 'string' ? graph[from[0]] : undefined
+        if (src?.class_type === 'Ideogram46Snapback' && Array.isArray(src.inputs['image'])) {
+          node.inputs['images'] = src.inputs['image']
+          job.snapback = false
+        }
+      }
     }
   } else if (sourceName) {
     const decodeId = findNode(graph, ['VAEDecode', 'VAEDecodeTiled'])
@@ -5661,6 +5752,7 @@ function renderedWith(job: ImageJob, graph: ComfyGraph, changed?: number | null)
     ...(job.rebalance
       ? { rebalance: `${job.rebalance.weights.join(', ')} ×${job.rebalance.multiplier}${job.rebalance.renormalize ? ', magnitude held' : ''}` }
       : job.rebalanceMissing ? { rebalance: 'off: the node is not installed on the image server' } : {}),
+    ...(job.snapback === false ? { snapback: 'skipped: the edit changes the whole picture, so nothing was put back' } : {}),
     ...(typeof changed === 'number' ? { changed } : {}),
     ...(job.seconds ? { seconds: job.seconds } : {}),
     ...(job.anim ? { anim: job.anim } : {}),
@@ -5691,6 +5783,13 @@ export interface StyleDefaults {
   sideRange?: [number, number]
   /** The style's conditioning can be rebalanced (Krea 2); Draw → Advanced shows the control. */
   rebalance?: boolean
+  /**
+   * Distilled to cfg 1 with NO negative to guide against (Krea 2 Turbo,
+   * Ideogram, Qwen-Image 2.1: a ConditioningZeroOut negative). Raising cfg
+   * there pushes away from an empty prompt, which burns the picture and
+   * doubles the time; the Advanced panel says so beside the control.
+   */
+  cfgFixed?: boolean
 }
 
 /**
@@ -5740,6 +5839,7 @@ export function styleDefaults(style: string): StyleDefaults {
     qualityApplies: fallback.qualityApplies,
     ...(styleSideRange(style) ? { sideRange: styleSideRange(style)! } : {}),
     ...(styleRebalances(style) ? { rebalance: true } : {}),
+    ...(n(inputs['cfg'], 0) === 1 && guidanceId === null && !styleUsesNegative(style) ? { cfgFixed: true } : {}),
   }
 }
 

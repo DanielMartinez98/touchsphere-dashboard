@@ -553,6 +553,14 @@ export interface StyleFacts {
   maxChars?: number
   /** How long a prompt this model reads well; told to the model and enforced. */
   length?: PromptLength
+  /**
+   * The model reads sentences (promptStyle 'prose'), not comma-separated tags.
+   * Decides how stripInvented() takes the rewrite apart: by sentence here, by
+   * tag otherwise. Splitting prose on commas made the first "tag" the whole
+   * opening sentence, and one mention of hair in it deleted the medium, the
+   * character and the series together.
+   */
+  prose?: boolean
 }
 
 /**
@@ -926,7 +934,7 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
     // ("red hair" for a black-haired character), or an artist tag — the
     // dashboard adds the series' creator from a table, and a made-up @ tag
     // would block the right one.
-    const cleaned = stripInvented(prompt, text)
+    const cleaned = stripInvented(prompt, text, style.prose)
     return give(cleaned !== prompt, cleaned, '')
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
@@ -985,7 +993,7 @@ export function missingWords(original: string, rewrite: string): string[] {
 /** An @artist tag as the model writes it: the @ and up to four name words. */
 const ARTIST_TAG = /@[a-z0-9_.'-]+(?: [a-z0-9_.'-]+){0,3}/gi
 
-export function stripInvented(original: string, rewrite: string): string {
+export function stripInvented(original: string, rewrite: string, prose = false): string {
   const o = original.toLowerCase()
   const saidLook = /\b(hair|eyes?|blonde?|brunette|redhead)\b/.test(o)
   const ownArtists = new Set((original.match(ARTIST_TAG) ?? []).map(a => a.trim().toLowerCase()))
@@ -994,6 +1002,7 @@ export function stripInvented(original: string, rewrite: string): string {
     .replace(/\[[a-z /]+\]/gi, ' ')
     // An artist the user did not type, wherever it sits in the text.
     .replace(ARTIST_TAG, a => (ownArtists.has(a.trim().toLowerCase()) ? a : ' '))
+  if (prose) return stripInventedProse(text, saidLook)
   const tags = text.split(',').map(t => t.trim().replace(/\s{2,}/g, ' ')).filter(Boolean)
   const seen = new Set<string>()
   const kept = tags.filter(t => {
@@ -1012,6 +1021,33 @@ export function stripInvented(original: string, rewrite: string): string {
     return true
   })
   return kept.join(', ').replace(/\s+,/g, ',').trim()
+}
+
+/**
+ * The prose half of stripInvented(). A sentence is the unit: one that is
+ * ABOUT hair or eye colour (a guessed colour beats the character's name and
+ * draws a stranger) is dropped, but never the opening sentence, which carries
+ * the medium, the character and the series, and never one that also does
+ * something else (an action, a place) — there only the colour words go.
+ * Commas are left alone: in a sentence they are punctuation, not separators.
+ */
+function stripInventedProse(text: string, saidLook: boolean): string {
+  const sentences = text.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean)
+  if (saidLook) return sentences.join(' ')
+  const LOOK = /\b(hair|eyes?)\b/i
+  const COLOUR = /\b(?:(?:light|dark|bright|pale|deep|vivid|soft|pastel|jet|platinum|strawberry|dirty)[\s-])?(?:pink|red|crimson|scarlet|orange|blonde?|golden|yellow|green|emerald|teal|cyan|turquoise|blue|azure|navy|indigo|violet|purple|lavender|magenta|brown|chestnut|auburn|hazel|amber|black|raven|grey|gray|silver|white|platinum)(?:[\s-]coloured|[\s-]colored)?\b/gi
+  const kept: string[] = []
+  sentences.forEach((sen, i) => {
+    if (!LOOK.test(sen)) { kept.push(sen); return }
+    // Mostly about the look: the hair or eye words plus colours and styling.
+    const words = sen.split(/\s+/).length
+    const aboutLook = (sen.match(/\b(hair|eyes?|ponytail|bangs|fringe|twintails|bun|braids?|colou?red|styled|framing|has|her|his|their|and|with|in|a|the|short|long|shoulder-length|spiky|straight|wavy)\b/gi) ?? []).length +
+      (sen.match(COLOUR) ?? []).length
+    if (i > 0 && aboutLook / words > 0.55) return
+    // Keep the sentence, take only the colour off the hair and eyes.
+    kept.push(sen.replace(new RegExp(`${COLOUR.source}(?=[\\s-]+(?:[a-z-]+\\s+){0,2}(?:hair|eyes?)\\b)`, 'gi'), '').replace(/\s{2,}/g, ' ').replace(/\s+([,.])/g, '$1'))
+  })
+  return kept.join(' ').trim()
 }
 
 /** The model composeRedrawPrompt() will use. */
