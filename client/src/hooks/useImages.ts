@@ -472,6 +472,8 @@ export interface StyleDefaults {
   sideRange?: [number, number]
   /** The style's conditioning can be rebalanced (Krea 2). */
   rebalance?: boolean
+  /** Distilled to cfg 1 with no negative (Krea 2 Turbo, Ideogram): raising cfg burns it. */
+  cfgFixed?: boolean
   /** Whether the box has the rebalance node, and its named profiles. Filled in from the params response. */
   rebalanceInfo?: RebalanceInfo | null
 }

@@ -95,6 +95,7 @@ async function main(): Promise<void> {
   process.env['COMFYUI_URL'] = `http://127.0.0.1:${port}`
 
   const image = await import('../src/image')
+  const prompter = await import('../src/image-prompt')
   const src = image.addUploadedImage(png(640, 960), 'test picture')
 
   const render = async (opts: Record<string, unknown>): Promise<Graph> => {
@@ -256,6 +257,47 @@ async function main(): Promise<void> {
       gone.length === 2 && gone.includes('nodes/Ideogram4Scheduler') && gone.includes('nodes/Ideogram46Snapback'), JSON.stringify(gone))
     check('other styles are not touched', (await image.missingFiles(image.styleNeeds('wf:krea-2-turbo'))).length === 0)
     absentNodes.clear()
+  }
+  check('snapback kept for a local edit', one(g, 'SaveImage')['images']?.toString().startsWith(
+    Object.entries(g).find(([, n]) => n.class_type === 'Ideogram46Snapback')![0]))
+  g = await render({ prompt: 'Make it night with rain.', model: 'wf:ideogram-4.6-edit', source: src.id, seed: 7 })
+  {
+    const dec = Object.entries(g).find(([, n]) => n.class_type === 'VAEDecode')![0]
+    check('snapback bypassed for a whole-picture edit', (one(g, 'SaveImage')['images'] as [string])[0] === dec,
+      JSON.stringify(one(g, 'SaveImage')['images']))
+  }
+
+  console.log('Settings that fit each model (2026-12-21)')
+  {
+    const d = image.styleDefaults('wf:krea-2-turbo')
+    check('Krea 2 Turbo: cfg marked fixed', d.cfgFixed === true)
+    check('Krea 2 Turbo: steps come from the style', d.steps === 8 && d.qualityApplies === false)
+    check('Krea 2 Turbo: no turbo LoRA offered', d.turboKnown === false)
+    check('Ideogram: cfg marked fixed', image.styleDefaults('wf:ideogram-4.6-edit').cfgFixed === true)
+    check('Krea 2 Raw and AniMos: cfg is theirs to tune', !image.styleDefaults('wf:krea-2-raw').cfgFixed
+      && !image.styleDefaults('wf:animos-v2a').cfgFixed)
+    fs.writeFileSync(path.join(cache, 'image-safety.json'), JSON.stringify({ safeTags: false }))
+    check('AniMos with safety tags off: empty negative, not the house one', image.styleNegativeFor('wf:animos-v2a') === '',
+      image.styleNegativeFor('wf:animos-v2a'))
+    g = await render({ prompt: 'x', model: 'wf:animos-v2a' })
+    const s2 = one(g, 'KSampler')
+    check('…and the graph gets it empty', g[(s2['negative'] as [string])[0]]!.inputs['text'] === '',
+      String(g[(s2['negative'] as [string])[0]]!.inputs['text']))
+    fs.rmSync(path.join(cache, 'image-safety.json'))
+    check('Krea 2 Raw guide does not claim there is no negative', !image.styleImproverGuideDefault('wf:krea-2-raw').includes('no negative prompt'))
+    check('AniMos has its own guide', image.styleImproverGuideDefault('wf:animos-v2a').includes('AniMos'))
+  }
+
+  console.log('Improver keeps the opening of a prose prompt')
+  {
+    const rewrite = 'An anime illustration in the official style of Naruto: Sakura Haruno from Naruto. Sakura Haruno has ' +
+      'pink hair styled in a high ponytail and green eyes. She wears her standard ninja attire, consisting of a pink ' +
+      'outfit. She stands ready, her pink hair blowing, in a ruined section of Konoha.'
+    const out = prompter.stripInvented('sakura haruno', rewrite, true)
+    check('opening sentence kept', out.startsWith('An anime illustration in the official style of Naruto: Sakura Haruno'), out)
+    check('the guessed-colour sentence dropped', !out.includes('green eyes'), out)
+    check('the action sentence kept, colour taken off the hair', out.includes('her hair blowing') && out.includes('Konoha'), out)
+    check('tags still filtered by tag', prompter.stripInvented('sakura', '1girl, haruno sakura, pink hair, smile') === '1girl, haruno sakura, smile')
   }
 
   console.log(`\n${passed} passed, ${failed} failed`)
