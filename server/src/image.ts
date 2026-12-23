@@ -4288,6 +4288,33 @@ const BUILTIN_WORKFLOWS: Record<string, {
     supersedes: 'waiIllustriousSDXL_v160.safetensors',
     needs: ['checkpoints/waiIllustriousSDXL_v160.safetensors'],
   },
+  'noobai-xl-vpred-v1': {
+    label: 'NoobAI XL v-pred 1.0',
+    // Re-added 2026-12-23 so it can be tried beside the newer anime models.
+    // The v-prediction release, which comparisons rank above the epsilon one
+    // for colour, contrast and lighting. Card: Euler (other samplers "will not
+    // work properly"), CFG 4-5, 28-35 steps.
+    graph: sdxlAnimeGraph('NoobAI-XL-Vpred-v1.0.safetensors', 30, 4.5, 'euler', 'normal', true),
+    prefixes: {
+      positive: 'masterpiece, best quality, newest, absurdres, highres, safe, ',
+      negative: '',
+    },
+    negative: 'nsfw, worst quality, old, early, low quality, lowres, signature, ' +
+      'username, logo, bad hands, mutated hands, mammal, anthro, furry, ' +
+      'ambiguous form, feral, semi-anthro',
+    promptStyle: 'tags',
+    improverGuide: ILLUSTRIOUS_IMPROVER_GUIDE,
+    promptGuide:
+      'Write lowercase Danbooru tags separated by commas, never sentences. Lead with the ' +
+      'subject count and framing (1girl, solo, upper body), then — for a named character — ' +
+      'its booru tag AND its series, with spaces and any brackets escaped (haruno sakura, ' +
+      'naruto \\(series\\)), ' +
+      'then appearance, clothing, pose, expression, background and lighting tags. An ' +
+      'artist tag written as "by <artist>" steers the style hard. The quality ladder is ' +
+      'already prepended for you, so do not repeat masterpiece or best quality.',
+    supersedes: 'NoobAI-XL-Vpred-v1.0.safetensors',
+    needs: ['checkpoints/NoobAI-XL-Vpred-v1.0.safetensors'],
+  },
   'anima-aesthetic-v1-1': {
     label: 'Anima Aesthetic v1.1',
     promptStyle: 'mixed',
