@@ -35,6 +35,8 @@ const FILES = [
   'krea2_raw_fp8_scaled.safetensors',
   'animos_v2a_int8_convrot_bf16attn.safetensors', 'qwen3.5_9b_w4a8_gptq.safetensors', 'flux2-vae_small.safetensors',
   'ideogram_4.6_int8_convrot.safetensors', 'qwen3vl_8b_int8_convrot.safetensors', 'flux2-vae.safetensors',
+  'Anima-Gem-3.8B-v1.safetensors', 'Anima-3.8B-v1.1.safetensors', 'qwen35_4b.safetensors', 'qwen_3_06b_base.safetensors',
+  'NoobAI-XL-Vpred-v1.0.safetensors',
 ]
 
 function fake(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -48,7 +50,8 @@ function fake(req: http.IncomingMessage, res: http.ServerResponse): void {
       if (absentNodes.has(cls)) return json({})
       return json({ [cls]: { input: { required: {
         unet_name: [FILES], clip_name: [FILES], vae_name: [FILES],
-        sampler_name: [['euler', 'uni_pc', 'dpmpp_2m']], scheduler: [['simple', 'normal', 'beta']],
+        sampler_name: [['euler', 'uni_pc', 'dpmpp_2m', 'res_multistep']], scheduler: [['simple', 'normal', 'beta']],
+        ckpt_name: [FILES],
       } } } })
     }
     if (url.startsWith('/upload/image')) return json({ name: 'src.png', subfolder: '', type: 'input' })
@@ -287,6 +290,43 @@ async function main(): Promise<void> {
     check('Krea 2 Raw guide does not claim there is no negative', !image.styleImproverGuideDefault('wf:krea-2-raw').includes('no negative prompt'))
     check('AniMos has its own guide', image.styleImproverGuideDefault('wf:animos-v2a').includes('AniMos'))
   }
+
+  console.log('Anima 3.8B family')
+  {
+    g = await render({ prompt: 'rebecca \\(one piece\\), one piece, 1girl', model: 'wf:anima-gem-3.8b', seed: 7, width: 768, height: 1152 })
+    const ks = one(g, 'KSampler')
+    const posN = g[(ks['positive'] as [string])[0]]!
+    const negN = g[(ks['negative'] as [string])[0]]!
+    check('Gem: prompt in an Anima38BV2Prompt', posN.class_type === 'Anima38BV2Prompt' && String(posN.inputs['prompt']).includes('rebecca'),
+      JSON.stringify(posN))
+    check('Gem: its own negative in the other prompt node', negN !== posN && String(negN.inputs['prompt']).includes('worst quality'),
+      JSON.stringify(negN.inputs))
+    check('Gem: cfg 5, res_multistep/beta (steps follow the quality preset)', ks['cfg'] === 5
+      && ks['sampler_name'] === 'res_multistep' && ks['scheduler'] === 'beta', JSON.stringify(ks))
+    check('Gem: model and 4B encoder', one(g, 'Anima38BV2Loader')['model_name'] === 'Anima-Gem-3.8B-v1.safetensors'
+      && one(g, 'AnimaQwen35Loader')['qwen35_model'] === 'qwen35_4b.safetensors')
+    check('Gem: portrait latent', Number(one(g, 'EmptySD3LatentImage')['height']) > Number(one(g, 'EmptySD3LatentImage')['width']))
+    g = await render({ prompt: 'x', model: 'wf:anima-3.8b-v1-1' })
+    const k2 = one(g, 'KSampler')
+    const p2 = String(g[(k2['positive'] as [string])[0]]!.inputs['prompt'])
+    check('3.8B v1.1: cfg 6, its year tags', k2['cfg'] === 6 && p2.includes('year 2025'), p2)
+    g = await render({ prompt: 'x', model: 'wf:anima-gem-3.8b', source: src.id, denoise: 0.65 })
+    check('Gem redraw encodes the source with the Qwen-Image VAE', of(g, 'VAEEncode').length === 1
+      && one(g, 'KSampler')['latent_image'] !== undefined)
+    const miss = await image.missingFiles(['nodes/Anima38BV2Loader'])
+    check('the node pack counts as installed when ComfyUI knows it', miss.length === 0, JSON.stringify(miss))
+    absentNodes.add('Anima38BV2Loader')
+    const miss2 = await image.missingFiles(['nodes/Anima38BV2Loader'])
+    check('and as missing when it does not', miss2.length === 1, JSON.stringify(miss2))
+    absentNodes.delete('Anima38BV2Loader')
+  }
+
+  console.log('NoobAI XL v-pred')
+  g = await render({ prompt: 'x', model: 'wf:noobai-xl-vpred-v1' })
+  check('v_prediction with zsnr in front of the sampler', one(g, 'ModelSamplingDiscrete')['sampling'] === 'v_prediction'
+    && one(g, 'ModelSamplingDiscrete')['zsnr'] === true)
+  check('cfg 4.5, euler', one(g, 'KSampler')['cfg'] === 4.5
+    && one(g, 'KSampler')['sampler_name'] === 'euler')
 
   console.log('Improver keeps the opening of a prose prompt')
   {
