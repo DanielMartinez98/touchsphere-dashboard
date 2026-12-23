@@ -18,6 +18,7 @@ text_encoders|qwen_3_06b_base.safetensors|circlestone-labs/Anima/split_files/tex
 vae|qwen_image_vae.safetensors|circlestone-labs/Anima/split_files/vae/qwen_image_vae.safetensors
 diffusion_models|anima-aesthetic-v1.1.safetensors|circlestone-labs/Anima/split_files/diffusion_models/anima-aesthetic-v1.1.safetensors
 diffusion_models|anima-turbo-v1.1.safetensors|circlestone-labs/Anima/split_files/diffusion_models/anima-turbo-v1.1.safetensors
+diffusion_models|anima-turbo-v1.2.safetensors|circlestone-labs/Anima/split_files/diffusion_models/anima-turbo-v1.2.safetensors
 model_patches|anima-lllite-inpainting-v2.safetensors|Comfy-Org/Anima-LLLite/model_patches/anima-lllite-inpainting-v2.safetensors
 upscale_models|4x-UltraSharpV2.safetensors|Kim2091/UltraSharpV2/4x-UltraSharpV2.safetensors
 controlnet|controlnet-union-sdxl-1.0-promax.safetensors|xinsir/controlnet-union-sdxl-1.0/diffusion_pytorch_model_promax.safetensors
