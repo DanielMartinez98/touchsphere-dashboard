@@ -2346,6 +2346,45 @@ function animaGraph(unet: string, steps: number, cfg: number, sampler = 'euler',
 }
 
 /**
+ * Anima 3.8B (lylogummy) and the Anima-Gem 3.8B merge built on it (aivv73),
+ * 2026-12-23. A 52-layer Anima that reads its prompt with TWO encoders, the
+ * usual Qwen-3 0.6B beside a Qwen3.5 4B "semantic" one, through the
+ * GumGum10/comfyui-anima-3-8B node pack (commit 381c13a; its requirements are
+ * already in the image, and it patches ComfyUI's Anima detection at start, so
+ * the pack must be in ComfyUI's custom_nodes and ComfyUI restarted once).
+ * Transcribed from the graphs measured on lokloComputer: Anima38BV2Loader for
+ * the model, AnimaQwen35Loader for the 4B encoder, and one Anima38BV2Prompt
+ * per side whose output 0 ("expanded") feeds the sampler. The prompt input is
+ * named `prompt`, which conditioningText() and the prompt writer already take.
+ * Same Qwen-Image VAE as every Anima, so img2img and masks find it through the
+ * VAEDecode's link as usual.
+ */
+function anima38Graph(model: string, steps: number, cfg: number, sampler: string, scheduler: string): ComfyGraph {
+  const prompt = (text: string) => ({
+    class_type: 'Anima38BV2Prompt',
+    inputs: { model: ['1', 0], native_clip: ['2', 0], qwen35_clip: ['3', 0], prompt: text },
+  })
+  return {
+    '1': { class_type: 'Anima38BV2Loader', inputs: { model_name: model } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen_3_06b_base.safetensors', type: 'stable_diffusion', device: 'default' } },
+    '3': { class_type: 'AnimaQwen35Loader', inputs: { qwen35_model: 'qwen35_4b.safetensors' } },
+    '4': prompt(''),
+    '5': prompt(''),
+    '6': { class_type: 'EmptySD3LatentImage', inputs: { width: 896, height: 1152, batch_size: 1 } },
+    '7': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps, cfg, sampler_name: sampler, scheduler, denoise: 1,
+        model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
+      },
+    },
+    '8': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+    '9': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['8', 0] } },
+    '10': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['9', 0] } },
+  }
+}
+
+/**
  * NetaYume Lumina v3.5 — an anime fine-tune of Lumina-Image-2.0 (Next-DiT).
  *
  * Transcribed from ComfyUI's own bundled `image_netayume_lumina_t2i` template,
@@ -3574,6 +3613,12 @@ const ANIMA_SHARED = [
   'text_encoders/qwen_3_06b_base.safetensors',
   'vae/qwen_image_vae.safetensors',
 ]
+/** What both 3.8B Anima styles need beyond the model file: the 4B encoder and the node pack. */
+const ANIMA38_SHARED = [
+  ...ANIMA_SHARED,
+  'text_encoders/qwen35_4b.safetensors',
+  'nodes/Anima38BV2Loader',
+]
 
 /**
  * Anima's own inpainting patch — the nearest thing to an "Anima Edit" there is
@@ -4372,6 +4417,42 @@ const BUILTIN_WORKFLOWS: Record<string, {
     ignoresQuality: true,
     needs: ['diffusion_models/anima-turbo-v1.2.safetensors', ...ANIMA_SHARED],
     inpaintPatch: ANIMA_INPAINT_PATCH,
+  },
+  /**
+   * Anima-Gem 3.8B v1 (aivv73, CircleStone non-commercial licence): a merge of
+   * Anima-Gem 2.9B v3, DeltaMix 3.8 and Anima 3.8B v1.1. Card: res_multistep
+   * with beta, 30 steps, cfg 5, bf16; tags first, then an optional
+   * "Description:" block; a minimal negative (never "text", which stops it
+   * drawing signs). Added 2026-12-23 to be tried beside the other Anima styles.
+   */
+  'anima-gem-3.8b': {
+    label: 'Anima-Gem 3.8B',
+    promptStyle: 'mixed',
+    improverGuide: ANIMA_PROMPT_GUIDE,
+    promptGuide: ANIMA_PROMPT_GUIDE,
+    prefixes: ANIMA_AES_PREFIX,
+    optimizations: ANIMA_OPTIMIZATIONS,
+    negative: 'nsfw, worst quality, low quality',
+    graph: anima38Graph('Anima-Gem-3.8B-v1.safetensors', 30, 5, 'res_multistep', 'beta'),
+    needs: ['diffusion_models/Anima-Gem-3.8B-v1.safetensors', ...ANIMA38_SHARED],
+  },
+  /**
+   * Anima 3.8B v1.1 (lylogummy), the 52-layer base Anima-Gem was merged from.
+   * Settings from its card's workflow_1.1.json: 40 steps at cfg 6, its own
+   * quality and year tags in front, its own negative (with `nsfw` first, as
+   * on every Anima here).
+   */
+  'anima-3.8b-v1-1': {
+    label: 'Anima 3.8B v1.1',
+    promptStyle: 'mixed',
+    improverGuide: ANIMA_PROMPT_GUIDE,
+    promptGuide: ANIMA_PROMPT_GUIDE,
+    prefixes: { positive: 'highres, best quality, masterpiece, score_9, newest, year 2025, year 2024, safe, ', negative: '' },
+    optimizations: ANIMA_OPTIMIZATIONS,
+    negative: 'nsfw, score_1, score_2, score_3, worst quality, lowres, bad quality, very displeasing, ' +
+      'displeasing, jpeg artifacts, blurry, artist name, signature, watermark',
+    graph: anima38Graph('Anima-3.8B-v1.1.safetensors', 40, 6, 'res_multistep', 'beta'),
+    needs: ['diffusion_models/Anima-3.8B-v1.1.safetensors', ...ANIMA38_SHARED],
   },
   /**
    * Anima 2.9B preview v1 — a COMMUNITY expansion of Anima, not a circlestone
