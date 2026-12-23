@@ -324,6 +324,7 @@ for m in json.load(sys.stdin).get("models", []): print(m["name"])' 2>/dev/null |
     "model_patches/anima-lllite-inpainting-v2.safetensors|https://huggingface.co/Comfy-Org/Anima-LLLite/resolve/main/model_patches/anima-lllite-inpainting-v2.safetensors|0.1"
     # WAI-Illustrious is on Civitai, not Hugging Face; this version downloads without a token.
     "checkpoints/waiIllustriousSDXL_v160.safetensors|https://civitai.com/api/download/models/2514310?fileId=2402203|6.8"
+    "checkpoints/NoobAI-XL-Vpred-v1.0.safetensors|https://huggingface.co/Laxhar/noobai-XL-Vpred-1.0/resolve/main/NoobAI-XL-Vpred-v1.0.safetensors|6.9"
     "controlnet/controlnet-union-sdxl-1.0-promax.safetensors|https://huggingface.co/xinsir/controlnet-union-sdxl-1.0/resolve/main/diffusion_pytorch_model_promax.safetensors|2.5"
     "upscale_models/4x-UltraSharpV2.safetensors|https://huggingface.co/Kim2091/UltraSharpV2/resolve/main/4x-UltraSharpV2.safetensors|0.1"
   )

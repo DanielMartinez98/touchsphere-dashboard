@@ -23,6 +23,7 @@ model_patches|anima-lllite-inpainting-v2.safetensors|Comfy-Org/Anima-LLLite/mode
 upscale_models|4x-UltraSharpV2.safetensors|Kim2091/UltraSharpV2/4x-UltraSharpV2.safetensors
 controlnet|controlnet-union-sdxl-1.0-promax.safetensors|xinsir/controlnet-union-sdxl-1.0/diffusion_pytorch_model_promax.safetensors
 checkpoints|waiIllustriousSDXL_v160.safetensors|https://civitai.com/api/download/models/2514310?fileId=2402203
+checkpoints|NoobAI-XL-Vpred-v1.0.safetensors|Laxhar/noobai-XL-Vpred-1.0/NoobAI-XL-Vpred-v1.0.safetensors
 diffusion_models|qwen_image_2.1_int8_convrot.safetensors|Comfy-Org/Qwen-Image-2.1/diffusion_models/qwen_image_2.1_int8_convrot.safetensors
 text_encoders|qwen3vl_8b_int8_convrot.safetensors|Comfy-Org/Qwen-Image-2.1/text_encoders/qwen3vl_8b_int8_convrot.safetensors
 vae|qwen_image_2.1_vae_bf16.safetensors|Comfy-Org/Qwen-Image-2.1/vae/qwen_image_2.1_vae_bf16.safetensors
