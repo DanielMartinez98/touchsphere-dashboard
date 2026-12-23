@@ -318,6 +318,7 @@ for m in json.load(sys.stdin).get("models", []): print(m["name"])' 2>/dev/null |
   ANIME_FILES=(
     "diffusion_models/anima-aesthetic-v1.1.safetensors|https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-aesthetic-v1.1.safetensors|3.9"
     "diffusion_models/anima-turbo-v1.1.safetensors|https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-turbo-v1.1.safetensors|3.9"
+    "diffusion_models/anima-turbo-v1.2.safetensors|https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-turbo-v1.2.safetensors|3.9"
     "text_encoders/qwen_3_06b_base.safetensors|https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/text_encoders/qwen_3_06b_base.safetensors|1.2"
     "vae/qwen_image_vae.safetensors|https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors|0.3"
     "model_patches/anima-lllite-inpainting-v2.safetensors|https://huggingface.co/Comfy-Org/Anima-LLLite/resolve/main/model_patches/anima-lllite-inpainting-v2.safetensors|0.1"

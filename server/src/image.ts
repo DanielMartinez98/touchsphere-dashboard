@@ -3327,6 +3327,8 @@ const ANIMA_NEGATIVE =
 
 /** The aesthetic fine-tune's pair: same idea, no score tags on either side. */
 const ANIMA_AES_PREFIX = { positive: 'masterpiece, best quality, safe, ', negative: '' }
+/** Turbo v1.2's card: no quality tags ("unless they improve a specific prompt"); `safe` stays for the kiosk. */
+const ANIMA_TURBO12_PREFIX = { positive: 'safe, ', negative: '' }
 const ANIMA_AES_NEGATIVE =
   'nsfw, worst quality, low quality, artist name, blurry, jpeg artifacts, chromatic aberration'
 
@@ -4320,6 +4322,28 @@ const BUILTIN_WORKFLOWS: Record<string, {
     graph: animaGraph('anima-turbo-v1.1.safetensors', 10, 1),
     ignoresQuality: true,
     needs: ['diffusion_models/anima-turbo-v1.1.safetensors', ...ANIMA_SHARED],
+    inpaintPatch: ANIMA_INPAINT_PATCH,
+  },
+  /**
+   * Anima Turbo v1.2 (circlestone-labs, 2026-12-01), beside v1.1 rather than
+   * replacing it so the two can be compared. Same graph, encoder and VAE; the
+   * card's numbers are 8 steps at cfg 1 with euler (euler_ancestral for a
+   * softer look), and it asks for NO quality tags because the model already
+   * leans detailed and 2.5D — so the prefix keeps only the safety tag. The card
+   * also says it "responds strongly to 'anime coloring'" for a flatter look.
+   * The b variant (v1.2b, flatter, better with style LoRAs) is not added.
+   */
+  'anima-turbo-v1-2': {
+    label: 'Anima Turbo v1.2',
+    promptStyle: 'mixed',
+    improverGuide: ANIMA_PROMPT_GUIDE,
+    promptGuide: ANIMA_PROMPT_GUIDE,
+    prefixes: ANIMA_TURBO12_PREFIX,
+    optimizations: ANIMA_OPTIMIZATIONS,
+    negative: ANIMA_NEGATIVE,
+    graph: animaGraph('anima-turbo-v1.2.safetensors', 8, 1),
+    ignoresQuality: true,
+    needs: ['diffusion_models/anima-turbo-v1.2.safetensors', ...ANIMA_SHARED],
     inpaintPatch: ANIMA_INPAINT_PATCH,
   },
   /**
