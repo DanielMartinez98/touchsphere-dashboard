@@ -52,6 +52,21 @@ export default function MaskEditor({ source, initial, canFind, onDone, onClose }
   const imgRef    = useRef<HTMLImageElement | null>(null)
   const maskRef   = useRef<HTMLCanvasElement | null>(null)
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null)
+  // The largest box of the picture's shape that the stage holds. Measured, since
+  // the stage shrinks when the on-screen keyboard comes up for the find field.
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const [fit, setFit] = useState<{ width: number; height: number } | null>(null)
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el || !natural) return
+    const measure = () => {
+      const k = Math.min(el.clientWidth / natural.w, el.clientHeight / natural.h)
+      setFit({ width: Math.floor(natural.w * k), height: Math.floor(natural.h * k) })
+    }
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [natural])
   const [tool, setTool]       = useState<'paint' | 'erase'>('paint')
   const [brush, setBrush]     = useState('medium')
   const [what, setWhat]       = useState('')
@@ -237,31 +252,34 @@ export default function MaskEditor({ source, initial, canFind, onDone, onClose }
     // the find field out from under it — you typed blind. Padding the column
     // by the board's height puts the tools row on the board's top edge and
     // lets the picture shrink to what is left.
-    <div className="fixed inset-0 z-[9450] bg-black/95 flex flex-col text-white kb-room">
-      {/* Header */}
-      <div className="flex items-center gap-3 px-4 pt-3 pb-2 shrink-0">
+    <div className="fixed inset-0 z-[9450] bg-[#08080b] text-white kb-room
+                    grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto]
+                    lg:grid-cols-[minmax(0,1fr)_400px] lg:grid-rows-[auto_minmax(0,1fr)]">
+      {/* Header. On a computer it tops the column of tools beside the picture. */}
+      <div className="flex items-start gap-3 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-3 lg:col-start-2 lg:row-start-1 lg:border-l lg:border-hairline">
         <div className="min-w-0 flex-1">
-          <div className="text-[11px] uppercase tracking-widest text-pink-300/80 font-semibold">
-            Mark the part to change
-          </div>
-          <div className="text-[13px] text-white/50 truncate">{source.prompt}</div>
+          <h3 className="text-[17px] font-semibold">What part should change?</h3>
+          <p className="text-[14px] text-white/55 leading-snug mt-0.5">
+            {canFind ? 'Name it and it gets marked for you, or paint over it.' : 'Paint over it with your finger.'}
+          </p>
         </div>
         <button
           type="button"
           onClick={onClose}
           aria-label="Close"
-          className="w-11 h-11 rounded-full bg-white/10 border border-hairline flex items-center justify-center
-                     text-white/70 active:scale-90 active:bg-white/20"
+          className="w-12 h-12 shrink-0 rounded-full bg-white/10 border border-hairline flex items-center justify-center
+                     text-white/80 active:scale-90 active:bg-white/20"
         >
-          <X size={18} />
+          <X size={20} />
         </button>
       </div>
 
-      {/* The picture with the mask over it. The frame is sized to fit; the
-          canvas is positioned over the image exactly (both are object-contain
-          in the same box, so they share the same rectangle). */}
-      <div className="relative flex-1 min-h-0 mx-3 flex items-center justify-center">
-        <div className="relative max-w-full max-h-full" style={{ aspectRatio: natural ? `${natural.w} / ${natural.h}` : undefined }}>
+      {/* The picture with the mask over it. The box is measured to fit the
+          stage at the picture's own shape, small pictures enlarged, and the
+          image and the canvas both fill it, so they share one rectangle. */}
+      <div ref={stageRef}
+        className="relative min-w-0 min-h-0 mx-3 flex items-center justify-center lg:m-4 lg:row-span-2 lg:row-start-1 lg:col-start-1">
+        <div className="relative" style={fit ?? undefined}>
           <img
             ref={imgRef}
             src={source.url}
@@ -269,7 +287,7 @@ export default function MaskEditor({ source, initial, canFind, onDone, onClose }
             crossOrigin="anonymous"
             onLoad={onImageLoad}
             draggable={false}
-            className="block max-w-full max-h-[calc(100dvh-230px-var(--ts-keyboard-h,0px))] select-none"
+            className={fit ? 'block w-full h-full select-none' : 'block max-w-full max-h-full opacity-0'}
           />
           <canvas
             ref={maskRef}
@@ -295,31 +313,21 @@ export default function MaskEditor({ source, initial, canFind, onDone, onClose }
       </div>
 
       {/* Tools */}
-      <div className="shrink-0 px-3 pb-3 pt-2 flex flex-col gap-2">
-        {error && (
-          <div className="text-[12px] text-red-300 leading-snug px-1">{error}</div>
-        )}
-        {found && !error && (
-          <div className="text-[12px] text-white/50 leading-snug px-1">
-            Found <span className="text-white">{found.what}</span> · {Math.round(found.coverage * 100)}% of the picture.
-            Touch it up with the brush if the outline isn't quite right.
-          </div>
-        )}
-
+      <div className="px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] flex flex-col gap-3 lg:col-start-2 lg:row-start-2 lg:border-l lg:border-hairline">
         {canFind && (
           <div className="flex items-center gap-2">
             <TouchInput
               value={what}
               onChange={setWhat}
-              placeholder='"the hat", or "box: her torso - the face"'
-              ariaLabel="What to find"
-              className="flex-1 h-12 rounded-xl bg-white/10 border border-hairline px-3 text-[15px]"
+              placeholder="the hat"
+              ariaLabel="Name the part to find"
+              className="flex-1 min-w-0 h-12 rounded-xl bg-white/10 border border-hairline px-4 text-[15px] placeholder:text-white/40"
             />
             <button
               type="button"
               onClick={find}
               disabled={!what.trim() || finding}
-              className="h-12 px-4 rounded-xl bg-pink-500/25 border border-pink-400/40 text-white text-[14px]
+              className="h-12 px-4 rounded-xl bg-pink-500/25 border border-pink-400/45 text-white text-[14px]
                          font-semibold flex items-center gap-2 disabled:opacity-40 active:scale-95"
             >
               {finding ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />}
@@ -327,64 +335,68 @@ export default function MaskEditor({ source, initial, canFind, onDone, onClose }
             </button>
           </div>
         )}
+        {error ? (
+          <div role="alert" className="text-[14px] text-red-300 leading-snug">{error}</div>
+        ) : found ? (
+          <div className="text-[14px] text-white/65 leading-snug">
+            Found <span className="text-white">{found.what}</span>, {Math.round(found.coverage * 100)}% of the picture.
+            Fix the edges with the brush if you need to.
+          </div>
+        ) : canFind && (
+          <div className="text-[13px] text-white/50 leading-snug">
+            For an area, write “box: her torso”. Take something out with a minus: “the woman - the face”.
+          </div>
+        )}
 
-        <div className="flex items-center gap-2">
-          <div className="flex rounded-xl overflow-hidden border border-hairline">
+        <div className="flex gap-2 lg:mt-2">
+          {([['paint', 'Paint', <Brush key="p" size={17} />], ['erase', 'Erase', <Eraser key="e" size={17} />]] as const).map(([id, label, icon]) => (
             <button
+              key={id}
               type="button"
-              onClick={() => setTool('paint')}
-              className={`h-12 px-3 flex items-center gap-1.5 text-[13px] font-semibold ${
-                tool === 'paint' ? 'bg-white/20 text-white' : 'bg-white/5 text-white/50'}`}
+              aria-pressed={tool === id}
+              onClick={() => setTool(id)}
+              className={`flex-1 h-12 rounded-xl flex items-center justify-center gap-2 text-[14px] font-semibold border ${
+                tool === id ? 'bg-pink-500/25 text-white border-pink-400/45' : 'bg-white/5 text-white/65 border-transparent'}`}
             >
-              <Brush size={15} /> Paint
+              {icon}{label}
             </button>
-            <button
-              type="button"
-              onClick={() => setTool('erase')}
-              className={`h-12 px-3 flex items-center gap-1.5 text-[13px] font-semibold ${
-                tool === 'erase' ? 'bg-white/20 text-white' : 'bg-white/5 text-white/50'}`}
-            >
-              <Eraser size={15} /> Erase
-            </button>
-          </div>
-          <div className="flex gap-1.5 flex-1">
-            {BRUSHES.map(b => (
-              <button
-                key={b.id}
-                type="button"
-                onClick={() => setBrush(b.id)}
-                className={`flex-1 h-12 rounded-xl text-[12px] font-semibold flex items-center justify-center gap-1.5 ${
-                  brush === b.id ? 'bg-white/20 text-white border border-white/25' : 'bg-white/5 text-white/45 border border-transparent'}`}
-              >
-                <span
-                  className="rounded-full bg-current"
-                  style={{ width: Math.max(6, b.px / 5), height: Math.max(6, b.px / 5) }}
-                />
-                {b.label}
-              </button>
-            ))}
-          </div>
+          ))}
           <button
             type="button"
             onClick={clear}
             disabled={!marked}
-            aria-label="Clear the mask"
-            className="w-12 h-12 rounded-xl bg-white/5 border border-hairline flex items-center justify-center
-                       text-white/60 disabled:opacity-30 active:scale-90 active:bg-red-500/40"
+            className="flex-1 h-12 rounded-xl bg-white/5 flex items-center justify-center gap-2 text-[14px] font-semibold
+                       text-white/65 disabled:opacity-35 active:scale-95"
           >
-            <Trash2 size={16} />
+            <Trash2 size={16} />Clear
           </button>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="w-12 shrink-0 text-[14px] text-white/65 font-semibold">Brush</span>
+          {BRUSHES.map(b => (
+            <button
+              key={b.id}
+              type="button"
+              aria-pressed={brush === b.id}
+              onClick={() => setBrush(b.id)}
+              className={`flex-1 min-w-0 h-12 rounded-xl text-[14px] font-semibold flex items-center justify-center gap-2 border ${
+                brush === b.id ? 'bg-white/20 text-white border-white/25' : 'bg-white/5 text-white/65 border-transparent'}`}
+            >
+              <span className="shrink-0 rounded-full bg-current" style={{ width: Math.max(6, b.px / 5), height: Math.max(6, b.px / 5) }} />
+              {b.label}
+            </button>
+          ))}
         </div>
 
         <button
           type="button"
           onClick={done}
           disabled={!marked || saving}
-          className="h-14 rounded-2xl bg-pink-500 text-white text-[16px] font-bold flex items-center justify-center gap-2
-                     disabled:opacity-40 active:scale-[0.98]"
+          className={`h-16 rounded-2xl text-base font-semibold flex items-center justify-center gap-2 border active:scale-[0.98] ${
+            marked ? 'bg-[#4a1a33] border-pink-400/45 text-white' : 'bg-[#141418] border-hairline text-white/45'}`}
         >
-          {saving ? <Loader2 size={18} className="animate-spin" /> : <Check size={18} />}
-          {saving ? 'Saving the mask…' : marked ? 'Use this part' : 'Mark a part first'}
+          {saving ? <Loader2 size={20} className="animate-spin" /> : <Check size={20} />}
+          {saving ? 'Saving…' : marked ? 'Use this part' : 'Mark a part first'}
         </button>
       </div>
     </div>,
