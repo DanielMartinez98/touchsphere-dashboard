@@ -36,7 +36,7 @@ export function StylePicker({ styles, model, onModel }: {
         <span className="min-w-0 flex-1">
           <span className="block text-[12px] uppercase tracking-widest text-white/45 font-semibold">Model</span>
           <span className="block text-[15px] text-white font-semibold truncate">
-            {current ? styleName(current) : 'Pick a model'}
+            {current ? styleName(current) : 'Default model'}
             {current?.edits && <span className="ml-2 text-[12px] font-normal text-pink-200/80">changes a picture</span>}
           </span>
         </span>

@@ -48,12 +48,12 @@ interface Props {
 }
 
 // 44px minimum everywhere; these are 48. The kiosk is used at arm's length.
-const CHIP = 'shrink-0 h-11 px-3.5 rounded-xl text-[13px] font-semibold whitespace-nowrap ' +
+const CHIP = 'shrink-0 h-12 px-3.5 rounded-xl text-[14px] font-semibold whitespace-nowrap ' +
   'flex items-center justify-center transition-colors active:scale-95'
 const CHIP_ON  = 'bg-pink-500/25 text-white border border-pink-400/40'
-const CHIP_OFF = 'bg-white/5 text-white/50 border border-transparent'
+const CHIP_OFF = 'bg-white/5 text-white/65 border border-transparent'
 
-const LABEL = 'text-xs uppercase tracking-widest text-white/35 font-semibold flex items-center gap-1.5'
+const LABEL = 'text-[14px] text-white/80 font-semibold flex items-center gap-2'
 
 /**
  * A number row: − / typed value / + .
@@ -148,7 +148,7 @@ export function NumberField({
         <button
           type="button"
           onClick={() => onChange(0)}
-          className="w-14 h-12 rounded-xl bg-white/5 border border-hairline text-[11px]
+          className="w-14 h-12 rounded-xl bg-white/5 border border-hairline text-[13px]
                      font-semibold text-white/45 active:scale-95"
         >
           Auto
@@ -161,7 +161,7 @@ export function NumberField({
 /** The allowed range, said out loud next to the knob it applies to. */
 function Range({ min, max, unit = '' }: { min: number; max: number; unit?: string }) {
   return (
-    <span className="ml-auto normal-case tracking-normal text-white/30 tabular-nums">
+    <span className="ml-auto normal-case tracking-normal text-white/45 tabular-nums text-[13px] font-normal">
       {min}–{max}{unit}
     </span>
   )
@@ -202,15 +202,17 @@ export default function AdvancedPanel({
       <button
         type="button"
         onClick={() => setOpen(o => !o)}
-        className="h-12 rounded-2xl bg-white/5 border border-hairline px-4 flex items-center gap-2
+        className="h-14 rounded-2xl bg-white/5 border border-hairline px-4 flex items-center gap-2
                    active:scale-[0.99] active:bg-white/10 transition"
       >
         <Sliders size={15} className="text-white/45" />
-        <span className="text-[13px] font-semibold text-white/70">Advanced</span>
+        <span className="text-[15px] font-semibold text-white/80">Advanced</span>
         {/* The summary lives on the closed header on purpose: the failure mode
             of a collapsed panel is forgetting what you left inside it. */}
-        {active.length > 0 && !open && (
-          <span className="text-[11px] text-pink-300/70 truncate">{active.join(' · ')}</span>
+        {!open && (
+          <span className={`text-[13px] truncate ${active.length ? 'text-pink-200/90' : 'text-white/45'}`}>
+            {active.length ? active.join(' · ') : 'all on Auto'}
+          </span>
         )}
         <ChevronDown
           size={16}
@@ -219,7 +221,8 @@ export default function AdvancedPanel({
       </button>
 
       {open && (
-        <div className="flex flex-col gap-5 rounded-2xl bg-white/[0.03] border border-hairline p-3.5">
+        <div className="flex flex-col rounded-2xl bg-white/[0.03] border border-hairline px-3.5
+                        divide-y divide-white/[0.08] [&>*]:py-4">
 
           {/* ── Resolution ──
               Megapixels sets the SIZE; the orientation buttons above still set
@@ -249,15 +252,11 @@ export default function AdvancedPanel({
             {/* The chips are shortcuts, not the range — 2.4 MP is a perfectly
                 reasonable thing to want and there is no chip for it. Empty
                 means Preset, so clearing the pad is how you get back out. */}
-            <div className={LABEL}>
-              Megapixels
-              <Range min={LIMITS.megapixels.min} max={LIMITS.megapixels.max} unit=" MP" />
-            </div>
             <NumberField
               value={params.megapixels}
               onChange={megapixels => onChange({ megapixels })}
               min={LIMITS.megapixels.min} max={LIMITS.megapixels.max} step={0.25} decimals={2}
-              auto="Preset — the fixed orientation sizes"
+              auto="or type a size in MP"
               ariaLabel="Megapixels"
             />
             {defaults?.sideRange && (
@@ -289,7 +288,7 @@ export default function AdvancedPanel({
                   min={LIMITS.multipleOf.min} max={LIMITS.multipleOf.max} step={8}
                   ariaLabel="Align each side to"
                 />
-                <span className="text-[11px] text-white/25 leading-snug">
+                <span className="text-[13px] text-white/50 leading-snug">
                   Models are trained on a grid. 8 suits SDXL; some newer models seam
                   unless both sides land on 64. Anything typed here is rounded to a
                   multiple of 8 — ComfyUI's latent space leaves no choice about that.
@@ -313,8 +312,8 @@ export default function AdvancedPanel({
               // Quality row: "26 from Quality" over Krea 2 Turbo's 8 invited
               // typing 26 in, which is three times slower and no better.
               auto={defaults && !defaults.qualityApplies
-                ? `Auto — ${defaults.steps} from this style`
-                : `Auto — ${qualitySteps} from Quality`}
+                ? `Auto: ${defaults.steps}, from the model`
+                : `Auto: ${qualitySteps}, from Quality`}
               ariaLabel="Sampling steps"
             />
           </div>
@@ -335,16 +334,16 @@ export default function AdvancedPanel({
                 value={params.cfg}
                 onChange={cfg => onChange({ cfg })}
                 min={LIMITS.cfg.min} max={LIMITS.cfg.max} step={0.5} decimals={1}
-                auto={defaults ? `Auto — ${defaults.cfg} from this style` : 'Auto'}
+                auto={defaults ? `Auto: ${defaults.cfg}, from the model` : 'Auto'}
                 ariaLabel="Guidance scale"
               />
               {defaults?.cfgFixed ? (
-                <span className={`text-[11px] leading-snug ${params.cfg > 1 ? 'text-amber-300/80' : 'text-white/25'}`}>
+                <span className={`text-[13px] leading-snug ${params.cfg > 1 ? 'text-amber-300/90' : 'text-white/50'}`}>
                   This model is distilled to run at 1 with no negative prompt. Anything
                   higher burns the picture and takes twice as long, so leave it on Auto.
                 </span>
               ) : (
-                <span className="text-[11px] text-white/25 leading-snug">
+                <span className="text-[13px] text-white/50 leading-snug">
                   How hard the model is pushed toward the prompt. Too high burns the
                   image; turbo LoRAs usually want 1–2.
                 </span>
@@ -380,7 +379,7 @@ export default function AdvancedPanel({
               }`}
             >
               <Zap size={15} className={params.turbo && !noLoras ? 'text-amber-300' : 'text-white/40'} />
-              <span className="text-[13px] font-semibold">Turbo LoRA</span>
+              <span className="text-[14px] font-semibold">Turbo LoRA</span>
               {/* A track-and-knob switch rather than a checkbox: it reads as
                   on/off from across the room, which a tick does not. */}
               <span className={`ml-auto w-11 h-6 rounded-full p-0.5 transition-colors ${
@@ -393,7 +392,7 @@ export default function AdvancedPanel({
             </button>
 
             {noLoras && (
-              <span className="text-[11px] text-white/30 leading-snug">
+              <span className="text-[13px] text-white/50 leading-snug">
                 No LoRAs are installed on the image server, so there is no turbo LoRA to
                 add. Put one in ComfyUI's <span className="font-mono">models/loras</span>
                 {' '}folder on the GPU box and it appears here.
@@ -429,7 +428,7 @@ export default function AdvancedPanel({
                   // a LoRA and no longer does, since the setting is stored per
                   // style and outlives the file. It now fails the render rather
                   // than drawing a normal picture, so it has to be loud.
-                  <span className="text-[11px] text-amber-300/70 leading-snug">
+                  <span className="text-[13px] text-amber-300/70 leading-snug">
                     Turbo is on but the image server has no LoRAs installed — renders will
                     fail until you add one or switch Turbo off.
                   </span>
@@ -446,7 +445,7 @@ export default function AdvancedPanel({
                   step={0.05} decimals={2}
                   ariaLabel="LoRA strength"
                 />
-                <span className="text-[11px] text-white/25 leading-snug">
+                <span className="text-[13px] text-white/50 leading-snug">
                   A turbo LoRA cuts the steps it needs, so drop Steps to around 8 and
                   Guidance to 1–2 when it's on.
                 </span>
@@ -480,7 +479,7 @@ export default function AdvancedPanel({
                   }`}
                 >
                   <Layers size={15} className={on ? 'text-pink-300' : 'text-white/40'} />
-                  <span className="text-[13px] font-semibold">Inpainting patch</span>
+                  <span className="text-[14px] font-semibold">Inpainting patch</span>
                   <span className={`ml-auto w-11 h-6 rounded-full p-0.5 transition-colors ${
                     on ? 'bg-pink-400/70' : 'bg-white/15'
                   }`}>
@@ -489,7 +488,7 @@ export default function AdvancedPanel({
                     }`} />
                   </span>
                 </button>
-                <span className="text-[11px] text-white/30 leading-snug">
+                <span className="text-[13px] text-white/50 leading-snug">
                   {missing
                     ? <>The file for it is not on the image server. Put{' '}
                         <span className="font-mono">{inpaintPatchInfo.file}</span> in ComfyUI's{' '}
@@ -544,8 +543,8 @@ export default function AdvancedPanel({
                       : 'bg-white/5 text-white/45 border border-transparent'
                   }`}
                 >
-                  <span className="text-[13px] font-semibold">{m.label}</span>
-                  <span className="text-[10px] text-white/35">{m.hint}</span>
+                  <span className="text-[14px] font-semibold">{m.label}</span>
+                  <span className="text-[12px] text-white/50">{m.hint}</span>
                 </button>
               ))}
             </div>
@@ -580,15 +579,17 @@ export default function AdvancedPanel({
             )}
           </div>
 
+          <div>
           <button
             type="button"
             onClick={onReset}
-            className="h-12 rounded-xl bg-white/5 border border-hairline flex items-center
-                       justify-center gap-2 text-[13px] font-semibold text-white/45 active:scale-[0.99]"
+            className="w-full h-12 rounded-xl bg-white/5 border border-hairline flex items-center
+                       justify-center gap-2 text-[14px] font-semibold text-white/65 active:scale-[0.99]"
           >
             <RotateCcw size={14} />
-            Reset to this style's own settings
+            Reset to the model's own settings
           </button>
+          </div>
         </div>
       )}
     </div>
@@ -661,10 +662,10 @@ function RebalanceRow({ params, info, onChange }: {
             />
           )}
           {!custom && shownWeights && (
-            <span className="text-[11px] text-white/35 font-mono">{shownWeights}</span>
+            <span className="text-[13px] text-white/50 font-mono">{shownWeights}</span>
           )}
           {bad && (
-            <span className="text-[11px] text-amber-300/80">Needs exactly 12 numbers from 0 to 20, separated by commas.</span>
+            <span className="text-[13px] text-amber-300/80">Needs exactly 12 numbers from 0 to 20, separated by commas.</span>
           )}
           <div className={LABEL}>
             Multiplier
@@ -674,7 +675,7 @@ function RebalanceRow({ params, info, onChange }: {
             value={params.rebalanceMultiplier ?? 0}
             onChange={rebalanceMultiplier => onChange({ rebalanceMultiplier })}
             min={0.05} max={10} step={0.25} decimals={2}
-            auto="Auto — ×1"
+            auto="Auto: ×1"
             ariaLabel="Rebalance multiplier"
           />
           <button
@@ -686,7 +687,7 @@ function RebalanceRow({ params, info, onChange }: {
                 : 'bg-white/5 border-hairline text-white/55'
             }`}
           >
-            <span className="text-[13px] font-semibold">Hold the overall strength</span>
+            <span className="text-[14px] font-semibold">Hold the overall strength</span>
             <span className={`ml-auto w-11 h-6 rounded-full p-0.5 transition-colors ${
               params.rebalanceRenormalize ? 'bg-pink-400/70' : 'bg-white/15'
             }`}>
@@ -697,7 +698,7 @@ function RebalanceRow({ params, info, onChange }: {
           </button>
         </>
       )}
-      <span className={`text-[11px] leading-snug ${missing ? 'text-amber-300/80' : 'text-white/30'}`}>
+      <span className={`text-[13px] leading-snug ${missing ? 'text-amber-300/90' : 'text-white/50'}`}>
         {missing
           ? 'The node for this is not on the image server, so pictures are drawn without it. Install comfyui-krea2-conditioning in ComfyUI.'
           : 'Turns up the deeper layers of Krea\'s text encoder, which carry fine detail and likeness, then scales the whole prompt by the multiplier. Above ×2 pictures can burn. "Hold the overall strength" keeps only the change in balance.'}
