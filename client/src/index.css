@@ -266,8 +266,8 @@
 @layer components {
   .set-label {
     display: block;
-    color: rgb(255 255 255 / 0.5);
-    font-size: 11px;
+    color: rgb(255 255 255 / 0.55);
+    font-size: 12px;
     font-weight: 600;
     letter-spacing: 0.14em;
     text-transform: uppercase;
