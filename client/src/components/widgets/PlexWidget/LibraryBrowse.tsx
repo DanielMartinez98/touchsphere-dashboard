@@ -17,12 +17,12 @@
 // from, exactly as an item is.
 
 import { useCallback, useEffect, useState } from 'react'
-import { ChevronLeft, ChevronRight, Folder, Film, Eye, Play, Shuffle, Library as LibraryIcon } from 'lucide-react'
+import { ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, Folder, Film, Eye, Play, Shuffle, Tags, Library as LibraryIcon } from 'lucide-react'
 import {
   openPlexPlayer, plexApi, plexArt, plexImg,
   type PlexCollection, type PlexFolderEntry, type PlexHub, type PlexItem, type PlexSectionInfo, type SectionSort,
 } from '../../../hooks/usePlex'
-import { ACCENT, itemTitle, PlexColumnSlider, Poster, PosterCell, PosterGrid, Row } from './items'
+import { ACCENT, Heading, itemTitle, PlexColumnSlider, PlexSheet, Poster, PosterCell, PosterGrid, Row, SheetRow } from './items'
 
 export type Layer =
   | { kind: 'item'; key: string }
@@ -33,7 +33,7 @@ export type Layer =
 export function BackButton({ onBack, label }: { onBack: () => void; label: string }) {
   return (
     <button type="button" onClick={onBack}
-      className="self-start h-11 px-4 -ml-1 rounded-full bg-glass-2 border border-hairline flex items-center gap-1.5 text-sm text-white/80 active:bg-white/25">
+      className="self-start h-12 px-4 -ml-1 rounded-2xl bg-black/50 backdrop-blur border border-hairline flex items-center gap-1.5 text-[15px] font-semibold text-white/85 active:bg-white/25">
       <ChevronLeft size={18} />{label}
     </button>
   )
@@ -52,12 +52,16 @@ export function LibrariesRow({ onPush }: { onPush: (l: Layer) => void }) {
   if (!sections?.length) return null
   return (
     <section>
-      <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2">Libraries</h3>
-      <div className="flex gap-3 overflow-x-auto -mx-6 px-6 pb-1">
+      <Heading className="mb-3">Libraries</Heading>
+      {/* A row of equal tiles that fills the width when the libraries fit,
+          and scrolls when there are more than the screen holds. */}
+      <div className="flex gap-3 overflow-x-auto -mx-4 px-4 scrollbar-hide pb-1">
         {sections.map(s => (
           <button key={s.key} type="button" onClick={() => onPush({ kind: 'section', id: s.key, title: s.title })}
-            className="shrink-0 w-36 text-left active:scale-95 transition-transform">
-            <div className="grid grid-cols-2 gap-0.5 rounded-xl overflow-hidden border border-hairline bg-white/5 aspect-[4/3]">
+            className="shrink-0 basis-[42%] min-[480px]:basis-[30%] lg:basis-[230px] text-left active:scale-95 transition-transform">
+            {/* Four posters side by side: a 2×2 grid of portrait posters in
+                a landscape tile only ever showed the top two. */}
+            <div className="grid grid-cols-4 gap-0.5 rounded-xl overflow-hidden border border-hairline bg-white/5 aspect-[16/9]">
               {[0, 1, 2, 3].map(i => {
                 const src = plexImg(s.posters[i], 120)
                 return src
@@ -65,8 +69,8 @@ export function LibrariesRow({ onPush }: { onPush: (l: Layer) => void }) {
                   : <div key={i} className="w-full h-full bg-white/5 flex items-center justify-center">{i === 0 && <LibraryIcon size={18} className="text-white/25" />}</div>
               })}
             </div>
-            <p className="mt-1.5 text-[13px] text-white font-semibold leading-tight line-clamp-1">{s.title}</p>
-            <p className="text-[12px] text-ink-dim">{s.count} {s.type === 'movie' ? (s.count === 1 ? 'film' : 'films') : (s.count === 1 ? 'show' : 'shows')}</p>
+            <p className="mt-1.5 text-[15px] text-white font-semibold leading-tight line-clamp-1">{s.title}</p>
+            <p className="text-[13px] text-white/55">{s.count} {s.type === 'movie' ? (s.count === 1 ? 'film' : 'films') : (s.count === 1 ? 'show' : 'shows')}</p>
           </button>
         ))}
       </div>
@@ -81,8 +85,8 @@ export function HubStrip({ hub, onOpen }: { hub: PlexHub; onOpen: (key: string) 
   if (!hub.items.length) return null
   return (
     <section>
-      <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2">{hub.title}</h3>
-      <div className="flex gap-3 overflow-x-auto -mx-6 px-6 pb-1">
+      <Heading className="mb-3">{hub.title}</Heading>
+      <div className="flex gap-3 overflow-x-auto -mx-4 px-4 scrollbar-hide pb-1">
         {hub.items.map(i => <PosterCell key={i.key} item={i} onOpen={onOpen} className="shrink-0 w-[104px]" />)}
       </div>
     </section>
@@ -115,6 +119,7 @@ export function SectionPage({ id, title, onOpen, onPush, onBack }: {
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [sheet, setSheet] = useState<'sort' | 'genre' | null>(null)
   // A filter change is a new list; "more" extends the one on screen.
   const filtered = !!genre || unwatched || sort !== 'title'
 
@@ -147,8 +152,8 @@ export function SectionPage({ id, title, onOpen, onPush, onBack }: {
     <div className="flex flex-col gap-5">
       <BackButton onBack={onBack} label="Library" />
       <div>
-        <h2 className="text-xl text-white font-semibold leading-tight">{title}</h2>
-        <p className="text-[12px] text-ink-dim mt-0.5">{total ? `${total} ${filtered ? 'matching' : 'in the library'}` : ''}</p>
+        <h2 className="text-[22px] text-white font-semibold leading-tight">{title}</h2>
+        <p className="text-[13px] text-white/55 mt-0.5">{total ? `${total} ${filtered ? 'matching' : 'in the library'}` : ''}</p>
       </div>
 
       {/* Plex's own shelves for this library, only while nothing is filtered:
@@ -158,8 +163,8 @@ export function SectionPage({ id, title, onOpen, onPush, onBack }: {
 
       {collections.length > 0 && !filtered && (
         <section>
-          <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2">Collections</h3>
-          <div className="flex gap-3 overflow-x-auto -mx-6 px-6 pb-1">
+          <Heading className="mb-3">Collections</Heading>
+          <div className="flex gap-3 overflow-x-auto -mx-4 px-4 scrollbar-hide pb-1">
             {collections.map(c => {
               const src = plexImg(c.thumb ?? c.art, 200)
               return (
@@ -177,60 +182,81 @@ export function SectionPage({ id, title, onOpen, onPush, onBack }: {
         </section>
       )}
 
-      {/* The whole list: sort, unwatched, genre, and the disk folders. */}
+      {/* The whole list. Sort and genre are one button each, opening a sheet
+          that names every choice — they were two horizontal scrollers, the
+          genre one a dozen chips long, with the chosen one usually off screen.
+          Each button says what is in effect, so the toolbar reads as a
+          sentence: "Recently added · Fantasy · Unwatched". */}
       <section className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold">Everything</h3>
-          <div className="flex items-center gap-2">
-            <PlexColumnSlider />
-            <button type="button" onClick={() => onPush({ kind: 'folder', id, title })}
-              className="h-9 px-3 rounded-full bg-white/5 border border-hairline flex items-center gap-1.5 text-[12px] text-white/70 active:bg-white/20">
-              <Folder size={14} />Browse folders
-            </button>
-          </div>
+          <Heading>Everything</Heading>
+          <PlexColumnSlider />
         </div>
-        <div className="flex gap-2 overflow-x-auto -mx-6 px-6 pb-1">
-          {SORTS.map(s => (
-            <button key={s.id} type="button" onClick={() => setSort(s.id)}
-              className={`shrink-0 h-10 px-4 rounded-full text-[13px] border whitespace-nowrap active:scale-95 flex items-center gap-1.5 ${
-                sort === s.id ? 'bg-white/20 text-white border-white/30' : 'bg-white/5 text-white/60 border-transparent'}`}>
-              {s.id === 'random' && <Shuffle size={13} />}{s.label}
-            </button>
-          ))}
-          <button type="button" onClick={() => setUnwatched(u => !u)}
-            className={`shrink-0 h-10 px-4 rounded-full text-[13px] border whitespace-nowrap active:scale-95 flex items-center gap-1.5 ${
-              unwatched ? 'bg-[#e5a00d]/20 text-[#e5a00d] border-[#e5a00d]/40' : 'bg-white/5 text-white/60 border-transparent'}`}>
-            <Eye size={13} />Unwatched
+        <div className="flex flex-wrap gap-2">
+          <ToolButton icon={<ArrowUpDown size={15} />} label="Sort" value={SORTS.find(x => x.id === sort)?.label ?? ''} onClick={() => setSheet('sort')} />
+          {genres.length > 0 && (
+            <ToolButton icon={<Tags size={15} />} label="Genre" value={genres.find(g => g.id === genre)?.title ?? 'All'} active={!!genre} onClick={() => setSheet('genre')} />
+          )}
+          <button type="button" onClick={() => setUnwatched(u => !u)} aria-pressed={unwatched}
+            className={`h-12 px-4 rounded-xl text-[14px] font-semibold border whitespace-nowrap active:scale-95 flex items-center gap-1.5 ${
+              unwatched ? 'bg-[#e5a00d]/20 text-white border-[#e5a00d]/45' : 'bg-white/5 text-white/65 border-hairline'}`}>
+            <Eye size={15} />Unwatched
           </button>
-        </div>
-        {genres.length > 0 && (
-          <div className="flex gap-2 overflow-x-auto -mx-6 px-6 pb-1">
-            <button type="button" onClick={() => setGenre('')}
-              className={`shrink-0 h-9 px-3 rounded-full text-[12px] border whitespace-nowrap active:scale-95 ${
-                !genre ? 'bg-white/20 text-white border-white/30' : 'bg-white/5 text-white/60 border-transparent'}`}>
-              All genres
+          <button type="button" onClick={() => onPush({ kind: 'folder', id, title })}
+            className="h-12 px-4 rounded-xl bg-white/5 border border-hairline flex items-center gap-1.5 text-[14px] font-semibold text-white/65 active:bg-white/20">
+            <Folder size={15} />Folders
+          </button>
+          {filtered && (
+            <button type="button" onClick={() => { setSort('title'); setGenre(''); setUnwatched(false) }}
+              className="h-12 px-3 rounded-xl text-[14px] text-white/55 underline underline-offset-4 active:text-white">
+              Reset
             </button>
-            {genres.map(g => (
-              <button key={g.id} type="button" onClick={() => setGenre(genre === g.id ? '' : g.id)}
-                className={`shrink-0 h-9 px-3 rounded-full text-[12px] border whitespace-nowrap active:scale-95 ${
-                  genre === g.id ? 'bg-white/20 text-white border-white/30' : 'bg-white/5 text-white/60 border-transparent'}`}>
-                {g.title}
-              </button>
+          )}
+        </div>
+        {sheet === 'sort' && (
+          <PlexSheet title="Sort by" icon={<ArrowUpDown size={18} className="text-[#e5a00d]" />} onClose={() => setSheet(null)}>
+            {SORTS.map(x => (
+              <SheetRow key={x.id} on={sort === x.id} label={x.label} icon={x.id === 'random' ? <Shuffle size={16} className="text-white/50" /> : undefined}
+                onPick={() => { setSort(x.id); setSheet(null) }} />
             ))}
-          </div>
+          </PlexSheet>
+        )}
+        {sheet === 'genre' && (
+          <PlexSheet title="Genre" icon={<Tags size={18} className="text-[#e5a00d]" />} onClose={() => setSheet(null)}>
+            <SheetRow on={!genre} label="All genres" onPick={() => { setGenre(''); setSheet(null) }} />
+            <div className="grid grid-cols-2 gap-2">
+              {genres.map(g => (
+                <SheetRow key={g.id} on={genre === g.id} label={g.title} onPick={() => { setGenre(g.id); setSheet(null) }} />
+              ))}
+            </div>
+          </PlexSheet>
         )}
         {error && <p className="text-amber-300 text-sm">{error}</p>}
         {items.length > 0 && <PosterGrid items={items} onOpen={onOpen} />}
         {!loading && !error && items.length === 0 && <p className="text-ink-dim text-sm">Nothing matches.</p>}
         {items.length < total && (
           <button type="button" disabled={loading} onClick={() => void load(items.length)}
-            className="h-12 rounded-2xl bg-white/10 border border-hairline text-sm text-white/80 font-semibold active:bg-white/20 disabled:opacity-50">
+            className="h-14 rounded-2xl bg-white/10 border border-hairline text-[15px] text-white/85 font-semibold active:bg-white/20 disabled:opacity-50">
             {loading ? 'Loading…' : `Show more · ${total - items.length} left`}
           </button>
         )}
         {loading && items.length === 0 && <p className="text-ink-dim text-sm">Loading…</p>}
       </section>
     </div>
+  )
+}
+
+/** A toolbar button that names its setting and what it is set to. */
+function ToolButton({ icon, label, value, active = false, onClick }: { icon: React.ReactNode; label: string; value: string; active?: boolean; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick}
+      className={`h-12 px-4 rounded-xl text-[14px] border whitespace-nowrap active:scale-95 flex items-center gap-1.5 ${
+        active ? 'bg-[#e5a00d]/20 border-[#e5a00d]/45 text-white' : 'bg-white/5 border-hairline text-white/80'}`}>
+      <span className="text-white/55">{icon}</span>
+      <span className="text-white/55">{label}</span>
+      <span className="font-semibold max-w-[10rem] truncate">{value}</span>
+      <ChevronDown size={15} className="text-white/45" />
+    </button>
   )
 }
 
@@ -381,8 +407,8 @@ export function CastRow({ item }: { item: PlexItem }) {
   if (!cast.length) return null
   return (
     <section>
-      <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2">Cast</h3>
-      <div className="flex gap-3 overflow-x-auto -mx-6 px-6 pb-1">
+      <Heading className="mb-3">Cast</Heading>
+      <div className="flex gap-3 overflow-x-auto -mx-4 px-4 scrollbar-hide pb-1">
         {cast.slice(0, 16).map((p, i) => (
           <div key={`${p.name}-${i}`} className="shrink-0 w-[76px] text-center">
             <div className="w-[76px] h-[76px] rounded-full overflow-hidden bg-white/10 border border-hairline mx-auto">
