@@ -19,6 +19,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Fragment } from 'react'
 import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, Smartphone, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail, Asterisk, ChevronRight } from 'lucide-react'
 import { TouchInput } from './TouchInput'
+import { TodayCard } from './widgets/TimeWidget/TodayCard'
 import type { AppMode } from '../hooks/useAppMode'
 import { openPlexPlayer, plexApi, plexImg, type PlexItem, type PlexStatus } from '../hooks/usePlex'
 import { onServerEvent } from '../hooks/useServerEvents'
@@ -247,6 +248,9 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
         </div>
       ) : (
       <div className="flex-1 min-h-0 overflow-y-auto px-5 pb-4 flex flex-col gap-4">
+        {/* Today: the way into the Time panel, which has no tab here. */}
+        <TodayCard onOpen={() => setOpen('time')} />
+
         {/* Claude: what wants you, in its own words; the chats whose outcome
             you have not read; then what is open, by title. Absent until a
             computer has ever reported. Nothing here is under 14px: it is read

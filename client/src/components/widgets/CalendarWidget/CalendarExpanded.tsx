@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { fetchMonthEvents } from '../../../hooks/useCalendar'
 import { TouchInput } from '../../TouchInput'
 import type { CalendarEvent } from '../../../types'
-import { playStartupSound } from '../../../utils/sound'
+import { ChevronLeft, ChevronRight, Plus } from 'lucide-react'
 
 // ── Local-state types ─────────────────────────────────────────────────────────
 
@@ -64,7 +64,7 @@ function endMinuteOfDay(ev: CalendarEvent): number {
 }
 function fmtTime(iso: string): string {
   if (iso.length === 10) return 'All day'
-  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 }
 function fmtFullDate(iso: string): string {
   const d = iso.length === 10 ? new Date(iso + 'T12:00') : new Date(iso)
@@ -77,7 +77,7 @@ function toDatetimeLocal(iso: string): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-const HOUR_H = 52
+const HOUR_H = 56
 
 /** Strip the -occ-YYYY-MM-DD suffix added to recurring event occurrence IDs */
 function occBaseId(id: string): string {
@@ -123,7 +123,7 @@ function CalendarDatePicker({ value, onChange, label }: DatePickerProps) {
 
   return (
     <div className="flex flex-col gap-1.5">
-      {label && <span className="text-xs text-white/40">{label}</span>}
+      {label && <span className="text-[13px] text-white/55">{label}</span>}
       <button onClick={() => setOpen(v => !v)}
         className="w-full bg-white/10 text-white rounded-xl px-4 py-4 text-sm text-left flex items-center justify-between active:bg-white/15">
         <span className={value ? 'text-white' : 'text-white/30'}>{displayLabel}</span>
@@ -158,8 +158,8 @@ function CalendarDatePicker({ value, onChange, label }: DatePickerProps) {
               const isT   = day === todayNow.getDate() && pickMonth === todayNow.getMonth() && pickYear === todayNow.getFullYear()
               return (
                 <button key={day} onClick={() => pickDay(day)}
-                  className={`aspect-square rounded-lg text-xs font-medium flex items-center justify-center min-h-[36px]
-                    ${isSel ? 'bg-cyan-500 text-black' : isT ? 'bg-white/20 text-white' : 'text-white/70 active:bg-white/20'}`}>
+                  className={`aspect-square rounded-lg text-[14px] font-medium flex items-center justify-center min-h-[44px]
+                    ${isSel ? 'bg-yellow-400 text-black' : isT ? 'bg-white/20 text-white' : 'text-white/70 active:bg-white/20'}`}>
                   {day}
                 </button>
               )
@@ -225,7 +225,7 @@ function EventDetailSheet({ event, status, isLocal, onClose, onStatusChange, onD
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
 
       {/* Sheet */}
-      <div className="relative bg-[#111827] rounded-t-3xl z-20 overflow-y-auto"
+      <div className="relative bg-[#111827] rounded-t-3xl z-20 overflow-y-auto w-full max-w-xl mx-auto"
            style={{ animation: 'tsSlideUp 0.24s cubic-bezier(0.32,0.72,0,1)', maxHeight: '78vh' }}>
         <div className="px-5 pb-8 pt-3">
           {/* Drag handle */}
@@ -233,10 +233,10 @@ function EventDetailSheet({ event, status, isLocal, onClose, onStatusChange, onD
 
           {/* Event info */}
           <div className="mb-6">
-            <h2 className="text-lg font-bold text-white leading-snug">{event.title}</h2>
-            <p className="text-sm text-white/45 mt-0.5">{fmtFullDate(event.start)}</p>
+            <h2 className="text-xl font-bold text-white leading-snug">{event.title}</h2>
+            <p className="text-[15px] text-white/60 mt-1">{fmtFullDate(event.start)}</p>
             {!event.allDay && (
-              <p className="text-sm text-cyan-400 mt-0.5">
+              <p className="text-[15px] text-yellow-200 mt-0.5">
                 {fmtTime(event.start)} – {fmtTime(event.end)}
               </p>
             )}
@@ -271,7 +271,7 @@ function EventDetailSheet({ event, status, isLocal, onClose, onStatusChange, onD
                 <button onClick={() => setMode('reschedule')}
                   className={`h-14 w-full rounded-2xl text-sm font-bold flex items-center justify-center gap-2 transition-colors
                     ${cur === 'rescheduled' ? 'bg-blue-500 text-white' : 'bg-blue-500/15 text-blue-400 active:bg-blue-500/25'}`}>
-                  ↩ Change Time
+                  ↩ Change the time
                 </button>
               )}
 
@@ -279,17 +279,17 @@ function EventDetailSheet({ event, status, isLocal, onClose, onStatusChange, onD
               {isLocal && (
                 <button onClick={() => { onDelete(event.id); onClose() }}
                   className="h-14 w-full rounded-2xl text-sm font-bold text-red-400/50 active:bg-red-500/10 transition-colors">
-                  Delete Event
+                  Delete event
                 </button>
               )}
             </div>
           ) : (
             <div className="flex flex-col gap-4">
-              <p className="text-[11px] font-semibold text-white/30 uppercase tracking-widest">Change Time</p>
+              <p className="text-[13px] font-semibold text-white/55 uppercase tracking-widest">Change the time</p>
 
               <CalendarDatePicker label="Start date" value={startDate} onChange={setStartDate} />
               <label className="flex flex-col gap-1.5">
-                <span className="text-xs text-white/40">Start time</span>
+                <span className="text-[13px] text-white/55">Start time</span>
                 <input type="time" value={startTime} onChange={e => setStartTime(e.target.value)}
                   className="bg-white/10 text-white rounded-xl px-4 py-4 text-sm outline-none
                              focus:ring-2 focus:ring-blue-400 w-full" />
@@ -297,7 +297,7 @@ function EventDetailSheet({ event, status, isLocal, onClose, onStatusChange, onD
 
               <CalendarDatePicker label="End date" value={endDate} onChange={setEndDate} />
               <label className="flex flex-col gap-1.5">
-                <span className="text-xs text-white/40">End time</span>
+                <span className="text-[13px] text-white/55">End time</span>
                 <input type="time" value={endTime} onChange={e => setEndTime(e.target.value)}
                   className="bg-white/10 text-white rounded-xl px-4 py-4 text-sm outline-none
                              focus:ring-2 focus:ring-blue-400 w-full" />
@@ -367,16 +367,16 @@ function NewEventSheet({ defaultDate, onClose, onSave }: NewEventSheetProps) {
     <div className="fixed inset-0 z-[9050] flex flex-col justify-end">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
 
-      <div className="relative bg-[#111827] rounded-t-3xl z-20 overflow-y-auto"
+      <div className="relative bg-[#111827] rounded-t-3xl z-20 overflow-y-auto w-full max-w-xl mx-auto"
            style={{ animation: 'tsSlideUp 0.24s cubic-bezier(0.32,0.72,0,1)', maxHeight: '90vh' }}>
         <div className="px-5 pb-8 pt-3">
           <div className="w-10 h-1 rounded-full bg-white/15 mx-auto mb-5" />
-          <h2 className="text-base font-bold text-white mb-5">New Event</h2>
+          <h2 className="text-xl font-bold text-white mb-5">New event</h2>
 
           <div className="flex flex-col gap-4">
             {/* Title — triggers keyboard on touchscreen */}
             <label className="flex flex-col gap-1.5">
-              <span className="text-xs text-white/40">Title</span>
+              <span className="text-[13px] text-white/55">Title</span>
               {/* TouchInput rather than a bare input: on the kiosk this is the
                   only way a keyboard comes up at all, and on a phone it is the
                   phone's own. Saving stays on the button — a commit on blur
@@ -387,7 +387,7 @@ function NewEventSheet({ defaultDate, onClose, onSave }: NewEventSheetProps) {
                 placeholder="Event name…"
                 ariaLabel="Event title"
                 className="bg-white/10 text-white placeholder-white/20 rounded-xl px-4 py-4
-                           text-sm outline-none focus:ring-2 focus:ring-cyan-400 w-full" />
+                           text-sm outline-none focus:ring-2 focus:ring-yellow-300 w-full" />
             </label>
 
             {/* Date — uses in-app calendar picker */}
@@ -397,9 +397,9 @@ function NewEventSheet({ defaultDate, onClose, onSave }: NewEventSheetProps) {
             <button
               onClick={() => setAllDay(v => !v)}
               className="flex items-center justify-between bg-white/5 rounded-xl px-4 py-4 w-full">
-              <span className="text-sm text-white/70">All day</span>
+              <span className="text-[15px] text-white/80">All day</span>
               <span className={`w-12 h-7 rounded-full transition-colors relative flex-shrink-0
-                ${allDay ? 'bg-cyan-500' : 'bg-white/15'}`}>
+                ${allDay ? 'bg-yellow-400' : 'bg-white/15'}`}>
                 <span className={`absolute top-0.5 w-6 h-6 rounded-full bg-white shadow-sm transition-transform
                   ${allDay ? 'translate-x-5' : 'translate-x-0.5'}`} />
               </span>
@@ -407,12 +407,12 @@ function NewEventSheet({ defaultDate, onClose, onSave }: NewEventSheetProps) {
 
             {/* Repeat */}
             <div className="flex flex-col gap-1.5">
-              <span className="text-xs text-white/40">Repeat</span>
+              <span className="text-[13px] text-white/55">Repeat</span>
               <div className="flex gap-2 overflow-x-auto pb-0.5 -mx-1 px-1">
                 {REPEAT_LABELS.map(({ value: r, label }) => (
                   <button key={r} onClick={() => setRepeat(r)}
                     className={`flex-shrink-0 px-4 py-3 rounded-xl text-sm font-medium transition-colors
-                      ${repeat === r ? 'bg-cyan-500 text-black' : 'bg-white/10 text-white/60 active:bg-white/15'}`}>
+                      ${repeat === r ? 'bg-yellow-400 text-black' : 'bg-white/10 text-white/60 active:bg-white/15'}`}>
                     {label}
                   </button>
                 ))}
@@ -423,24 +423,24 @@ function NewEventSheet({ defaultDate, onClose, onSave }: NewEventSheetProps) {
             {!allDay && (
               <div className="grid grid-cols-2 gap-3">
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-xs text-white/40">Start</span>
+                  <span className="text-[13px] text-white/55">Start</span>
                   <input type="time" value={startT} onChange={e => setStartT(e.target.value)}
                     className="bg-white/10 text-white rounded-xl px-4 py-4 text-sm outline-none
-                               focus:ring-2 focus:ring-cyan-400 w-full" />
+                               focus:ring-2 focus:ring-yellow-300 w-full" />
                 </label>
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-xs text-white/40">End</span>
+                  <span className="text-[13px] text-white/55">End</span>
                   <input type="time" value={endT} onChange={e => setEndT(e.target.value)}
                     className="bg-white/10 text-white rounded-xl px-4 py-4 text-sm outline-none
-                               focus:ring-2 focus:ring-cyan-400 w-full" />
+                               focus:ring-2 focus:ring-yellow-300 w-full" />
                 </label>
               </div>
             )}
 
             <button onClick={save} disabled={!title.trim()}
-              className="h-14 w-full rounded-2xl bg-cyan-500 text-black font-bold text-sm
-                         disabled:opacity-30 active:bg-cyan-400 transition-colors mt-1">
-              Create Event
+              className="h-14 w-full rounded-2xl bg-yellow-400 text-black font-bold text-[15px]
+                         disabled:opacity-30 active:bg-yellow-300 transition-colors mt-1">
+              Create event
             </button>
           </div>
         </div>
@@ -450,10 +450,100 @@ function NewEventSheet({ defaultDate, onClose, onSave }: NewEventSheetProps) {
   )
 }
 
-// ── CalendarExpanded ──────────────────────────────────────────────────────────
+// ── Repeats and reschedules ───────────────────────────────────────────────────
 
-// `nested` — see the same prop on WorldClock: the combined top-right corner's
-// tab bar already clears the widget chrome this would otherwise pad around.
+/**
+ * The events between `from` and `to` as the screen should show them: fetched
+ * and local together, a reschedule applied, and a repeating local event
+ * expanded into one occurrence per day it falls on.
+ */
+function expandEvents(events: CalendarEvent[], statuses: StatusMap, from: Date, to: Date): CalendarEvent[] {
+  const result: CalendarEvent[] = []
+  for (const ev of events) {
+    const s = statuses[ev.id]
+    let base: CalendarEvent = ev
+    if (s?.status === 'rescheduled' && s.newStart && s.newEnd) {
+      base = { ...ev, start: s.newStart, end: s.newEnd }
+    }
+
+    const repeat = (ev as LocalCalendarEvent).repeat
+    if (!repeat || repeat === 'none') { result.push(base); continue }
+
+    const originDate = base.start.length === 10
+      ? new Date(base.start + 'T12:00') : new Date(base.start)
+    if (originDate > to) continue
+
+    // Fast-forward to just before `from` to avoid O(n) iteration from origin
+    let cur = new Date(originDate)
+    if (cur < from) {
+      if (repeat === 'daily') {
+        const skip = Math.max(0, Math.floor((from.getTime() - cur.getTime()) / 86_400_000) - 1)
+        cur = new Date(cur.getTime() + skip * 86_400_000)
+      } else if (repeat === 'weekly') {
+        const skip = Math.max(0, Math.floor((from.getTime() - cur.getTime()) / (7 * 86_400_000)) - 1)
+        cur = new Date(cur.getTime() + skip * 7 * 86_400_000)
+      } else if (repeat === 'monthly') {
+        const mDiff = (from.getFullYear() - cur.getFullYear()) * 12 + (from.getMonth() - cur.getMonth())
+        if (mDiff > 1) cur = new Date(cur.getFullYear(), cur.getMonth() + mDiff - 1, cur.getDate(), cur.getHours(), cur.getMinutes())
+      } else if (repeat === 'yearly') {
+        const yDiff = from.getFullYear() - cur.getFullYear()
+        if (yDiff > 1) cur = new Date(cur.getFullYear() + yDiff - 1, cur.getMonth(), cur.getDate(), cur.getHours(), cur.getMinutes())
+      }
+    }
+
+    let guard = 0
+    while (cur <= to && guard++ < 62) {
+      if (cur >= from) {
+        const diffMs = cur.getTime() - originDate.getTime()
+        const occKey = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`
+        let occStart: string, occEnd: string
+        if (base.start.length === 10) {
+          occStart = occKey; occEnd = occKey
+        } else {
+          occStart = new Date(new Date(base.start).getTime() + diffMs).toISOString()
+          occEnd   = new Date(new Date(base.end).getTime()   + diffMs).toISOString()
+        }
+        result.push({ ...base, id: `${base.id}-occ-${occKey}`, start: occStart, end: occEnd })
+      }
+      if      (repeat === 'daily')   cur = new Date(cur.getTime() + 86_400_000)
+      else if (repeat === 'weekly')  cur = new Date(cur.getTime() + 7 * 86_400_000)
+      else if (repeat === 'monthly') cur = new Date(cur.getFullYear(), cur.getMonth() + 1, cur.getDate(), cur.getHours(), cur.getMinutes())
+      else                           cur = new Date(cur.getFullYear() + 1, cur.getMonth(), cur.getDate(), cur.getHours(), cur.getMinutes())
+    }
+  }
+  return result
+}
+
+const dateKey = (y: number, m: number, d: number) =>
+  `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+
+/** How an event's status colours it, in one place for the grid, the day and the list. */
+function tone(s: EventStatus | undefined, allDay: boolean) {
+  if (s?.status === 'declined') return { box: 'bg-white/5 border-white/20 opacity-55', text: 'line-through text-white/45', dot: 'bg-white/30' }
+  if (s?.status === 'accepted') return { box: 'bg-green-500/15 border-green-400', text: 'text-green-100', dot: 'bg-green-400' }
+  return allDay
+    ? { box: 'bg-violet-500/15 border-violet-400', text: 'text-violet-100', dot: 'bg-violet-400' }
+    : { box: 'bg-cyan-500/15 border-cyan-400', text: 'text-cyan-50', dot: 'bg-cyan-400' }
+}
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+// ── CalendarExpanded ──────────────────────────────────────────────────────────
+//
+// The month on top, the day you tapped under it, and what is coming up this
+// week; on a wide screen the month and the week sit left and the day right.
+//
+// What changed, and why. The page had no way back to today once you paged a
+// month away. Tapping the 31st and moving to a 30-day month selected a day
+// that did not exist and showed an empty timeline under no highlighted cell.
+// "Add event" and a speaker test (🔊, on a calendar) floated over the bottom
+// of the timeline. Weekday letters were 10px, the hours 10px, the event times
+// 10px. And on a computer the month grid stretched to 1900px of dots. Now
+// there is a Today button and a labelled New event in the header, the day is
+// clamped to the month, nothing is under 13px, the speaker test lives with the
+// alarms, and a wide month cell shows its events' titles instead of dots.
+
+// `nested` — the Time panel's own header already clears the widget chrome.
 export default function CalendarExpanded({ nested = false }: { nested?: boolean } = {}) {
   const now = new Date()
   const [viewYear,    setViewYear]    = useState(now.getFullYear())
@@ -461,93 +551,81 @@ export default function CalendarExpanded({ nested = false }: { nested?: boolean 
   const [selectedDay, setSelectedDay] = useState(now.getDate())
 
   const [fetchedEvents, setFetchedEvents] = useState<CalendarEvent[]>([])
+  const [weekEvents,    setWeekEvents]    = useState<CalendarEvent[]>([])
   const [localEvents,   setLocalEvents]   = useState<LocalCalendarEvent[]>(loadLocalEvents)
   const [statuses,      setStatuses]      = useState<StatusMap>(loadStatuses)
   const [loadingMonth,  setLoadingMonth]  = useState(false)
+  const [monthError,    setMonthError]    = useState(false)
 
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null)
   const [showNewEvent,  setShowNewEvent]  = useState(false)
 
   const timelineRef = useRef<HTMLDivElement>(null)
 
-  // ── Fetch month events ────────────────────────────────────────────────────
+  // ── Fetch the month on screen ─────────────────────────────────────────────
   useEffect(() => {
     let cancelled = false
     setLoadingMonth(true)
     fetchMonthEvents(viewYear, viewMonth)
-      .then(data  => { if (!cancelled) setFetchedEvents(data) })
-      .catch(()   => { if (!cancelled) setFetchedEvents([]) })
+      .then(data  => { if (!cancelled) { setFetchedEvents(data); setMonthError(false) } })
+      .catch(()   => { if (!cancelled) { setFetchedEvents([]); setMonthError(true) } })
       .finally(() => { if (!cancelled) setLoadingMonth(false) })
     return () => { cancelled = true }
   }, [viewYear, viewMonth])
 
+  // ── And the week ahead, which can run into next month ─────────────────────
+  // Fetched on its own so "Coming up" stays put while the month is paged.
+  const todayKey = dateKey(now.getFullYear(), now.getMonth(), now.getDate())
+  useEffect(() => {
+    let cancelled = false
+    const y = now.getFullYear(), m = now.getMonth()
+    const months = [[y, m], m === 11 ? [y + 1, 0] : [y, m + 1]]
+    Promise.all(months.map(([yy, mm]) => fetchMonthEvents(yy, mm).catch(() => [] as CalendarEvent[])))
+      .then(lists => {
+        if (cancelled) return
+        const seen = new Set<string>()
+        setWeekEvents(lists.flat().filter(e => (seen.has(e.id) ? false : (seen.add(e.id), true))))
+      })
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [todayKey])
+
   // ── Merge fetched + local, expand repeating events, apply reschedules ─────
-  const allEvents = useMemo(() => {
-    const result: CalendarEvent[] = []
-    const monthStart = new Date(viewYear, viewMonth, 1)
-    const monthEnd   = new Date(viewYear, viewMonth + 1, 0, 23, 59, 59, 999)
+  const allEvents = useMemo(() => expandEvents(
+    [...fetchedEvents, ...localEvents], statuses,
+    new Date(viewYear, viewMonth, 1), new Date(viewYear, viewMonth + 1, 0, 23, 59, 59, 999),
+  ), [fetchedEvents, localEvents, statuses, viewYear, viewMonth])
 
-    for (const ev of [...fetchedEvents, ...localEvents]) {
-      const s   = statuses[ev.id]
-      let base: CalendarEvent = ev
-      if (s?.status === 'rescheduled' && s.newStart && s.newEnd) {
-        base = { ...ev, start: s.newStart, end: s.newEnd }
-      }
-
-      const repeat = (ev as LocalCalendarEvent).repeat
-      if (!repeat || repeat === 'none') { result.push(base); continue }
-
-      const originDate = base.start.length === 10
-        ? new Date(base.start + 'T12:00') : new Date(base.start)
-      if (originDate > monthEnd) continue
-
-      // Fast-forward to just before monthStart to avoid O(n) iteration from origin
-      let cur = new Date(originDate)
-      if (cur < monthStart) {
-        if (repeat === 'daily') {
-          const skip = Math.max(0, Math.floor((monthStart.getTime() - cur.getTime()) / 86_400_000) - 1)
-          cur = new Date(cur.getTime() + skip * 86_400_000)
-        } else if (repeat === 'weekly') {
-          const skip = Math.max(0, Math.floor((monthStart.getTime() - cur.getTime()) / (7 * 86_400_000)) - 1)
-          cur = new Date(cur.getTime() + skip * 7 * 86_400_000)
-        } else if (repeat === 'monthly') {
-          const mDiff = (monthStart.getFullYear() - cur.getFullYear()) * 12 + (monthStart.getMonth() - cur.getMonth())
-          if (mDiff > 1) cur = new Date(cur.getFullYear(), cur.getMonth() + mDiff - 1, cur.getDate(), cur.getHours(), cur.getMinutes())
-        } else if (repeat === 'yearly') {
-          const yDiff = monthStart.getFullYear() - cur.getFullYear()
-          if (yDiff > 1) cur = new Date(cur.getFullYear() + yDiff - 1, cur.getMonth(), cur.getDate(), cur.getHours(), cur.getMinutes())
-        }
-      }
-
-      let guard = 0
-      while (cur <= monthEnd && guard++ < 62) {
-        if (cur >= monthStart) {
-          const diffMs = cur.getTime() - originDate.getTime()
-          const occKey = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`
-          let occStart: string, occEnd: string
-          if (base.start.length === 10) {
-            occStart = occKey; occEnd = occKey
-          } else {
-            occStart = new Date(new Date(base.start).getTime() + diffMs).toISOString()
-            occEnd   = new Date(new Date(base.end).getTime()   + diffMs).toISOString()
-          }
-          result.push({ ...base, id: `${base.id}-occ-${occKey}`, start: occStart, end: occEnd })
-        }
-        if      (repeat === 'daily')   cur = new Date(cur.getTime() + 86_400_000)
-        else if (repeat === 'weekly')  cur = new Date(cur.getTime() + 7 * 86_400_000)
-        else if (repeat === 'monthly') cur = new Date(cur.getFullYear(), cur.getMonth() + 1, cur.getDate(), cur.getHours(), cur.getMinutes())
-        else                           cur = new Date(cur.getFullYear() + 1, cur.getMonth(), cur.getDate(), cur.getHours(), cur.getMinutes())
-      }
+  const fiveMin = Math.floor(now.getTime() / 300_000)
+  const comingUp = useMemo(() => {
+    const from = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const to   = new Date(from.getTime() + 7 * 86_400_000 - 1)
+    const evs  = expandEvents([...weekEvents, ...localEvents], statuses, from, to)
+      .filter(e => {
+        const start = e.start.length === 10 ? new Date(e.start + 'T00:00') : new Date(e.start)
+        const end   = e.end.length === 10 ? new Date(e.end + 'T23:59') : new Date(e.end)
+        return start <= to && end >= now && start >= from
+      })
+      .sort((a, b) => (a.start < b.start ? -1 : 1))
+    const byDay = new Map<string, CalendarEvent[]>()
+    for (const e of evs) {
+      const k = localDateKey(e.start)
+      if (!byDay.has(k)) byDay.set(k, [])
+      byDay.get(k)!.push(e)
     }
-    return result
-  }, [fetchedEvents, localEvents, statuses, viewYear, viewMonth])
+    return [...byDay.entries()]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [weekEvents, localEvents, statuses, todayKey, fiveMin])
 
   // ── Derived values ────────────────────────────────────────────────────────
   const daysInMonth = getDaysInMonth(viewYear, viewMonth)
   const firstDay    = getFirstDayOfWeek(viewYear, viewMonth)
   const monthName   = new Date(viewYear, viewMonth).toLocaleString('default', { month: 'long' })
-  const selectedKey = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`
-  const selectedIsToday = selectedDay === now.getDate() && viewMonth === now.getMonth() && viewYear === now.getFullYear()
+  // Clamped: the 31st, carried into a 30-day month, is the 30th.
+  const day         = Math.min(selectedDay, daysInMonth)
+  const selectedKey = dateKey(viewYear, viewMonth, day)
+  const selectedIsToday = selectedKey === todayKey
+  const onTodaysMonth = viewYear === now.getFullYear() && viewMonth === now.getMonth()
 
   const eventsByDay = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>()
@@ -556,6 +634,7 @@ export default function CalendarExpanded({ nested = false }: { nested?: boolean 
       if (!map.has(key)) map.set(key, [])
       map.get(key)!.push(e)
     }
+    for (const list of map.values()) list.sort((a, b) => (a.allDay === b.allDay ? (a.start < b.start ? -1 : 1) : a.allDay ? -1 : 1))
     return map
   }, [allEvents])
 
@@ -566,21 +645,12 @@ export default function CalendarExpanded({ nested = false }: { nested?: boolean 
   [dayEvents])
 
   const localIds = useMemo(() => new Set(localEvents.map(e => e.id)), [localEvents])
+  const statusOf = (ev: CalendarEvent) => statuses[occBaseId(ev.id)]
 
   // ── The hours worth drawing ───────────────────────────────────────────────
-  //
-  // Not all 24. A full day is 1248px of timeline, and in the merged Time corner
-  // this panel has NO scroller of its own — it flows inside the widget's single
-  // scroll container (see the note in TimeExpanded), so the auto-scroll below
-  // has nothing to scroll and every visit to the Calendar tab landed at 00:00
-  // with eight empty hours to drag through before the day started.
-  //
-  // So the timeline is clipped to a window instead of scrolled to one: a
-  // waking-hours default, widened by whatever the day actually holds and by
-  // "now" when today is selected. Nothing is hidden — an 05:00 event pulls the
-  // window down to meet it — and the block shrinks to something a single flick
-  // covers. Clipping is safe here because the grid is not tappable: hours are
-  // rules, events are the buttons, and new events come from the + button.
+  // Not all 24: a waking-hours window, widened by whatever the day holds and
+  // by "now" when today is selected. The panel has no scroller of its own, so
+  // this is what keeps a day to a flick rather than eight empty hours of drag.
   const [hourFrom, hourTo] = (() => {
     let from = 7, to = 22
     for (const ev of timedEvs) {
@@ -595,20 +665,16 @@ export default function CalendarExpanded({ nested = false }: { nested?: boolean 
     return [from, Math.min(24, Math.max(to, from + 1))]
   })()
   const visibleHours = Array.from({ length: hourTo - hourFrom }, (_, i) => hourFrom + i)
-  /** Minutes past midnight → pixels down the clipped timeline. */
   const topOfMinute = (m: number) => (m / 60 - hourFrom) * HOUR_H
 
-  // ── Auto-scroll ───────────────────────────────────────────────────────────
-  //
-  // Only does anything on the full-screen path, where the timeline still owns a
-  // scroller. Offset by the window start so it can't scroll past the end of a
-  // clipped day.
+  // Full-screen path only, where the timeline still owns a scroller.
   useEffect(() => {
     if (!timelineRef.current) return
     let targetHour = 8
     if (selectedIsToday) targetHour = Math.max(0, now.getHours() - 1)
     else if (timedEvs.length > 0) targetHour = Math.max(0, Math.floor(minuteOfDay(timedEvs[0].start) / 60) - 1)
     timelineRef.current.scrollTop = Math.max(0, (targetHour - hourFrom) * HOUR_H)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedKey])
 
   // ── Navigation ────────────────────────────────────────────────────────────
@@ -619,6 +685,10 @@ export default function CalendarExpanded({ nested = false }: { nested?: boolean 
   const nextMonth = () => {
     if (viewMonth === 11) { setViewMonth(0); setViewYear(y => y + 1) }
     else setViewMonth(m => m + 1)
+  }
+  const goToday = () => { setViewYear(now.getFullYear()); setViewMonth(now.getMonth()); setSelectedDay(now.getDate()) }
+  const goTo = (key: string) => {
+    setViewYear(parseInt(key.slice(0, 4))); setViewMonth(parseInt(key.slice(5, 7)) - 1); setSelectedDay(parseInt(key.slice(8, 10)))
   }
 
   // ── Handlers ─────────────────────────────────────────────────────────────
@@ -638,248 +708,231 @@ export default function CalendarExpanded({ nested = false }: { nested?: boolean 
     saveLocalEvents(next)
   }
 
-  // ── Speaker test ─────────────────────────────────────────────────────────
-  function playTestSound() {
-    void playStartupSound()
-  }
-
   const nowMinute = now.getHours() * 60 + now.getMinutes()
+  const label = 'text-[13px] uppercase tracking-widest font-semibold text-white/55'
+  const navBtn = 'w-12 h-12 rounded-xl bg-white/5 border border-hairline text-white flex items-center justify-center active:scale-90 active:bg-white/10'
 
   // ── Render ────────────────────────────────────────────────────────────────
+  const header = (
+    <div className="flex items-center gap-2 flex-wrap">
+      <button onClick={prevMonth} aria-label="Previous month" className={navBtn}><ChevronLeft size={22} /></button>
+      <span className="text-xl font-bold text-white tracking-wide min-w-[9.5rem] text-center">{monthName} {viewYear}</span>
+      <button onClick={nextMonth} aria-label="Next month" className={navBtn}><ChevronRight size={22} /></button>
+      {(!onTodaysMonth || !selectedIsToday) && (
+        <button onClick={goToday}
+          className="h-12 px-4 rounded-xl bg-white/5 border border-hairline text-[14px] font-semibold text-white/85 active:scale-95">
+          Today
+        </button>
+      )}
+      <button onClick={() => setShowNewEvent(true)}
+        className="ml-auto h-12 px-4 rounded-xl bg-yellow-400/20 border border-yellow-300/40 text-white text-[14px] font-semibold flex items-center gap-1.5 active:scale-95">
+        <Plus size={18} />New event
+      </button>
+    </div>
+  )
+
+  const month = (
+    <div className="rounded-2xl bg-white/[0.03] border border-hairline p-2 sm:p-3">
+      <div className="grid grid-cols-7 text-center mb-1.5">
+        {WEEKDAYS.map(d => (
+          <span key={d} className="text-[13px] text-white/45 font-semibold">
+            <span className="sm:hidden">{d.slice(0, 2)}</span><span className="hidden sm:inline">{d}</span>
+          </span>
+        ))}
+      </div>
+      {monthError && (
+        <p className="text-[14px] text-amber-200/80 text-center py-2">This month's calendar did not load. Your own events are still shown.</p>
+      )}
+      <div className={`grid grid-cols-7 gap-1 ${loadingMonth ? 'opacity-50' : ''} transition-opacity`}>
+        {Array.from({ length: firstDay }).map((_, i) => <div key={`pad-${i}`} />)}
+        {Array.from({ length: daysInMonth }).map((_, i) => {
+          const d     = i + 1
+          const dKey  = dateKey(viewYear, viewMonth, d)
+          const isT   = dKey === todayKey
+          const isSel = d === day
+          const evs   = eventsByDay.get(dKey) ?? []
+          return (
+            <button key={d} onClick={() => setSelectedDay(d)}
+              aria-label={`${new Date(viewYear, viewMonth, d).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}, ${evs.length} event${evs.length === 1 ? '' : 's'}`}
+              aria-pressed={isSel}
+              className={`flex flex-col items-stretch rounded-xl min-h-[3.5rem] lg:min-h-[6rem] p-1 lg:p-1.5 transition-colors text-left
+                ${isSel ? 'bg-yellow-400/20 ring-2 ring-yellow-300/70' : isT ? 'bg-white/10' : 'active:bg-white/10'}`}>
+              <span className={`self-center lg:self-start text-[14px] font-semibold leading-none w-7 h-7 rounded-full flex items-center justify-center
+                ${isT ? 'bg-yellow-400 text-black' : isSel ? 'text-white' : 'text-white/75'}`}>{d}</span>
+              {evs.length > 0 && (
+                <>
+                  {/* Narrow: a dot per event. Wide: the titles themselves. */}
+                  <span className="lg:hidden flex gap-[3px] mt-1 justify-center flex-wrap">
+                    {evs.slice(0, 3).map((ev, idx) => (
+                      <span key={idx} className={`w-1.5 h-1.5 rounded-full ${tone(statusOf(ev), ev.allDay).dot}`} />
+                    ))}
+                    {evs.length > 3 && <span className="text-[11px] leading-none text-white/50">+{evs.length - 3}</span>}
+                  </span>
+                  <span className="hidden lg:flex flex-col gap-0.5 mt-1 min-w-0">
+                    {evs.slice(0, 3).map((ev, idx) => {
+                      const t = tone(statusOf(ev), ev.allDay)
+                      return (
+                        <span key={idx} className={`text-[12px] leading-tight truncate rounded px-1 py-0.5 border-l-2 ${t.box} ${t.text}`}>
+                          {ev.title}
+                        </span>
+                      )
+                    })}
+                    {evs.length > 3 && <span className="text-[12px] text-white/50 px-1">+{evs.length - 3} more</span>}
+                  </span>
+                </>
+              )}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+
+  const dayPanel = (
+    <section className="flex flex-col gap-2 min-w-0">
+      <div className="flex items-baseline gap-2 px-1 flex-wrap">
+        <h3 className="text-[17px] font-bold text-white">
+          {new Date(viewYear, viewMonth, day).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}
+        </h3>
+        {selectedIsToday && <span className="text-[13px] font-semibold text-yellow-200">Today</span>}
+        <span className="text-[14px] text-white/50">
+          {dayEvents.length === 0 ? 'Nothing planned' : `${dayEvents.length} event${dayEvents.length !== 1 ? 's' : ''}`}
+        </span>
+      </div>
+
+      <div className="rounded-2xl bg-white/[0.03] border border-hairline py-2">
+        {allDayEvs.length > 0 && (
+          <div className="px-3 pb-2 flex flex-col gap-1.5">
+            {allDayEvs.map(ev => {
+              const s = statusOf(ev), t = tone(s, true)
+              return (
+                <button key={ev.id} onClick={() => setSelectedEvent(ev)}
+                  className={`flex items-center gap-2 rounded-xl px-3 h-11 w-full text-left border-l-[3px] active:scale-[0.98] ${t.box}`}>
+                  <span className={`text-[14px] font-medium flex-1 truncate ${t.text}`}>{ev.title}</span>
+                  <span className="text-[13px] text-white/50 shrink-0">
+                    {s?.status === 'accepted' ? '✓ Accepted' : s?.status === 'declined' ? '✗ Declined' : 'All day'}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {/* Hour-by-hour. No scroller of its own when nested: the widget's
+            wrapper is the one scroll container for the whole panel. */}
+        <div ref={timelineRef} className={`px-3 ${nested ? '' : 'max-h-[60vh] overflow-y-auto'}`}>
+          <div className="relative" style={{ height: (hourTo - hourFrom) * HOUR_H }}>
+            {visibleHours.map(h => (
+              <div key={h} className="absolute left-0 right-0 border-t border-white/[0.07]"
+                style={{ top: topOfMinute(h * 60), height: HOUR_H }}>
+                <span className="absolute left-0 top-1 text-[13px] text-white/35 select-none w-11 text-right pr-2 leading-none tabular-nums">
+                  {new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' }).replace(' ', '\u202f')}
+                </span>
+              </div>
+            ))}
+
+            {selectedIsToday && (
+              <div className="absolute left-0 right-0 z-20 flex items-center pointer-events-none"
+                style={{ top: topOfMinute(nowMinute) - 1 }}>
+                <span className="w-11 shrink-0" />
+                <div className="w-2.5 h-2.5 rounded-full bg-red-400 -ml-1.5 flex-shrink-0" />
+                <div className="flex-1 h-0.5 bg-red-400/70" />
+              </div>
+            )}
+
+            {timedEvs.map(ev => {
+              const s       = statusOf(ev), t = tone(s, false)
+              const startM  = minuteOfDay(ev.start)
+              const endM    = endMinuteOfDay(ev)
+              const top     = topOfMinute(startM)
+              const height  = Math.max(((Math.max(endM - startM, 30)) / 60) * HOUR_H, 30)
+              return (
+                <button key={ev.id} onClick={() => setSelectedEvent(ev)}
+                  className={`absolute left-12 right-0 rounded-r-xl px-3 py-1.5 overflow-hidden text-left border-l-[3px] flex flex-col justify-start
+                              active:brightness-125 ${t.box}`}
+                  style={{ top, height }}>
+                  <p className={`text-[14px] font-semibold leading-tight truncate ${t.text}`}>{ev.title}</p>
+                  {height > 40 && (
+                    <p className="text-[13px] leading-tight mt-0.5 text-white/55">
+                      {fmtTime(ev.start)}{ev.end.length !== 10 ? ` – ${fmtTime(ev.end)}` : ''}
+                      {s?.status === 'accepted' && ' · ✓'}{s?.status === 'rescheduled' && ' · moved'}
+                    </p>
+                  )}
+                </button>
+              )
+            })}
+
+            {dayEvents.length === 0 && (
+              <button onClick={() => setShowNewEvent(true)}
+                className="absolute left-12 right-0 h-12 rounded-xl border border-dashed border-white/15 text-[14px] text-white/50 flex items-center justify-center gap-1.5 active:bg-white/5"
+                style={{ top: topOfMinute(Math.max(hourFrom, 9) * 60) + 4 }}>
+                <Plus size={16} />Add something to this day
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+
+  const week = (
+    <section className="flex flex-col gap-2 min-w-0">
+      <h3 className={`${label} px-1`}>Coming up this week</h3>
+      {comingUp.length === 0 ? (
+        <div className="rounded-2xl bg-white/[0.03] border border-hairline p-4 text-[14px] text-white/50">Nothing in the next seven days.</div>
+      ) : (
+        <div className="rounded-2xl bg-white/[0.03] border border-hairline flex flex-col divide-y divide-white/5 overflow-hidden">
+          {comingUp.map(([k, evs]) => {
+            const d = new Date(k + 'T12:00')
+            const isToday = k === todayKey
+            const tomorrow = k === localDateKey(new Date(now.getTime() + 86_400_000).toISOString())
+            return (
+              <div key={k} className="flex gap-3 px-3 py-2.5">
+                <button onClick={() => goTo(k)} aria-label={`Show ${fmtFullDate(k)}`}
+                  className="w-14 shrink-0 flex flex-col items-center justify-center rounded-xl active:bg-white/5 py-1">
+                  <span className={`text-[13px] font-semibold ${isToday ? 'text-yellow-200' : 'text-white/55'}`}>
+                    {isToday ? 'Today' : tomorrow ? 'Tmrw' : WEEKDAYS[d.getDay()]}
+                  </span>
+                  <span className="text-[22px] font-bold text-white leading-tight tabular-nums">{d.getDate()}</span>
+                </button>
+                <div className="flex-1 min-w-0 flex flex-col gap-1">
+                  {evs.map(ev => {
+                    const t = tone(statusOf(ev), ev.allDay)
+                    return (
+                      <button key={ev.id} onClick={() => setSelectedEvent(ev)}
+                        className="flex items-center gap-2.5 min-h-[2.75rem] px-2 rounded-xl text-left active:bg-white/5">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${t.dot}`} />
+                        <span className={`flex-1 min-w-0 truncate text-[15px] ${t.text}`}>{ev.title}</span>
+                        <span className="shrink-0 text-[13px] text-white/50 tabular-nums">
+                          {ev.allDay ? 'All day' : fmtTime(ev.start)}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+
   return (
     <>
       <style>{`@keyframes tsSlideUp { from { transform: translateY(100%) } to { transform: translateY(0) } }`}</style>
 
-      <div className={`flex flex-col ${nested ? 'pt-2' : 'h-full pt-16'} relative`}>
-
-        {/* ══ Month strip ════════════════════════════════════════════════════ */}
-        <div className="flex-shrink-0 px-3 pb-2">
-
-          {/* Nav row */}
-          <div className="flex items-center justify-between mb-2">
-            <button onClick={prevMonth} aria-label="Previous month"
-              className="w-9 h-9 rounded-full bg-white/10 text-white text-xl flex items-center justify-center active:scale-90">
-              ‹
-            </button>
-            <span className="text-base font-bold text-white tracking-wide">{monthName} {viewYear}</span>
-            <button onClick={nextMonth} aria-label="Next month"
-              className="w-9 h-9 rounded-full bg-white/10 text-white text-xl flex items-center justify-center active:scale-90">
-              ›
-            </button>
+      <div className={`flex flex-col gap-4 ${nested ? '' : 'h-full pt-16 px-4 overflow-y-auto'}`}>
+        {header}
+        <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(340px,2fr)] lg:gap-8 lg:items-start">
+          <div className="flex flex-col gap-5 min-w-0">
+            {month}
+            {/* Under the month on a wide screen; after the day on a narrow one,
+                where the day you tapped belongs right under the tap. */}
+            <div className="hidden lg:block">{week}</div>
           </div>
-
-          {/* Weekday headers */}
-          <div className="grid grid-cols-7 text-center mb-1">
-            {['Su','Mo','Tu','We','Th','Fr','Sa'].map(d => (
-              <span key={d} className="text-[10px] text-white/25 select-none">{d}</span>
-            ))}
-          </div>
-
-          {/* Grid */}
-          {loadingMonth ? (
-            <div className="flex items-center justify-center h-28">
-              <span className="w-5 h-5 rounded-full border-2 border-white/20 border-t-cyan-400 animate-spin" />
-            </div>
-          ) : (
-            <div className="grid grid-cols-7 gap-0.5">
-              {Array.from({ length: firstDay }).map((_, i) => <div key={`pad-${i}`} />)}
-              {Array.from({ length: daysInMonth }).map((_, i) => {
-                const day   = i + 1
-                const isT   = day === now.getDate() && viewMonth === now.getMonth() && viewYear === now.getFullYear()
-                const isSel = day === selectedDay
-                const dKey  = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-                const evs   = eventsByDay.get(dKey) ?? []
-                const dots  = evs.slice(0, 3)
-                const extra = evs.length - 3
-                return (
-                  <button key={day} onClick={() => setSelectedDay(day)}
-                    className={`flex flex-col items-center justify-start pt-1 pb-0.5 rounded-lg min-h-[46px] transition-colors
-                      ${isSel ? 'bg-cyan-500 text-black' : isT ? 'bg-white/20 text-white' : 'text-white/70 hover:bg-white/10 active:bg-white/20'}`}>
-                    <span className="text-xs font-semibold leading-none">{day}</span>
-                    {evs.length > 0 && (
-                      <div className="flex gap-[2px] mt-1 items-center justify-center flex-wrap px-0.5">
-                        {dots.map((dotEv, idx) => (
-                          <span key={idx} className={`w-[5px] h-[5px] rounded-full flex-shrink-0
-                            ${dotEv.allDay
-                              ? (isSel ? 'bg-black/50' : 'bg-purple-400')
-                              : (isSel ? 'bg-black/50' : 'bg-cyan-400')}`} />
-                        ))}
-                        {extra > 0 && (
-                          <span className={`text-[8px] leading-none ${isSel ? 'text-black/60' : 'text-white/35'}`}>
-                            +{extra}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* ══ Divider ════════════════════════════════════════════════════════ */}
-        <div className="flex-shrink-0 border-t border-white/10 mx-3" />
-
-        {/* ══ Day detail ═════════════════════════════════════════════════════
-            `flex-1 min-h-0` only on the full-screen path, where there is a fixed
-            height to divide up. Nested, the panel is as tall as its content and
-            those two classes describe a share of nothing. */}
-        <div className={`flex flex-col ${nested ? '' : 'flex-1 min-h-0'}`}>
-
-          {/* Heading */}
-          <div className="flex-shrink-0 px-4 pt-2 pb-1 flex items-baseline gap-2">
-            <span className="text-sm font-bold text-white">
-              {new Date(viewYear, viewMonth, selectedDay).toLocaleDateString([], {
-                weekday: 'long', month: 'long', day: 'numeric',
-              })}
-            </span>
-            {dayEvents.length > 0 && (
-              <span className="text-xs text-cyan-400">
-                {dayEvents.length} event{dayEvents.length !== 1 ? 's' : ''}
-              </span>
-            )}
-          </div>
-
-          {/* All-day events — tappable */}
-          {allDayEvs.length > 0 && (
-            <div className="flex-shrink-0 px-4 pb-1.5 flex flex-col gap-1">
-              {allDayEvs.map(ev => {
-                const s = statuses[ev.id]
-                return (
-                  <button key={ev.id} onClick={() => setSelectedEvent(ev)}
-                    className={`flex items-center gap-2 rounded-lg px-3 py-2 w-full text-left transition-colors active:scale-[0.98]
-                      ${s?.status === 'accepted' ? 'bg-green-500/15 border border-green-400/30'
-                      : s?.status === 'declined' ? 'bg-white/5 border border-white/10 opacity-50'
-                      : 'bg-purple-500/15 border border-purple-400/30'}`}>
-                    <span className={`w-2 h-2 rounded-full flex-shrink-0
-                      ${s?.status === 'accepted' ? 'bg-green-400'
-                      : s?.status === 'declined' ? 'bg-white/30' : 'bg-purple-400'}`} />
-                    <span className={`text-xs font-medium flex-1 truncate
-                      ${s?.status === 'declined' ? 'line-through text-white/40'
-                      : s?.status === 'accepted' ? 'text-green-200' : 'text-purple-200'}`}>
-                      {ev.title}
-                    </span>
-                    <span className={`text-[10px] flex-shrink-0
-                      ${s?.status === 'accepted' ? 'text-green-400'
-                      : s?.status === 'declined' ? 'text-white/20' : 'text-purple-400/50'}`}>
-                      {s?.status === 'accepted' ? '✓' : s?.status === 'declined' ? '✗' : 'All day'}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-
-          {/* Hour-by-hour timeline.
-              No scroller of its own when nested: the widget's wrapper is the
-              single scroll container for the whole panel, and an inner one here
-              is a dead zone — `overscroll-behavior: contain` (index.css) stops a
-              drag that reaches its end from chaining out, so the finger moves
-              and nothing happens. The clipped hour window above is what makes
-              that affordable. */}
-          <div ref={timelineRef}
-            // pb-24 leaves room for the floating buttons below, which sit over
-            // the end of the timeline rather than after it.
-            className={`px-4 pb-24 ${nested ? '' : 'flex-1 min-h-0 overflow-y-auto'}`}>
-            <div className="relative" style={{ height: (hourTo - hourFrom) * HOUR_H }}>
-
-              {/* Hour rows */}
-              {visibleHours.map(h => (
-                <div key={h} className="absolute left-0 right-0 border-t border-white/[0.06]"
-                  style={{ top: topOfMinute(h * 60), height: HOUR_H }}>
-                  <span className="absolute left-0 top-0.5 text-[10px] text-white/20 select-none w-9 text-right pr-1.5 leading-none">
-                    {String(h).padStart(2, '0')}
-                  </span>
-                </div>
-              ))}
-
-              {/* Current-time needle */}
-              {selectedIsToday && (
-                <div className="absolute left-0 right-0 z-20 flex items-center pointer-events-none"
-                  style={{ top: topOfMinute(nowMinute) - 1 }}>
-                  <span className="w-9 text-right pr-1 text-[9px] text-red-400 leading-none select-none flex-shrink-0">
-                    {String(now.getHours()).padStart(2,'0')}:{String(now.getMinutes()).padStart(2,'0')}
-                  </span>
-                  <div className="w-2 h-2 rounded-full bg-red-400 -mx-1 flex-shrink-0" />
-                  <div className="flex-1 h-px bg-red-400/60" />
-                </div>
-              )}
-
-              {/* Timed event blocks — tappable */}
-              {timedEvs.map(ev => {
-                const s        = statuses[ev.id]
-                const startM   = minuteOfDay(ev.start)
-                const endM     = endMinuteOfDay(ev)
-                const top      = topOfMinute(startM)
-                const height   = Math.max(((Math.max(endM - startM, 30)) / 60) * HOUR_H, 28)
-                const declined = s?.status === 'declined'
-                const accepted = s?.status === 'accepted'
-                return (
-                  <button key={ev.id} onClick={() => setSelectedEvent(ev)}
-                    className={`absolute left-10 right-0 rounded-r-xl px-2.5 py-1 overflow-hidden text-left
-                                transition-colors active:brightness-125
-                      ${declined ? 'bg-white/5 border-l-[3px] border-white/20 opacity-50'
-                      : accepted ? 'bg-green-500/15 border-l-[3px] border-green-400'
-                      :            'bg-cyan-500/15 border-l-[3px] border-cyan-400'}`}
-                    style={{ top, height }}>
-                    <p className={`text-xs font-semibold leading-tight truncate
-                      ${declined ? 'line-through text-white/40'
-                      : accepted ? 'text-green-100' : 'text-cyan-100'}`}>
-                      {ev.title}
-                    </p>
-                    {height > 30 && (
-                      <p className={`text-[10px] leading-tight mt-0.5
-                        ${declined ? 'text-white/20' : accepted ? 'text-green-400/70' : 'text-cyan-400/70'}`}>
-                        {fmtTime(ev.start)}{ev.end.length !== 10 ? ` – ${fmtTime(ev.end)}` : ''}
-                        {accepted && ' ✓'}{s?.status === 'rescheduled' && ' ↩'}
-                      </p>
-                    )}
-                  </button>
-                )
-              })}
-
-              {timedEvs.length === 0 && allDayEvs.length === 0 && (
-                <p className="absolute left-10 text-white/20 text-xs" style={{ top: topOfMinute(9 * 60) + 4 }}>
-                  No events
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* ══ Action buttons ═════════════════════════════════════════════════
-            STICKY, not absolute.
-
-            `absolute bottom-5` is positioned against this panel's own box, and
-            in the merged Time corner that box is the whole scrolling page — so
-            "Add event" sat below the end of the timeline and could only be
-            reached by scrolling to the bottom of the day first, which is the
-            opposite of what a floating action button is for.
-
-            Sticky rather than fixed because the widget's expanded overlay is a
-            framer-motion element that animates `scale`: a transformed ancestor
-            re-roots `position: fixed` onto itself, so fixed would be a silent
-            coin-flip. A zero-height sticky strip has neither problem, and on the
-            full-screen path (no scroller) it degrades to sitting at the end of
-            the column — exactly where it was before. */}
-        <div className="sticky bottom-0 z-[5] h-0 pointer-events-none">
-          <div className="absolute left-5 right-5 flex items-center justify-between"
-            style={{ bottom: 'max(1.25rem, env(safe-area-inset-bottom))' }}>
-            <button onClick={playTestSound} aria-label="Test speakers"
-              className="pointer-events-auto w-14 h-14 rounded-full bg-white/10 backdrop-blur-md text-white
-                         flex items-center justify-center text-2xl shadow-lg
-                         active:scale-90 transition-transform">
-              🔊
-            </button>
-
-            <button onClick={() => setShowNewEvent(true)} aria-label="Add event"
-              className="pointer-events-auto w-14 h-14 rounded-full bg-cyan-500 text-black
-                         flex items-center justify-center text-3xl font-light shadow-lg shadow-cyan-500/30
-                         active:scale-90 transition-transform">
-              +
-            </button>
-          </div>
+          {dayPanel}
+          <div className="lg:hidden">{week}</div>
         </div>
 
         {/* ══ Sheets ════════════════════════════════════════════════════════ */}
