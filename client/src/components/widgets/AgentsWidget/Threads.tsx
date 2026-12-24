@@ -28,6 +28,7 @@ import {
 import { keyboardMode } from '../../../hooks/useKeyboardMode'
 import type { ProjectThreadsState } from '../../../hooks/useProjectThreads'
 import { Chevron, Chip, Problem, SectionTitle, TwoTap } from './parts'
+import { passes, threadFocus, type FocusFilter } from './focus'
 import { SessionRow } from './Sessions'
 
 const OLD_LIST_MS = 24 * 60 * 60_000
@@ -115,7 +116,7 @@ function ThreadRow({ t, now, listAt, onRemove }: {
 }
 
 /** One of the two lists: its heading with the counts and the list's age, then its rows. */
-function CloudList({ title, list, at, waiting, threads, view, now, onDismiss }: {
+function CloudList({ title, list, at, waiting, threads, view, now, onDismiss, filter = 'all' }: {
   title: string
   list: ProjectThread[]
   /** When a whole list of this kind last arrived. */
@@ -126,8 +127,23 @@ function CloudList({ title, list, at, waiting, threads, view, now, onDismiss }: 
   view: AgentsView
   now: number
   onDismiss: (key: string) => Promise<void>
+  filter?: FocusFilter
 }) {
+  const [showFinished, setShowFinished] = useState(false)
   const sessions = boardSessions(view)
+  const focusOf = (t: ProjectThread) => threadFocus(t, threadSession(t, sessions))
+  const shown = list.filter(t => passes(focusOf(t), filter))
+  const isDone = (t: ProjectThread) => t.state === 'done' && !threadSession(t, sessions)
+  const live = shown.filter(t => !isDone(t))
+  const done = shown.filter(isDone)
+  const row = (t: ProjectThread) => {
+    const s = threadSession(t, sessions)
+    return s
+      ? <SessionRow key={t.id} s={s} now={now} onDismiss={onDismiss} name={t.title}
+          machine={view.machines.find(m => m.machine === s.machine)}
+          extra={<ThreadExtras t={t} onRemove={threads.remove} />} />
+      : <ThreadRow key={t.id} t={t} now={now} listAt={at} onRemove={threads.remove} />
+  }
   const finished = list.filter(t => t.state === 'done').length
   const open = list.length - finished
   const forYou = list.filter(t => t.state !== 'working' && t.state !== 'done').length
@@ -137,6 +153,7 @@ function CloudList({ title, list, at, waiting, threads, view, now, onDismiss }: 
     finished ? `${finished} finished` : '',
     at ? `as of ${clock(at, now)}` : '',
   ].filter(Boolean).join(' · ')
+  if (filter !== 'all' && shown.length === 0) return null
 
   return (
     <section className="flex flex-col gap-2">
@@ -149,16 +166,23 @@ function CloudList({ title, list, at, waiting, threads, view, now, onDismiss }: 
       {list.length === 0 ? (
         <p className="text-[16px] text-white/55 leading-relaxed px-1">{at ? 'Nothing is open.' : waiting}</p>
       ) : (
-        <ul className="flex flex-col gap-2">
-          {list.map(t => {
-            const s = threadSession(t, sessions)
-            return s
-              ? <SessionRow key={t.id} s={s} now={now} onDismiss={onDismiss} name={t.title}
-                  machine={view.machines.find(m => m.machine === s.machine)}
-                  extra={<ThreadExtras t={t} onRemove={threads.remove} />} />
-              : <ThreadRow key={t.id} t={t} now={now} listAt={at} onRemove={threads.remove} />
-          })}
-        </ul>
+        <>
+          {live.length > 0 && <ul className="flex flex-col gap-2">{live.map(row)}</ul>}
+          {/* Finished-but-never-resolved ones only have to be recognised, so
+              they fold behind one line instead of pushing the rest down. */}
+          {filter === 'all' && done.length > 0 && (
+            <div className="rounded-2xl bg-white/[0.02] border border-hairline">
+              <button type="button" onClick={() => setShowFinished(v => !v)} aria-expanded={showFinished}
+                className="w-full min-h-12 px-4 py-2.5 flex items-center gap-3 text-left">
+                <span className="min-w-0 flex-1 text-[15px] text-white/60 leading-snug">
+                  {done.length} finished, not {title === 'Project threads' ? 'resolved' : 'archived'} yet
+                </span>
+                <Chevron open={showFinished} />
+              </button>
+              {showFinished && <ul className="flex flex-col gap-2 px-2 pb-2">{done.map(row)}</ul>}
+            </div>
+          )}
+        </>
       )}
       {!at && list.length > 0 && (
         <p className="text-[15px] leading-snug text-white/45 px-1">Only the ones that reported themselves are listed: no whole list has arrived yet.</p>
@@ -167,11 +191,12 @@ function CloudList({ title, list, at, waiting, threads, view, now, onDismiss }: 
   )
 }
 
-export function ThreadsSection({ threads, view, now, onDismiss }: {
+export function ThreadsSection({ threads, view, now, onDismiss, filter = 'all' }: {
   threads: ProjectThreadsState
   view: AgentsView
   now: number
   onDismiss: (key: string) => Promise<void>
+  filter?: FocusFilter
 }) {
   const tv = threads.view
   if (!tv) return threads.error ? <section className="flex flex-col gap-2"><SectionTitle>Project threads</SectionTitle><Problem>{threads.error}</Problem></section> : null
@@ -180,10 +205,10 @@ export function ThreadsSection({ threads, view, now, onDismiss }: {
   return (
     <>
       {threads.error && <Problem>{threads.error}</Problem>}
-      <CloudList title="Project threads" list={project} at={tv.listAt} threads={threads} view={view} now={now} onDismiss={onDismiss}
+      <CloudList title="Project threads" list={project} at={tv.listAt} threads={threads} view={view} now={now} onDismiss={onDismiss} filter={filter}
         waiting="No list of project threads has arrived yet. They live in Claude’s cloud, which sends the list here once it can reach this dashboard." />
       {(cloud.length > 0 || tv.cloudAt) && (
-        <CloudList title="Claude Code in the cloud" list={cloud} at={tv.cloudAt} threads={threads} view={view} now={now} onDismiss={onDismiss}
+        <CloudList title="Claude Code in the cloud" list={cloud} at={tv.cloudAt} threads={threads} view={view} now={now} onDismiss={onDismiss} filter={filter}
           waiting="No list of claude.ai/code sessions has arrived yet." />
       )}
     </>

@@ -293,7 +293,9 @@ export function useMailbox(open: boolean) {
     setBody(null)
     try {
       const m = await json<MailBody>(`/api/mail/messages/${id}?account=${encodeURIComponent(account)}`)
-      setBody(m)
+      // Shown as read at once: it is being marked read just below, and a
+      // reader offering "Mark read" on the message you just opened is wrong.
+      setBody(m.unread ? { ...m, unread: false } : m)
       if (m.unread) {
         setMessages(prev => prev.map(x => (x.id === id ? { ...x, unread: false } : x)))
         setLabels(prev => prev.map(l => (m.labels.includes(l.id) ? { ...l, unread: Math.max(0, l.unread - 1) } : l)))
