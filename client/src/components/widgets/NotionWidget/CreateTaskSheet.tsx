@@ -50,16 +50,16 @@ export default function CreateTaskSheet({
     .filter(g => g.boards.length > 0)
 
   return (
-    <div className="fixed inset-0 z-[9050] flex flex-col justify-end">
+    <div className="fixed inset-0 z-[9050] flex flex-col justify-end lg:justify-center lg:items-center lg:p-6">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative bg-[#0e1117] border-t border-white/10 rounded-t-3xl z-40 overflow-y-auto max-h-[92vh] kb-room max-w-3xl w-full mx-auto">
+      <div className="relative bg-[#0e1117] border-t border-white/10 rounded-t-3xl lg:rounded-3xl lg:border z-40 overflow-y-auto max-h-[92vh] kb-room max-w-xl w-full mx-auto">
         <div className="px-5 pb-10 pt-3">
           <div className="w-10 h-1 rounded-full bg-white/15 mx-auto mb-4" />
           <h2 className="text-base font-bold text-white mb-5">New Task</h2>
           <div className="flex flex-col gap-5">
             {takers.length > 1 && (
               <div className="flex flex-col gap-2">
-                <span className="text-sm text-white/35 uppercase tracking-wider font-medium">Where</span>
+                <span className="text-[13px] text-white/60 uppercase tracking-widest font-semibold">Where</span>
                 {groups.map(g => (
                   <div key={g.team?.id ?? 'none'} className="flex items-center gap-2 overflow-x-auto pb-0.5 scrollbar-hide">
                     {g.team && teams.length > 1 && (
@@ -82,7 +82,7 @@ export default function CreateTaskSheet({
               </div>
             )}
             <label className="flex flex-col gap-2">
-              <span className="text-sm text-white/35 uppercase tracking-wider font-medium">Title</span>
+              <span className="text-[13px] text-white/60 uppercase tracking-widest font-semibold">Title</span>
               <TouchInput value={title} onChange={setTitle}
                 placeholder="Task name…"
                 ariaLabel="Task title"
@@ -96,7 +96,7 @@ export default function CreateTaskSheet({
             )}
             {activeSchema.dueKey && (
               <div className="flex flex-col gap-2">
-                <span className="text-sm text-white/35 uppercase tracking-wider font-medium">Due date</span>
+                <span className="text-[13px] text-white/60 uppercase tracking-widest font-semibold">Due date</span>
                 <div className="flex gap-2">
                   {[{ label: 'Today', days: 0 }, { label: 'Tomorrow', days: 1 }, { label: 'Next week', days: 7 }].map(({ label, days }) => {
                     const iso = isoInDays(days)

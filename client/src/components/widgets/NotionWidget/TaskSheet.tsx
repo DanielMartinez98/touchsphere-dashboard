@@ -40,14 +40,14 @@ export default function TaskSheet({
   const canAssign = !!schema.peopleKey
   const names = task.assignees.map(a => a.name).filter(Boolean)
   return (
-    <div className="fixed inset-0 z-[9050] flex flex-col justify-end">
+    <div className="fixed inset-0 z-[9050] flex flex-col justify-end lg:justify-center lg:items-center lg:p-6">
       <div className="absolute inset-0 bg-black/60" onClick={onClose} />
-      <div className="relative bg-[#0e1117] border-t border-white/10 rounded-t-3xl z-40 overflow-y-auto max-h-[92vh] kb-room max-w-3xl w-full mx-auto">
+      <div className="relative bg-[#0e1117] border-t border-white/10 rounded-t-3xl lg:rounded-3xl lg:border z-40 overflow-y-auto max-h-[92vh] kb-room max-w-xl w-full mx-auto">
         <div className="px-5 pb-10 pt-3">
           <div className="w-10 h-1 rounded-full bg-white/15 mx-auto mb-4" />
           <div className="flex flex-col gap-5">
             <label className="flex flex-col gap-2">
-              <span className="text-sm text-white/35 uppercase tracking-wider font-medium flex items-center gap-2">
+              <span className="text-[13px] text-white/60 uppercase tracking-widest font-semibold flex items-center gap-2">
                 {team && <span className="w-2.5 h-2.5 rounded-full" style={{ background: team.color }} />}
                 {team ? `${team.name} · ` : 'Task'}{sourceTitle ?? ''}
               </span>
@@ -65,7 +65,7 @@ export default function TaskSheet({
             )}
             {schema.dueKey && (
               <div className="flex flex-col gap-2">
-                <span className="text-sm text-white/35 uppercase tracking-wider font-medium">Due date</span>
+                <span className="text-[13px] text-white/60 uppercase tracking-widest font-semibold">Due date</span>
                 <div className="flex gap-2">
                   {quick.map(({ label, days }) => {
                     const iso = isoInDays(days)
@@ -101,7 +101,7 @@ export default function TaskSheet({
             )}
             {canAssign && (
               <div className="flex flex-col gap-2">
-                <span className="text-sm text-white/35 uppercase tracking-wider font-medium">Assigned to</span>
+                <span className="text-[13px] text-white/60 uppercase tracking-widest font-semibold">Assigned to</span>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className={`flex-1 min-w-0 text-base ${names.length ? 'text-white' : 'text-amber-200/70'}`}>
                     {names.length ? names.join(', ') : 'Nobody yet'}
@@ -124,7 +124,7 @@ export default function TaskSheet({
             )}
             {taskProjects.length > 0 && (
               <div className="flex flex-col gap-2">
-                <span className="text-sm text-white/35 uppercase tracking-wider font-medium">Project</span>
+                <span className="text-[13px] text-white/60 uppercase tracking-widest font-semibold">Project</span>
                 <div className="flex gap-2 flex-wrap">
                   {taskProjects.map(p => (
                     <span key={p.id} className="px-3 py-2 rounded-xl text-sm bg-blue-500/15 text-blue-200/85">

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { RotateCw, Mic, Plus, Check, ChevronRight, ChevronDown, Folder, UserRound } from 'lucide-react'
+import { RotateCw, Mic, Plus, Check, ChevronRight, ChevronDown, UserRound, SlidersHorizontal, X } from 'lucide-react'
 import type {
   NotionTask, NotionSchema, TaskFields, ProjectRef, NotionBoard, NotionTeam, CalendarItem, NotionErrorKind, NotionIdentity,
 } from '../../../hooks/useNotion'
@@ -10,7 +10,8 @@ import TaskSheet from './TaskSheet'
 import CreateTaskSheet from './CreateTaskSheet'
 import TeamChips from './TeamChips'
 import IdentityPicker from './IdentityPicker'
-import { byUrgency, bucketOf, BUCKET_ORDER, BUCKET_LABELS, isoInDays, todayKey, fmtDay, kindGlyph, type Bucket } from './task-utils'
+import { Segmented, SectionLabel, Sheet } from './ui'
+import { byUrgency, bucketOf, BUCKET_ORDER, BUCKET_LABELS, isoInDays, todayKey, fmtDay, dayDiff, kindGlyph, type Bucket } from './task-utils'
 import { buildEntries, groupByDay, useGoogleMonths, monthKeys, ALL_LAYERS } from './agenda'
 
 // ── My work ──────────────────────────────────────────────────────────────────
@@ -66,7 +67,7 @@ export default function MyWorkView({
   const [projectFilter, setProjectFilter] = useState<string | null>(initialProject)
   const [scope,         setScope]         = useState<Scope>(initialScope)
   const [showDone,      setShowDone]      = useState(false)
-  const [showProjects,  setShowProjects]  = useState(!!initialProject)
+  const [filtering,     setFiltering]     = useState(false)
   const voice = useVoiceCapture()
 
   const boardById = useMemo(() => new Map(boards.map(b => [b.id, b])), [boards])
@@ -109,7 +110,9 @@ export default function MyWorkView({
   const projectsInUse = (() => {
     const counts = new Map<string, number>()
     let unassigned = 0
+    // Open tasks only, so the counts agree with the "Show N tasks" button.
     for (const t of scoped) {
+      if (t.done) continue
       if (t.projectIds.length === 0) unassigned++
       for (const id of t.projectIds) counts.set(id, (counts.get(id) ?? 0) + 1)
     }
@@ -166,242 +169,302 @@ export default function MyWorkView({
         team={tm ? { name: tm.name, color: tm.color } : null}
         onTap={() => setEditing(task.id)}
         onToggleDone={() => toggleDone(task)}
-        onTapProject={id => { setProjectFilter(projectFilter === id ? null : id); setShowProjects(true) }}
+        onTapProject={id => setProjectFilter(projectFilter === id ? null : id)}
       />
     )
   }
 
   const teamName = team ? teamById.get(team)?.name : null
+  const filtersOn = (scope !== 'mine' ? 1 : 0) + (projectFilter !== null ? 1 : 0)
+  const projectLabel = projectFilter === '__none__' ? 'No project' : projectFilter ? (projects[projectFilter]?.title ?? 'Project') : null
+  const ready = !loading && !error
+
+  // The glance: my open tasks by when. Tapping one narrows the list to it.
+  const focusStrip = (
+    <div className="grid grid-cols-4 gap-1.5">
+      {(['overdue', 'today', 'week', 'nodate'] as Bucket[]).map(b => {
+        const n = focus[b]
+        const active = bucket === b
+        const hot = b === 'overdue' && n > 0
+        return (
+          <button key={b} type="button" onClick={() => { setBucket(active ? null : b); setScope('mine') }}
+            aria-pressed={active}
+            className={`h-[60px] rounded-2xl flex flex-col items-center justify-center leading-none transition-colors border
+              ${active ? 'bg-green-500/20 border-green-400/40' : hot ? 'bg-red-500/10 border-red-500/30 active:bg-red-500/20' : 'bg-white/[0.04] border-hairline active:bg-white/10'}`}>
+            <span className={`text-[22px] font-bold tabular-nums font-display ${hot ? 'text-red-300' : n > 0 ? 'text-white' : 'text-white/35'}`}>{n}</span>
+            <span className={`text-[13px] mt-1 ${hot ? 'text-red-200' : 'text-white/60'}`}>{b === 'week' ? '7 days' : BUCKET_LABELS[b]}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+
+  // The next seven days, compact: a day per cell with its dots and a count.
+  // The first entry's title used to be squeezed in as ten characters
+  // ("Reel: c"), which named nothing; the Calendar tab is one tap away.
+  const weekStrip = (
+    <div className="flex flex-col gap-1.5">
+      <SectionLabel right={<button type="button" onClick={() => onOpenDay(today)} className="h-9 px-2 text-[14px] text-white/60 active:text-white">Calendar →</button>}>Coming up</SectionLabel>
+      <div className="grid grid-cols-7 gap-1">
+        {week.map(({ day, entries }) => {
+          const d = new Date(day + 'T12:00')
+          const isToday = day === today
+          return (
+            <button key={day} type="button" onClick={() => onOpenDay(day)} aria-label={`${fmtDay(day)}: ${entries.length} things`}
+              className={`rounded-xl py-2 flex flex-col items-center gap-1.5 border active:bg-white/10
+                ${isToday ? 'bg-green-500/10 border-green-400/30' : 'bg-white/[0.03] border-hairline'}`}>
+              <span className={`text-[12px] leading-none font-semibold ${isToday ? 'text-green-300' : 'text-white/55'}`}>{d.toLocaleDateString([], { weekday: 'short' })}</span>
+              <span className={`text-[17px] font-semibold leading-none tabular-nums ${isToday ? 'text-white' : 'text-white/80'}`}>{d.getDate()}</span>
+              <span className="flex items-center gap-0.5 h-2">
+                {entries.slice(0, 3).map(e => <span key={e.key} className="w-2 h-2 rounded-full" style={{ background: e.color }} />)}
+                {entries.length > 3 && <span className="text-[11px] text-white/60 leading-none ml-0.5">+{entries.length - 3}</span>}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+
+  // On a computer the side column has room to say what is on each day.
+  const weekList = (
+    <div className="flex flex-col gap-1.5">
+      <SectionLabel right={<button type="button" onClick={() => onOpenDay(today)} className="h-9 px-2 text-[14px] text-white/60 active:text-white">Calendar →</button>}>Coming up</SectionLabel>
+      {week.map(({ day, entries }) => (
+        <button key={day} type="button" onClick={() => onOpenDay(day)}
+          className="text-left rounded-xl px-3 py-2 bg-white/[0.03] border border-hairline active:bg-white/10 flex gap-3">
+          <span className={`w-24 shrink-0 text-[14px] font-semibold ${day === today ? 'text-green-300' : 'text-white/70'}`}>{dayDiff(day) <= 1 ? fmtDay(day) : new Date(day + 'T12:00').toLocaleDateString([], { weekday: 'short', day: 'numeric' })}</span>
+          <span className="flex-1 min-w-0 flex flex-col gap-0.5">
+            {entries.length === 0 && <span className="text-[14px] text-white/35">Nothing</span>}
+            {entries.slice(0, 3).map(e => (
+              <span key={e.key} className="flex items-center gap-2 text-[14px] text-white/85 min-w-0">
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ background: e.color }} />
+                <span className="truncate">{kindGlyph(e.kind)} {e.title}</span>
+              </span>
+            ))}
+            {entries.length > 3 && <span className="text-[13px] text-white/50">+{entries.length - 3} more</span>}
+          </span>
+        </button>
+      ))}
+    </div>
+  )
+
+  const unassignedLine = unassignedByTeam.length > 0 && scope !== 'unassigned' && me ? (
+    <button type="button" onClick={() => { setScope('unassigned'); setBucket(null) }}
+      className="w-full text-left rounded-xl px-3.5 py-2.5 bg-amber-500/[0.08] border border-amber-400/20 text-[14px] text-amber-100 active:bg-amber-500/15 flex items-center gap-2">
+      <span className="flex-1 min-w-0 truncate">
+        {unassignedByTeam.map(u => `${u.count} nobody has picked up${teams.length > 1 ? ` on ${u.team.name}` : ''}`).join(' · ')}
+      </span>
+      <ChevronRight size={16} className="shrink-0 text-amber-200/70" />
+    </button>
+  ) : null
 
   return (
-    <div className="flex flex-col gap-3 px-1 relative">
-      {/* Header: the title, who I am, refresh. */}
-      <div className="flex items-center gap-2">
-        <div className="flex-1 min-w-0">
-          <h2 className="text-xl font-bold font-display text-white">My work{teamName ? <span className="text-white/45 font-medium"> · {teamName}</span> : ''}</h2>
-          {!loading && !error && (
-            <p className="text-sm text-white/50 mt-0.5 tabular-nums">
-              {me
-                ? `${mineOpen.length} to do${focus.overdue ? ` · ${focus.overdue} overdue` : ''}${focus.today ? ` · ${focus.today} today` : ''}`
-                : `${inTeam.filter(t => !t.done).length} open · everyone's`}
-            </p>
-          )}
-        </div>
-        <button type="button" onClick={() => setPickingMe(v => !v)} aria-label="Who I am"
-          title={me ? me.name : 'Pick who you are'}
-          className={`h-11 pl-1.5 pr-3 rounded-full flex items-center gap-2 active:scale-95 ${pickingMe ? 'bg-green-500/25 text-green-200' : 'bg-glass-2 text-white/70'}`}>
-          <span className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center text-sm font-semibold">
-            {me ? (me.name || '?')[0]?.toUpperCase() : <UserRound size={16} />}
-          </span>
-          <span className="text-sm max-w-[6rem] truncate">{me ? me.name.split(' ')[0] : 'Who?'}</span>
-        </button>
-        {hasProjects && (
-          <button type="button" onClick={() => setShowProjects(v => !v)} aria-label="Filter by project"
-            className={`w-11 h-11 rounded-full flex items-center justify-center active:scale-90
-              ${showProjects || projectFilter !== null ? 'bg-blue-500/30 text-blue-200' : 'bg-glass-2 text-white/60'}`}>
-            <Folder size={18} />
-          </button>
-        )}
-        <button type="button" onClick={onRefresh} aria-label="Refresh"
-          className="w-11 h-11 rounded-full bg-glass-2 text-white/60 flex items-center justify-center active:scale-90"><RotateCw size={18} /></button>
-      </div>
-
-      {(pickingMe || (!loading && !error && !me && tasks.length > 0)) && (
-        <IdentityPicker onDone={() => setPickingMe(false)} />
-      )}
-
-      <TeamChips teams={teams} value={team} onChange={id => { setTeam(id); setBucket(null); setProjectFilter(null) }} counts={teamCounts} />
-
-      {/* The focus strip: my open tasks by when. Tapping narrows the list. */}
-      {!loading && !error && me && (
-        <div className="grid grid-cols-4 gap-1.5">
-          {(['overdue', 'today', 'week', 'nodate'] as Bucket[]).map(b => {
-            const n = focus[b]
-            const active = bucket === b
-            const hot = b === 'overdue' && n > 0
-            return (
-              <button key={b} type="button" onClick={() => { setBucket(active ? null : b); setScope('mine') }}
-                className={`h-14 rounded-xl flex flex-col items-center justify-center leading-none transition-colors border
-                  ${active ? 'bg-white/[0.14] border-white/20' : hot ? 'bg-red-500/10 border-red-500/25 active:bg-red-500/20' : 'bg-white/[0.04] border-transparent active:bg-white/10'}`}>
-                <span className={`text-xl font-bold tabular-nums font-display ${hot ? 'text-red-300' : n > 0 ? 'text-white' : 'text-white/30'}`}>{n}</span>
-                <span className={`text-[12px] mt-1 ${hot ? 'text-red-200/80' : 'text-white/45'}`}>{b === 'week' ? '7 days' : BUCKET_LABELS[b]}</span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-
-      {/* Mine / Everyone / Unassigned — only meaningful once somebody is picked. */}
-      {!loading && !error && me && (
+    // One column on the kiosk and the phone. On a computer the list gets the
+    // room and the glance (counts, the week, the unassigned pile) sits in a
+    // side column that stays put while the list scrolls.
+    <div className="flex flex-col gap-3 px-1 relative lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-8 lg:items-start">
+      <div className="flex flex-col gap-3 min-w-0">
+        {/* Toolbar: which team, the filters, who I am. Each is one tap. */}
         <div className="flex items-center gap-2">
-          <div className="flex gap-1 bg-white/[0.04] rounded-full p-1">
-            {(['mine', 'everyone', 'unassigned'] as Scope[]).map(s => (
-              <button key={s} type="button" onClick={() => { setScope(s); if (s !== 'mine') setBucket(null) }}
-                className={`h-9 px-3.5 rounded-full text-sm font-medium ${scope === s ? 'bg-green-500/25 text-green-200' : 'text-white/50 active:bg-white/[0.07]'}`}>
-                {s === 'mine' ? 'Mine' : s === 'everyone' ? 'Everyone' : 'Unassigned'}
-              </button>
-            ))}
+          <div className="flex-1 min-w-0">
+            {teams.length > 1
+              ? <TeamChips teams={teams} value={team} onChange={id => { setTeam(id); setBucket(null); setProjectFilter(null) }} counts={teamCounts} />
+              : <h2 className="text-xl font-bold font-display text-white px-1">My work</h2>}
           </div>
-          {unassignedByTeam.length > 0 && scope !== 'unassigned' && (
-            <button type="button" onClick={() => setScope('unassigned')}
-              className="flex-1 min-w-0 text-left text-sm text-amber-200/70 truncate active:text-amber-100">
-              {unassignedByTeam.map(u => `${u.count} unassigned${teams.length > 1 ? ` on ${u.team.name}` : ''}`).join(' · ')}
+          {ready && (
+            <button type="button" onClick={() => setFiltering(true)} aria-label="Filter"
+              className={`h-11 px-3.5 rounded-full flex items-center gap-1.5 text-[14px] font-semibold active:scale-95 shrink-0 border
+                ${filtersOn ? 'bg-green-500/20 text-white border-green-400/40' : 'bg-white/[0.06] text-white/75 border-hairline'}`}>
+              <SlidersHorizontal size={17} /><span className="hidden min-[420px]:inline">Filter</span>
+              {filtersOn > 0 && <span className="w-5 h-5 rounded-full bg-green-400 text-black text-[12px] font-bold flex items-center justify-center">{filtersOn}</span>}
             </button>
           )}
-        </div>
-      )}
-
-      {/* Project filter — derived from the tasks in view. */}
-      {showProjects && hasProjects && (
-        <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-hide">
-          <button type="button" onClick={() => setProjectFilter(null)}
-            className={`flex-shrink-0 px-3 py-1.5 rounded-full text-sm font-medium
-              ${projectFilter === null ? 'bg-blue-500/40 text-blue-100' : 'bg-white/[0.05] text-white/40 active:bg-white/[0.1]'}`}>
-            All projects
+          <button type="button" onClick={() => setPickingMe(v => !v)} aria-label={me ? `Signed in as ${me.name}. Change` : 'Pick who you are'}
+            className={`w-11 h-11 rounded-full flex items-center justify-center text-[15px] font-bold active:scale-95 shrink-0 border
+              ${pickingMe ? 'bg-green-500/25 text-green-100 border-green-400/40' : me ? 'bg-white/[0.12] text-white border-hairline' : 'bg-amber-500/20 text-amber-100 border-amber-400/40'}`}>
+            {me ? (me.name || '?')[0]?.toUpperCase() : <UserRound size={18} />}
           </button>
-          {projectsInUse.list.map(({ project, count, id }) => (
-            <button key={id} type="button"
-              onClick={() => setProjectFilter(projectFilter === id ? null : id)}
-              className={`flex-shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-medium
-                ${projectFilter === id ? 'bg-blue-500/40 text-blue-100' : 'bg-white/[0.05] text-white/55 active:bg-white/[0.1]'}`}>
-              <span>{project.icon ?? '📁'}</span>
-              <span className="truncate max-w-[7rem]">{project.title}</span>
-              <span className="opacity-50 tabular-nums">{count}</span>
+        </div>
+
+        {(pickingMe || (ready && !me && tasks.length > 0)) && (
+          <IdentityPicker onDone={() => setPickingMe(false)} />
+        )}
+
+        {ready && me && <div className="lg:hidden">{focusStrip}</div>}
+
+        {/* What the list is narrowed to, said in words with a way out. */}
+        {ready && (filtersOn > 0 || bucket) && (
+          <div className="flex items-center gap-2 px-1 text-[14px]">
+            <span className="flex-1 min-w-0 truncate text-white/75">
+              Showing {[bucket ? BUCKET_LABELS[bucket].toLowerCase() : null,
+                        scope === 'everyone' ? "everyone's" : scope === 'unassigned' ? 'unassigned' : 'my',
+                        'tasks', projectLabel ? `in ${projectLabel}` : null].filter(Boolean).join(' ')}
+            </span>
+            <button type="button" onClick={() => { setBucket(null); setScope('mine'); setProjectFilter(null) }}
+              className="h-9 px-3 rounded-full bg-white/[0.07] text-white/80 font-semibold flex items-center gap-1 active:bg-white/15">
+              <X size={14} />Clear
             </button>
+          </div>
+        )}
+
+        {ready && <div className="lg:hidden">{unassignedLine}</div>}
+        {ready && <div className="lg:hidden">{weekStrip}</div>}
+
+        {/* The list. */}
+        <div className="flex flex-col gap-2 pb-4">
+          {loading && (
+            <div className="flex items-center justify-center h-40">
+              <span className="w-9 h-9 rounded-full border-2 border-white/20 border-t-green-400 animate-spin" />
+            </div>
+          )}
+          {!loading && error && tasks.length === 0 && (
+            <div className="flex flex-col items-center gap-2 py-10 text-center px-4">
+              <p className="text-white/80 text-base">{error}</p>
+              <p className="text-white/55 text-[14px] mt-1">
+                {errorKind === 'unconfigured' ? 'Connect a Notion workspace in Settings → Notion and share your boards with the integration.'
+                 : errorKind === 'auth'      ? 'A workspace token no longer works. Check Settings → Notion → Teams.'
+                 : errorKind === 'access'    ? 'In Notion, open the database, tap ··· → Connections, and add this integration.'
+                 : errorKind === 'rate'      ? 'Too many requests in a short time. It clears itself; try again in a minute.'
+                 : errorKind === 'offline'   ? 'The dashboard server is not answering. Check that it is running.'
+                 : 'Tap Try again.'}
+              </p>
+              <button type="button" onClick={onRefresh}
+                className="mt-3 h-12 px-6 rounded-2xl bg-white/10 text-white/90 text-[14px] font-semibold active:bg-white/15">
+                Try again
+              </button>
+            </div>
+          )}
+          {!loading && error && tasks.length > 0 && (
+            <p className="text-[14px] text-amber-200/90 px-1">{error} · showing the last list that loaded</p>
+          )}
+          {ready && !anyTaskBoard && (
+            <p className="text-[14px] text-white/60 px-1 py-4 text-center">
+              No to-do board yet. In Settings → Notion, add a board or set one's role to Tasks.
+            </p>
+          )}
+          {ready && anyTaskBoard && pending.length === 0 && (
+            <div className="flex flex-col items-center gap-2 py-8">
+              {bucket || projectFilter || scope !== 'mine'
+                ? <p className="text-white/60 text-base">{scope === 'unassigned' ? 'Nothing unassigned.' : 'No tasks match the current filter.'}</p>
+                : <><Check size={40} className="text-green-400" /><p className="text-green-400 font-semibold mt-1">All done!</p></>}
+            </div>
+          )}
+          {ready && groups.map(g => (
+            <div key={g.bucket} className="flex flex-col gap-2">
+              <SectionLabel tone={g.bucket === 'overdue' ? 'red' : g.bucket === 'today' ? 'amber' : 'plain'} count={g.tasks.length}>
+                {BUCKET_LABELS[g.bucket]}
+              </SectionLabel>
+              {g.tasks.map(row)}
+            </div>
           ))}
-          {projectsInUse.unassigned > 0 && (
-            <button type="button"
-              onClick={() => setProjectFilter(projectFilter === '__none__' ? null : '__none__')}
-              className={`flex-shrink-0 px-3 py-1.5 rounded-full text-sm font-medium
-                ${projectFilter === '__none__' ? 'bg-blue-500/40 text-blue-100' : 'bg-white/[0.05] text-white/45 active:bg-white/[0.1]'}`}>
-              No project · <span className="opacity-60 tabular-nums">{projectsInUse.unassigned}</span>
-            </button>
+          {/* Completed tasks live behind a collapsed header so the active queue
+              stays short; the count still gives the day's sense of progress. */}
+          {ready && done.length > 0 && (
+            <>
+              <button type="button" onClick={() => setShowDone(v => !v)}
+                className="h-11 flex items-center gap-2 px-1 mt-1 active:opacity-70">
+                {showDone ? <ChevronDown size={16} className="text-white/55" /> : <ChevronRight size={16} className="text-white/55" />}
+                <span className="text-[13px] font-semibold uppercase tracking-widest text-white/60">Done</span>
+                <span className="text-[13px] text-white/45 tabular-nums">{done.length}</span>
+              </button>
+              {showDone && done.map(row)}
+            </>
           )}
         </div>
-      )}
 
-      {/* Coming up: the next seven days across the calendars. */}
-      {!loading && !error && (
-        <div className="flex flex-col gap-1">
-          <div className="flex items-baseline justify-between px-1">
-            <span className="text-sm font-medium uppercase tracking-[0.14em] text-white/50">Coming up</span>
-            <button type="button" onClick={() => onOpenDay(today)} className="text-sm text-white/40 active:text-white/70">Calendar →</button>
-          </div>
-          <div className="grid grid-cols-7 gap-1">
-            {week.map(({ day, entries }) => {
-              const d = new Date(day + 'T12:00')
-              const isToday = day === today
-              return (
-                <button key={day} type="button" onClick={() => onOpenDay(day)} title={fmtDay(day)}
-                  className={`rounded-xl px-1 py-2 flex flex-col items-center gap-1.5 border active:bg-white/10
-                    ${isToday ? 'bg-white/[0.08] border-white/15' : 'bg-white/[0.03] border-transparent'}`}>
-                  <span className={`text-[12px] leading-none ${isToday ? 'text-green-300' : 'text-white/40'}`}>{d.toLocaleDateString([], { weekday: 'narrow' })}</span>
-                  <span className={`text-base font-semibold leading-none tabular-nums ${isToday ? 'text-white' : 'text-white/75'}`}>{d.getDate()}</span>
-                  <span className="flex items-center gap-0.5 h-2.5">
-                    {entries.slice(0, 4).map(e => <span key={e.key} className="w-2 h-2 rounded-full" style={{ background: e.color }} />)}
-                    {entries.length > 4 && <span className="text-[10px] text-white/50 leading-none">+{entries.length - 4}</span>}
-                  </span>
-                  <span className="text-[11px] text-white/45 leading-none truncate w-full text-center">
-                    {entries.length === 0 ? '·' : `${kindGlyph(entries[0]!.kind)} ${entries[0]!.title}`.slice(0, 10)}
-                  </span>
+        {/* Adding is the one action on this screen, so it is a real button,
+            pinned to the bottom of the list as Draw pins its Draw button. It
+            replaces two floating circles that sat on top of the rows. */}
+        {ready && schema && anyTaskBoard && (
+          <div className="sticky bottom-0 z-10 -mx-1 px-1 pt-3 pb-1 bg-gradient-to-t from-[#07090d] via-[#07090d]/90 to-transparent">
+            {voice.listening && (
+              <div className="mb-2 bg-blue-500/20 backdrop-blur-md border border-blue-500/40 rounded-2xl px-4 py-2.5">
+                <p className="text-[13px] font-semibold text-blue-200 uppercase tracking-widest">Listening…</p>
+                <p className="text-[15px] text-white min-h-[1.4em]">{voice.interim || 'Say the task'}</p>
+              </div>
+            )}
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setCreating(true)}
+                className="flex-1 h-14 rounded-2xl bg-green-500 text-black text-[16px] font-bold flex items-center justify-center gap-2 active:scale-[0.98] shadow-lg shadow-green-500/20">
+                <Plus size={22} strokeWidth={2.6} />Add a task
+              </button>
+              {voice.supported && (
+                <button type="button" onClick={voice.listening ? voice.stop : dictateTask}
+                  aria-label={voice.listening ? 'Stop listening' : 'Say a task'}
+                  className={`w-14 h-14 rounded-2xl flex items-center justify-center active:scale-95 border
+                    ${voice.listening ? 'bg-red-500 text-white border-red-400 animate-pulse' : 'bg-white/[0.08] text-white/85 border-hairline'}`}>
+                  <Mic size={22} />
                 </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* The list. */}
-      <div className="flex flex-col gap-2 pb-20">
-        {loading && (
-          <div className="flex items-center justify-center h-40">
-            <span className="w-9 h-9 rounded-full border-2 border-white/20 border-t-green-400 animate-spin" />
-          </div>
-        )}
-        {!loading && error && tasks.length === 0 && (
-          <div className="flex flex-col items-center gap-2 py-10 text-center px-4">
-            <p className="text-white/70 text-base">{error}</p>
-            <p className="text-white/45 text-sm mt-1">
-              {errorKind === 'unconfigured' ? 'Connect a Notion workspace in Settings → Notion and share your boards with the integration.'
-               : errorKind === 'auth'      ? 'A workspace token no longer works. Check Settings → Notion → Teams.'
-               : errorKind === 'access'    ? 'In Notion, open the database, tap ··· → Connections, and add this integration.'
-               : errorKind === 'rate'      ? 'Too many requests in a short time. It clears itself; try again in a minute.'
-               : errorKind === 'offline'   ? 'The dashboard server is not answering. Check that it is running.'
-               : 'Tap refresh to try again.'}
-            </p>
-            <button type="button" onClick={onRefresh}
-              className="mt-3 h-11 px-5 rounded-full bg-white/10 text-white/80 text-sm font-semibold active:bg-white/15">
-              Try again
-            </button>
-          </div>
-        )}
-        {!loading && error && tasks.length > 0 && (
-          <p className="text-sm text-amber-200/80 px-1">{error} · showing the last list that loaded</p>
-        )}
-        {!loading && !error && !anyTaskBoard && (
-          <p className="text-sm text-white/45 px-1 py-4 text-center">
-            No to-do board yet. In Settings → Notion, add a board or set one's role to Tasks.
-          </p>
-        )}
-        {!loading && !error && anyTaskBoard && pending.length === 0 && (
-          <div className="flex flex-col items-center gap-2 py-8">
-            {bucket || projectFilter || scope !== 'mine'
-              ? <p className="text-white/45 text-base">{scope === 'unassigned' ? 'Nothing unassigned.' : 'No tasks match the current filter.'}</p>
-              : <><Check size={40} className="text-green-400" /><p className="text-green-400 font-semibold mt-1">All done!</p></>}
-          </div>
-        )}
-        {!loading && !error && groups.map(g => (
-          <div key={g.bucket} className="flex flex-col gap-2">
-            <div className="flex items-center gap-2 px-1 pt-2">
-              <span className={`text-sm font-medium uppercase tracking-[0.14em] ${g.bucket === 'overdue' ? 'text-red-300' : g.bucket === 'today' ? 'text-amber-200/90' : 'text-white/50'}`}>
-                {BUCKET_LABELS[g.bucket]}
-              </span>
-              <span className="text-sm text-white/35 tabular-nums">{g.tasks.length}</span>
+              )}
             </div>
-            {g.tasks.map(row)}
           </div>
-        ))}
-        {/* Completed tasks live behind a collapsed header so the active queue
-            stays short — the count still gives the day's sense of progress. */}
-        {!loading && !error && done.length > 0 && (
-          <>
-            <button type="button" onClick={() => setShowDone(v => !v)}
-              className="flex items-center gap-2 px-1 pt-3 pb-1 active:opacity-70">
-              {showDone ? <ChevronDown size={15} className="text-white/40" /> : <ChevronRight size={15} className="text-white/40" />}
-              <span className="text-sm font-medium uppercase tracking-[0.14em] text-white/50">Done</span>
-              <span className="text-sm text-white/35 tabular-nums">{done.length}</span>
-            </button>
-            {showDone && done.map(row)}
-          </>
         )}
       </div>
 
-      {!loading && !error && schema && anyTaskBoard && (
-        // Sticky (not absolute) so the buttons stay pinned to the bottom of the
-        // scroll viewport even when the task list overflows. pointer-events-none
-        // on the wrapper keeps the row beneath it tappable; the buttons re-enable
-        // it. The negative margin lets it overlay the list's pb-20 gutter rather
-        // than reserving a tall empty strip.
-        <div className="sticky bottom-3 z-10 -mt-14 flex flex-col items-end gap-2 pr-1 pointer-events-none">
-          {voice.supported && (
-            <button type="button" onClick={voice.listening ? voice.stop : dictateTask}
-              className={`pointer-events-auto w-12 h-12 rounded-full flex items-center justify-center shadow-lg active:scale-90 transition-transform
-                ${voice.listening ? 'bg-red-500 text-white shadow-red-500/30 animate-pulse' : 'bg-blue-500 text-white shadow-blue-500/30'}`}
-              aria-label="Dictate task"><Mic size={21} /></button>
+      {/* The side column, on a computer only. */}
+      {ready && (
+        <aside className="hidden lg:flex flex-col gap-4 lg:sticky lg:top-0">
+          {me && (
+            <div className="flex flex-col gap-1.5">
+              <SectionLabel>My tasks{teamName ? ` · ${teamName}` : ''}</SectionLabel>
+              {focusStrip}
+            </div>
           )}
-          <button type="button" onClick={() => setCreating(true)}
-            className="pointer-events-auto w-14 h-14 rounded-full bg-green-500 text-black
-                       flex items-center justify-center shadow-lg shadow-green-500/30
-                       active:scale-90 transition-transform"
-            aria-label="Create task"><Plus size={30} /></button>
-        </div>
+          {unassignedLine}
+          {weekList}
+        </aside>
       )}
 
-      {voice.listening && voice.interim && (
-        <div className="sticky bottom-20 z-10 mx-1 -mt-2 bg-blue-500/20 backdrop-blur-md border border-blue-500/40 rounded-xl px-3 py-2">
-          <p className="text-sm text-blue-200 uppercase tracking-wider">Listening…</p>
-          <p className="text-sm text-white">{voice.interim}</p>
-        </div>
+      {filtering && (
+        <Sheet title="Filter tasks" onClose={() => setFiltering(false)}
+          footer={
+            <div className="flex gap-2">
+              <button type="button" onClick={() => { setScope('mine'); setProjectFilter(null); setBucket(null) }}
+                className="h-12 px-5 rounded-2xl bg-white/[0.07] text-white/80 text-[14px] font-semibold active:bg-white/15">Reset</button>
+              <button type="button" onClick={() => { onRefresh(); setFiltering(false) }}
+                className="h-12 px-4 rounded-2xl bg-white/[0.07] text-white/80 text-[14px] font-semibold flex items-center gap-1.5 active:bg-white/15">
+                <RotateCw size={16} />Reload
+              </button>
+              <button type="button" onClick={() => setFiltering(false)}
+                className="flex-1 h-12 rounded-2xl bg-green-500 text-black text-[15px] font-bold active:bg-green-400">
+                Show {pending.length} {pending.length === 1 ? 'task' : 'tasks'}
+              </button>
+            </div>
+          }>
+          {me && (
+            <div className="flex flex-col gap-2">
+              <span className="text-[13px] font-semibold uppercase tracking-widest text-white/60">Whose</span>
+              <Segmented label="Whose tasks" value={scope}
+                onChange={s => { setScope(s); if (s !== 'mine') setBucket(null) }}
+                options={[{ id: 'mine', label: 'Mine' }, { id: 'everyone', label: 'Everyone' }, { id: 'unassigned', label: 'Unassigned' }]} />
+            </div>
+          )}
+          {hasProjects && (
+            <div className="flex flex-col gap-2">
+              <span className="text-[13px] font-semibold uppercase tracking-widest text-white/60">Project</span>
+              <div className="flex flex-col gap-1.5">
+                {[{ id: null as string | null, icon: '🗂️', title: 'All projects', count: scoped.filter(t => !t.done).length },
+                  ...projectsInUse.list.map(p => ({ id: p.id as string | null, icon: p.project.icon ?? '📁', title: p.project.title, count: p.count })),
+                  ...(projectsInUse.unassigned > 0 ? [{ id: '__none__' as string | null, icon: '·', title: 'No project', count: projectsInUse.unassigned }] : []),
+                ].map(p => {
+                  const on = projectFilter === p.id
+                  return (
+                    <button key={p.id ?? 'all'} type="button" onClick={() => setProjectFilter(p.id)}
+                      className={`h-12 px-4 rounded-2xl flex items-center gap-3 text-left text-[15px] border transition-colors
+                        ${on ? 'bg-green-500/20 border-green-400/40 text-white' : 'bg-white/[0.04] border-hairline text-white/80 active:bg-white/10'}`}>
+                      <span className="w-6 text-center">{p.icon}</span>
+                      <span className="flex-1 min-w-0 truncate font-medium">{p.title}</span>
+                      <span className="text-white/50 tabular-nums text-[14px]">{p.count}</span>
+                      {on && <Check size={18} className="text-green-300" />}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+          {!me && !hasProjects && <p className="text-[14px] text-white/60">Pick who you are to filter by whose tasks they are.</p>}
+        </Sheet>
       )}
 
       {creating && schema && (
