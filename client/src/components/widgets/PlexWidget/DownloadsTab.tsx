@@ -28,7 +28,7 @@ import { onServerEvent } from '../../../hooks/useServerEvents'
 import { fetchAgentsView } from '../../../hooks/useAgents'
 import { askClaudeAboutDownload } from '../../../hooks/useClaudeChats'
 import { MissingView } from './MissingView'
-import { fmtBytes } from './items'
+import { fmtBytes, PlexSheet, Segmented } from './items'
 
 // ── Formatting ───────────────────────────────────────────────────────────────
 
@@ -193,16 +193,11 @@ export function DownloadsTab({ canControl }: { canControl: boolean }) {
   const onDone = (m: string) => { setNote(m); void load(); setTimeout(() => setNote(null), 6000) }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex gap-2">
-        {([['queue', 'Coming'], ['missing', 'Missing']] as const).map(([id, label]) => (
-          <button key={id} type="button" onClick={() => setView(id)}
-            className={`flex-1 h-11 rounded-xl text-[13px] font-semibold transition active:scale-95 ${
-              view === id ? 'bg-white/20 text-white border border-white/25' : 'bg-white/5 text-white/50 border border-transparent'}`}>
-            {label}{id === 'queue' && list.length ? ` · ${list.length}` : ''}
-          </button>
-        ))}
-      </div>
+    <div className="flex flex-col gap-4 max-w-4xl w-full mx-auto">
+      <Segmented label="Coming or missing" full value={view} onChange={setView} options={[
+        { id: 'queue', label: <><Download size={16} />Coming{list.length ? <span className="text-white/50 font-normal tabular-nums">{list.length}</span> : null}</> },
+        { id: 'missing', label: <><Search size={16} />Missing</> },
+      ]} />
 
       {note && <p className="text-emerald-300/90 text-[13px] flex items-center gap-2"><Check size={14} />{note}</p>}
 
@@ -211,21 +206,20 @@ export function DownloadsTab({ canControl }: { canControl: boolean }) {
       {/* Speeds and the connection, which is the first thing a slow queue
           raises and the last thing anyone thinks to check. */}
       {data?.transfer && (
-        <div className="flex items-center gap-3 text-[13px] text-white/60 tabular-nums flex-wrap">
-          <span className="flex items-center gap-1.5">
-            <span className={`w-2 h-2 rounded-full ${data.transfer.connected ? 'bg-green-400' : 'bg-amber-400'}`} />
-            ↓ {fmtSpeed(data.transfer.dlspeed)} <span className="text-white/30">·</span> ↑ {fmtSpeed(data.transfer.upspeed)}
-          </span>
+        <div className="grid grid-cols-2 min-[480px]:grid-cols-4 gap-2">
+          <Stat icon={<span className={`w-2.5 h-2.5 rounded-full ${data.transfer.connected ? 'bg-green-400' : 'bg-amber-400'}`} />}
+            label="Down" value={fmtSpeed(data.transfer.dlspeed)} />
+          <Stat icon={<Activity size={14} className="text-white/45" />} label="Up" value={fmtSpeed(data.transfer.upspeed)} />
           {data.health?.connection && data.health.connection !== 'unknown' && (
-            <span className="flex items-center gap-1"><Wifi size={13} className="text-white/40" />{data.health.connection}</span>
+            <Stat icon={<Wifi size={14} className={data.health.connection === 'connected' ? 'text-white/45' : 'text-amber-300'} />} label="Connection" value={data.health.connection} />
           )}
           {data.health?.freeSpaceGB !== null && data.health?.freeSpaceGB !== undefined && (
-            <span className="flex items-center gap-1"><HardDrive size={13} className="text-white/40" />{data.health.freeSpaceGB.toFixed(0)} GB free</span>
+            <Stat icon={<HardDrive size={14} className="text-white/45" />} label="Free space" value={`${data.health.freeSpaceGB.toFixed(0)} GB`} />
           )}
           {data.health?.altSpeed && (
-            <span className="flex items-center gap-1 text-amber-300">
-              <Gauge size={13} />slow limits on{data.health.altDownKB > 0 ? ` (${data.health.altDownKB} kB/s)` : ''}
-            </span>
+            <div className="col-span-2 min-[480px]:col-span-4 rounded-xl bg-amber-500/10 border border-amber-400/25 px-3 py-2 text-[13px] text-amber-200 flex items-center gap-1.5">
+              <Gauge size={14} />Slow speed limits are on{data.health.altDownKB > 0 ? ` (${data.health.altDownKB} kB/s down)` : ''}
+            </div>
           )}
         </div>
       )}
@@ -272,20 +266,22 @@ export function DownloadsTab({ canControl }: { canControl: boolean }) {
       {!data && !error && <p className="text-ink-dim text-sm">Loading…</p>}
       {data && !list.length && <p className="text-ink-dim text-sm">Nothing is downloading.</p>}
 
-      {/* The confirmation for a destructive bulk run, over everything. */}
+      {/* The confirmation for a destructive bulk run. A sheet over the panel:
+          it used to appear at the top of the list, which on the kiosk is a
+          screen away from the group whose button was tapped, so the tap
+          looked like it did nothing. */}
       {confirm && (
-        <div className="rounded-2xl bg-black/60 border border-red-400/30 p-3 flex flex-col gap-2">
-          <p className="text-sm text-white/85 font-semibold">{confirm.group}</p>
-          <p className="text-[13px] text-white/65 leading-snug">{BULK[confirm.action].confirm?.(confirm.hashes.length)}</p>
-          <div className="flex gap-2">
+        <PlexSheet title={confirm.group} icon={<Trash2 size={18} className="text-red-300" />} onClose={() => setConfirm(null)}
+          footer={<>
             <button type="button" onClick={() => setConfirm(null)}
-              className="flex-1 h-11 rounded-xl bg-white/10 text-white/60 text-sm font-medium">Cancel</button>
+              className="flex-1 h-12 rounded-xl bg-white/10 text-white/70 text-[15px] font-semibold">Cancel</button>
             <button type="button" onClick={() => { void startBulk(confirm.action, confirm.group, confirm.hashes) }}
-              className="flex-1 h-11 rounded-xl bg-red-600 text-white text-sm font-bold active:scale-95">
+              className="flex-1 h-12 rounded-xl bg-red-600 text-white text-[15px] font-bold active:scale-95">
               Do it for all {confirm.hashes.length}
             </button>
-          </div>
-        </div>
+          </>}>
+          <p className="text-[15px] text-white/75 leading-snug">{BULK[confirm.action].confirm?.(confirm.hashes.length)}</p>
+        </PlexSheet>
       )}
 
       {groups.map(g => {
@@ -293,12 +289,12 @@ export function DownloadsTab({ canControl }: { canControl: boolean }) {
         const tone = LEVEL_STYLE[g.level]
         return (
           <section key={g.headline}>
-            <div className="flex items-start gap-2 mb-2">
+            <div className="flex items-start gap-2 mb-2 min-h-11">
               <button type="button" onClick={() => setExpanded(e => ({ ...e, [g.headline]: !isOpen }))}
                 className="flex items-center gap-2 min-w-0 flex-1 text-left active:opacity-70">
-                <span className={`w-2 h-2 rounded-full shrink-0 ${tone.dot}`} />
-                <span className={`text-[13px] font-semibold ${tone.text}`}>{g.headline}</span>
-                <span className="text-[12px] text-white/35 tabular-nums">
+                <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${tone.dot}`} />
+                <span className={`text-[15px] font-semibold ${tone.text}`}>{g.headline}</span>
+                <span className="text-[13px] text-white/45 tabular-nums">
                   · {g.items.length}{g.bytes > 1e8 ? ` · ${fmtBytes(g.bytes)}` : ''}
                 </span>
                 <span className="text-white/25 ml-auto shrink-0">{isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>
@@ -309,7 +305,7 @@ export function DownloadsTab({ canControl }: { canControl: boolean }) {
                 group accepts, so the count on the button is honest. */}
             {canControl && g.shared.length > 0 && !bulk?.running && (
               <div className="flex flex-wrap gap-2 mb-2">
-                <span className="flex items-center gap-1 text-[11px] text-white/30 pr-1"><Layers size={12} />all {g.items.length}:</span>
+                <span className="flex items-center gap-1 text-[13px] text-white/50 pr-1"><Layers size={13} />All {g.items.length}:</span>
                 {g.shared.map(a => {
                   const meta = BULK[a]
                   return (
@@ -364,9 +360,9 @@ function Row({ t, open, onToggle, canControl, onDone }: {
         <div className="flex items-start gap-3">
           <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${tone.dot}`} />
           <div className="min-w-0 flex-1">
-            <p className="text-sm text-white font-semibold leading-snug line-clamp-2">{t.label ?? t.name}</p>
-            {t.label && <p className="text-[11px] text-white/35 line-clamp-1 mt-0.5">{t.name}</p>}
-            <p className="text-[12px] mt-1 tabular-nums text-white/55">
+            <p className="text-[15px] text-white font-semibold leading-snug line-clamp-2">{t.label ?? t.name}</p>
+            {t.label && <p className="text-[12px] text-white/40 line-clamp-1 mt-0.5">{t.name}</p>}
+            <p className="text-[13px] mt-1 tabular-nums text-white/60">
               {PHASE_LABEL[t.phase]}
               {t.phase !== 'done' && t.phase !== 'seeding' && ` · ${pct}%`}
               {live && ` · ${fmtSpeed(t.dlspeed)} · ${fmtEta(t.eta)} left`}
@@ -374,9 +370,9 @@ function Row({ t, open, onToggle, canControl, onDone }: {
               {` · ${fmtBytes(t.size)}`}
             </p>
             {adv && (
-              <p className={`text-[12px] mt-1 leading-snug ${tone.text}`}>
+              <p className={`text-[13px] mt-1 leading-snug ${tone.text}`}>
                 {adv.headline}
-                {!open && <span className="text-white/35"> · tap for why</span>}
+                {!open && <span className="text-white/45"> · tap for why</span>}
               </p>
             )}
           </div>
@@ -715,6 +711,16 @@ function ClaudeLook({ hash }: { hash: string }) {
         </p>
       )}
       {error && <p role="alert" className="text-[14px] text-red-300 leading-snug">{error}</p>}
+    </div>
+  )
+}
+
+/** One figure in the speeds card. */
+function Stat({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+  return (
+    <div className="rounded-xl bg-white/[0.04] border border-hairline px-3 py-2 min-w-0">
+      <p className="text-[12px] text-white/50 flex items-center gap-1.5">{icon}{label}</p>
+      <p className="text-[16px] text-white font-semibold tabular-nums truncate capitalize">{value}</p>
     </div>
   )
 }

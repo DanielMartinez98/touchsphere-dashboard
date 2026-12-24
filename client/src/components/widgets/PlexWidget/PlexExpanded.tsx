@@ -23,7 +23,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Library, Download, Inbox, Play, Tv, Search, Check, Clock, Languages, Subtitles, AlertTriangle, RefreshCw, Radar,
+  Library, Download, Inbox, Play, Tv, Clapperboard, Search, Check, Clock, Languages, Subtitles, AlertTriangle, RefreshCw, Radar,
 } from 'lucide-react'
 import { TouchInput } from '../../TouchInput'
 import {
@@ -31,7 +31,7 @@ import {
   type LanguageSummary, type PlexItem, type PlexItemDetail, type PlexPlayerInfo, type PlexStatus, type PlexStream,
   type PlexTab, type SeerrRequest, type SeerrResult,
 } from '../../../hooks/usePlex'
-import { ACCENT, itemTitle, itemSubtitle, PlexColumnSlider, PosterGrid, Row } from './items'
+import { ACCENT, ContinueCard, Heading, itemTitle, itemSubtitle, playTitle, PlexColumnSlider, PlexSheet, PosterGrid, Row, SheetRow } from './items'
 import { clientRole } from '../../../hooks/useClientRole'
 import { IndexersTab } from './IndexersTab'
 import { DownloadsTab } from './DownloadsTab'
@@ -73,10 +73,10 @@ export default function PlexExpanded({ status }: { status: PlexStatus | null }) 
   const showRequests = !!status?.features.requests
   const showIndexers = !!status?.features.indexers
   const TABS: { id: PlexTab; label: string; icon: React.ReactElement }[] = [
-    { id: 'library', label: 'Library', icon: <Library size={18} /> },
-    ...(showDownloads ? [{ id: 'downloads' as const, label: 'Downloads', icon: <Download size={18} /> }] : []),
-    ...(showRequests ? [{ id: 'requests' as const, label: 'Requests', icon: <Inbox size={18} /> }] : []),
-    ...(showIndexers ? [{ id: 'indexers' as const, label: 'Indexers', icon: <Radar size={18} /> }] : []),
+    { id: 'library', label: 'Library', icon: <Library size={17} className="shrink-0" /> },
+    ...(showDownloads ? [{ id: 'downloads' as const, label: 'Downloads', icon: <Download size={17} className="shrink-0" /> }] : []),
+    ...(showRequests ? [{ id: 'requests' as const, label: 'Requests', icon: <Inbox size={17} className="shrink-0" /> }] : []),
+    ...(showIndexers ? [{ id: 'indexers' as const, label: 'Indexers', icon: <Radar size={17} className="shrink-0" /> }] : []),
   ]
 
   const open = useCallback((key: string) => setStack(s => [...s, { kind: 'item', key }]), [])
@@ -96,20 +96,32 @@ export default function PlexExpanded({ status }: { status: PlexStatus | null }) 
 
   return (
     <div className="flex flex-col">
+      {/* Title and tabs, the Draw header in this corner's amber. Sticky, because
+          a show's page is long and the tabs are how you leave it for the
+          downloads. The title only shows where there is room for it beside the
+          four tabs; on a phone the tabs take the row. */}
       <div
-        className="sticky top-0 z-10 flex gap-2 pt-16 pb-3 bg-black/95"
-        style={{ paddingLeft: 'max(1.5rem, env(safe-area-inset-left))', paddingRight: 'max(1.5rem, env(safe-area-inset-right))' }}
+        className="sticky top-0 z-10 pt-16 pb-3 bg-black/95"
+        style={{ paddingLeft: 'max(1rem, env(safe-area-inset-left))', paddingRight: 'max(1rem, env(safe-area-inset-right))' }}
       >
-        {TABS.map(t => (
-          <button key={t.id} type="button" onClick={() => setTab(t.id)}
-            className={`flex-1 h-14 rounded-2xl flex items-center justify-center gap-2 text-sm font-semibold transition-colors active:scale-95 ${
-              tab === t.id ? 'bg-white/20 text-white border border-white/25' : 'bg-white/5 text-white/50 border border-transparent'}`}>
-            {t.icon}{t.label}
-          </button>
-        ))}
+        <div className="flex items-center gap-3 max-w-[1500px] mx-auto">
+          <span className="hidden md:flex items-center gap-2 shrink-0 mr-auto">
+            <Clapperboard size={20} className="text-[#e5a00d]" />
+            <h2 className="text-lg font-semibold text-white">Plex</h2>
+          </span>
+          <div role="tablist" aria-label="Plex" className="flex-1 md:flex-none flex p-1 gap-1 rounded-2xl bg-white/5 border border-hairline min-w-0">
+            {TABS.map(t => (
+              <button key={t.id} type="button" role="tab" aria-selected={tab === t.id} onClick={() => { if (tab === t.id && t.id === 'library') setStack([]); setTab(t.id) }}
+                className={`flex-1 md:flex-none min-w-0 h-12 px-2 md:px-4 rounded-xl flex flex-col min-[480px]:flex-row items-center justify-center gap-0.5 min-[480px]:gap-1.5 text-[12px] min-[480px]:text-[14px] font-semibold transition-colors ${
+                  tab === t.id ? 'bg-[#e5a00d]/20 text-white border border-[#e5a00d]/45' : 'text-white/60 border border-transparent'}`}>
+                {t.icon}<span className="truncate max-w-full">{t.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
 
-      <div className="px-6" style={{ paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}>
+      <div className="max-w-[1500px] w-full mx-auto" style={{ paddingLeft: 'max(1rem, env(safe-area-inset-left))', paddingRight: 'max(1rem, env(safe-area-inset-right))', paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))' }}>
         {status && !status.services.plex.ok && tab === 'library' && (
           <div className="mb-4 flex items-center gap-2 text-amber-300 text-sm">
             <AlertTriangle size={16} /> Plex isn't answering{status.services.plex.detail ? ` — ${status.services.plex.detail}` : ''}
@@ -155,11 +167,11 @@ function BrowseLayer({ query, setQuery, onOpen, onPush }: { query: string; setQu
   }, [query])
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="relative">
-        <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-white/40 pointer-events-none" />
-        <TouchInput value={query} onChange={setQuery} placeholder="Search the library…" ariaLabel="Search the Plex library"
-          className="w-full bg-white/10 text-white rounded-2xl pl-11 pr-4 py-3.5 text-base placeholder:text-white/30 border border-hairline" />
+    <div className="flex flex-col gap-6">
+      <div className="relative max-w-2xl w-full">
+        <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-white/45 pointer-events-none" />
+        <TouchInput value={query} onChange={setQuery} placeholder="Search films and shows…" ariaLabel="Search the Plex library"
+          className="w-full bg-white/10 text-white rounded-2xl pl-11 pr-4 h-14 text-base placeholder:text-white/40 border border-hairline" />
       </div>
       {error && <p className="text-amber-300 text-sm flex items-center gap-2"><AlertTriangle size={16} />{error}</p>}
 
@@ -167,36 +179,40 @@ function BrowseLayer({ query, setQuery, onOpen, onPush }: { query: string; setQu
         results.length
           ? (
             <section>
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold">Results</h3>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <Heading>{results.length} found</Heading>
                 <PlexColumnSlider />
               </div>
               <PosterGrid items={results} onOpen={onOpen} />
             </section>
           )
-          : <p className="text-ink-dim text-sm">Nothing called “{query.trim()}” in the library.</p>
+          : <p className="text-white/55 text-[15px]">Nothing called “{query.trim()}” in the library.</p>
       ) : (
         <>
-          <LibrariesRow onPush={onPush} />
+          {/* Continue watching first: it is the question the corner is opened
+              with most, and each card plays from where you stopped in one tap.
+              A strip rather than tall rows, so the libraries and the new
+              arrivals are still on the kiosk's first screen. */}
           {home?.onDeck.length ? (
             <section>
-              <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2">Continue watching</h3>
-              <div className="flex flex-col gap-2">
-                {home.onDeck.map(i => <Row key={i.key} item={i} onOpen={onOpen} />)}
+              <Heading className="mb-3">Continue watching</Heading>
+              <div className="flex gap-3 overflow-x-auto -mx-4 px-4 pb-1 scrollbar-hide snap-x">
+                {home.onDeck.map(i => <ContinueCard key={i.key} item={i} onOpen={onOpen} className="shrink-0 w-[78%] min-[480px]:w-[300px] lg:w-[340px] snap-start" />)}
               </div>
             </section>
           ) : null}
+          <LibrariesRow onPush={onPush} />
           {home?.recent.length ? (
             <section>
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold">Recently added</h3>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <Heading>Recently added</Heading>
                 <PlexColumnSlider />
               </div>
               <PosterGrid items={home.recent} onOpen={onOpen} />
             </section>
           ) : null}
-          {home && !home.onDeck.length && !home.recent.length && <p className="text-ink-dim text-sm">The library is empty.</p>}
-          {!home && !error && <p className="text-ink-dim text-sm">Loading…</p>}
+          {home && !home.onDeck.length && !home.recent.length && <p className="text-white/55 text-[15px]">The library is empty.</p>}
+          {!home && !error && <p className="text-white/55 text-[15px]">Loading…</p>}
         </>
       )}
     </div>
@@ -236,11 +252,70 @@ function ItemPage({ itemKey, depth, onOpen, onBack, subtitlesWanted }: {
   const play = (offsetMs?: number) => {
     if (!item) return
     openPlexPlayer({
-      key: item.key, title: item.type === 'episode' ? `${item.grandparentTitle ?? ''} ${itemTitle(item)}`.trim() : item.title,
+      key: item.key, title: playTitle(item),
       ...(playable && part ? { partId: part.id, audioStreamId: audio, subtitleStreamId: subs } : {}),
       ...(offsetMs !== undefined ? { offsetMs } : {}),
     })
   }
+
+  const resumeLabel = playable && item?.viewOffset ? `Resume · ${Math.round(item.viewOffset / 60000)} min in` : item?.type === 'show' || item?.type === 'season' ? 'Play next' : 'Play'
+  const children = detail?.children ?? []
+
+  // The things you DO with this title. On a phone and the kiosk they sit right
+  // under the header — Play used to come after the ratings, genres, summary,
+  // crew and trailer, half a screen down — and on a computer they lead the
+  // left column, which stays in view while the right one scrolls.
+  const actions = item && (
+    <div className="flex flex-col gap-3">
+      <div className="flex gap-2">
+        <button type="button" onClick={() => play()}
+          className="flex-1 min-w-0 h-14 rounded-2xl flex items-center justify-center gap-2 text-base font-semibold text-black active:scale-[0.98]"
+          style={{ background: ACCENT }}>
+          <Play size={22} fill="currentColor" className="shrink-0" />
+          <span className="truncate">{resumeLabel}</span>
+        </button>
+        {playable && item.viewOffset ? (
+          <button type="button" onClick={() => play(0)} aria-label="Play from the start"
+            className="h-14 w-14 shrink-0 rounded-2xl bg-white/10 border border-hairline flex items-center justify-center text-white active:bg-white/25">
+            <RefreshCw size={20} />
+          </button>
+        ) : null}
+        <PlayOn itemKey={item.key} title={itemTitle(item)} />
+      </div>
+      <TrailerButton item={item} />
+
+      {/* What it will play with: one card, label on the left, like Draw's
+          quality-and-shape card. Two loose chip rows with 11px headings
+          before. */}
+      {playable && (audioStreams.length > 1 || subStreams.length > 0) && (
+        <div className="rounded-2xl bg-white/[0.04] border border-hairline p-3 flex flex-col gap-2.5">
+          {audioStreams.length > 1 && (
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-[5.5rem] shrink-0 text-[13px] text-white/60 font-semibold flex items-center gap-1.5"><Languages size={15} />Audio</span>
+              <Chips options={audioStreams.map(s => ({ id: s.id, label: streamName(s) }))} value={audio} onChange={setAudio} />
+            </div>
+          )}
+          {subStreams.length > 0 && (
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-[5.5rem] shrink-0 text-[13px] text-white/60 font-semibold flex items-center gap-1.5"><Subtitles size={15} />Subtitles</span>
+              <Chips options={[{ id: 0, label: 'Off' }, ...subStreams.map(s => ({ id: s.id, label: streamName(s) }))]} value={subs} onChange={setSubs} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Languages across the whole thing */}
+      {!playable && detail && <LanguageBlock summary={detail.languages} unit={item.type === 'show' || item.type === 'season' ? 'episode' : 'file'} />}
+      {detail?.subtitles && subtitlesWanted && (
+        <div className={`rounded-2xl border p-3 text-[14px] flex items-start gap-2 ${detail.subtitles.missing.length ? 'bg-amber-500/10 border-amber-400/25' : 'bg-white/[0.04] border-hairline'}`}>
+          <Subtitles size={16} className={`mt-0.5 shrink-0 ${detail.subtitles.missing.length ? 'text-amber-300' : 'text-white/50'}`} />
+          {detail.subtitles.missing.length
+            ? <p className="text-amber-100">Bazarr is still looking for {detail.subtitles.missing.join(', ')} subtitles.</p>
+            : <p className="text-white/70">Every wanted subtitle language is here{detail.subtitles.wanted.length ? ` (${detail.subtitles.wanted.join(', ')})` : ''}.</p>}
+        </div>
+      )}
+    </div>
+  )
 
   return (
     <div className="relative flex flex-col gap-5">
@@ -250,112 +325,69 @@ function ItemPage({ itemKey, depth, onOpen, onBack, subtitlesWanted }: {
       <BackButton onBack={onBack} label={depth > 1 ? 'Back' : 'Library'} />
 
       {error && <p className="text-amber-300 text-sm flex items-center gap-2"><AlertTriangle size={16} />{error}</p>}
-      {!detail && !error && <p className="text-ink-dim text-sm">Loading…</p>}
+      {!detail && !error && <p className="text-white/55 text-[15px]">Loading…</p>}
 
       {item && (
-        <>
-          <div className="flex gap-4 pt-16">
-            <div className="w-28 aspect-[2/3] rounded-xl overflow-hidden border border-hairline shrink-0 bg-white/5 shadow-2xl">
-              <HeaderPoster item={item} />
+        <div className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)] lg:gap-10 lg:items-start">
+          {/* Left on a computer: who this is and what to do with it. */}
+          <div className="flex flex-col gap-5 min-w-0 lg:sticky lg:top-36">
+            <div className="flex gap-4 pt-14 lg:pt-20">
+              <div className="w-28 min-[480px]:w-32 lg:w-36 aspect-[2/3] rounded-xl overflow-hidden border border-hairline shrink-0 bg-white/5 shadow-2xl">
+                <HeaderPoster item={item} />
+              </div>
+              <div className="min-w-0 flex-1 self-end">
+                <p className="text-[13px] text-white/60">{item.type === 'episode' || item.type === 'season' ? itemSubtitle(item) : item.sectionTitle ?? ''}</p>
+                <h2 className="text-[22px] lg:text-[26px] text-white font-semibold leading-tight">{itemTitle(item)}</h2>
+                {item.originalTitle && item.originalTitle !== item.title && (
+                  <p className="text-[13px] text-white/50 leading-snug">{item.originalTitle}</p>
+                )}
+                <p className="text-[13px] text-white/60 mt-1">{factsLine(item)}</p>
+              </div>
             </div>
-            <div className="min-w-0 flex-1 self-end">
-              <p className="text-[12px] text-ink-dim">{item.type === 'episode' || item.type === 'season' ? itemSubtitle(item) : item.sectionTitle ?? ''}</p>
-              <h2 className="text-xl text-white font-semibold leading-tight">{itemTitle(item)}</h2>
-              {item.originalTitle && item.originalTitle !== item.title && (
-                <p className="text-[12px] text-white/45 leading-snug">{item.originalTitle}</p>
-              )}
-              {item.tagline && <p className="text-[13px] text-white/70 italic leading-snug mt-1">{item.tagline}</p>}
-              <p className="text-[12px] text-white/50 mt-1">{factsLine(item)}</p>
-            </div>
-          </div>
-          <RatingsRow item={item} />
-          <GenreChips item={item} />
-          {item.summary && <p className="text-[13px] text-white/70 leading-snug">{item.summary}</p>}
-          <CrewLine item={item} />
-          <TrailerButton item={item} />
-
-          {/* Play */}
-          <div className="flex gap-2">
-            <button type="button" onClick={() => play()}
-              className="flex-1 h-14 rounded-2xl flex items-center justify-center gap-2 text-base font-semibold text-black active:scale-95"
-              style={{ background: ACCENT }}>
-              <Play size={22} fill="currentColor" />
-              {playable && item.viewOffset ? `Resume · ${Math.round(item.viewOffset / 60000)} min` : item.type === 'show' || item.type === 'season' ? 'Play next' : 'Play'}
-            </button>
-            {playable && item.viewOffset ? (
-              <button type="button" onClick={() => play(0)} aria-label="Play from the start"
-                className="h-14 w-14 rounded-2xl bg-glass-2 border border-hairline flex items-center justify-center text-white active:bg-white/25">
-                <RefreshCw size={20} />
-              </button>
-            ) : null}
-            <PlayOn itemKey={item.key} />
+            {actions}
           </div>
 
-          {/* Stream choice, for the file about to be played */}
-          {playable && (audioStreams.length > 1 || subStreams.length > 0) && (
-            <section className="flex flex-col gap-3">
-              {audioStreams.length > 1 && (
-                <div>
-                  <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2 flex items-center gap-1.5"><Languages size={14} />Audio</h3>
-                  <Chips options={audioStreams.map(s => ({ id: s.id, label: streamName(s) }))} value={audio} onChange={setAudio} />
-                </div>
-              )}
-              {subStreams.length > 0 && (
-                <div>
-                  <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2 flex items-center gap-1.5"><Subtitles size={14} />Subtitles</h3>
-                  <Chips options={[{ id: 0, label: 'Off' }, ...subStreams.map(s => ({ id: s.id, label: streamName(s) }))]} value={subs} onChange={setSubs} />
-                </div>
-              )}
-            </section>
-          )}
+          {/* Right on a computer: everything there is to read about it. */}
+          <div className="flex flex-col gap-5 min-w-0 lg:pt-20">
+            {item.tagline && <p className="text-[15px] text-white/75 italic leading-snug">{item.tagline}</p>}
+            <RatingsRow item={item} />
+            <GenreChips item={item} />
+            {item.summary && <p className="text-[15px] text-white/75 leading-relaxed max-w-3xl">{item.summary}</p>}
+            <CrewLine item={item} />
 
-          {/* Languages across the whole thing */}
-          {!playable && <LanguageBlock summary={detail!.languages} unit={item.type === 'show' || item.type === 'season' ? 'episode' : 'file'} />}
-          {detail?.subtitles && subtitlesWanted && (
-            <div className="rounded-2xl bg-white/5 border border-hairline p-3 text-[13px]">
-              <p className="text-white/50 text-[11px] uppercase tracking-widest font-semibold mb-1">Subtitle search</p>
-              {detail.subtitles.missing.length
-                ? <p className="text-amber-200">Still looking for: {detail.subtitles.missing.join(', ')}</p>
-                : <p className="text-white/70">Every wanted language is here{detail.subtitles.wanted.length ? ` (${detail.subtitles.wanted.join(', ')})` : ''}.</p>}
-            </div>
-          )}
-
-          <CastRow item={item} />
-
-          {/* Children */}
-          {detail!.children.length > 0 && (
-            <section>
-              <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2">
-                {item.type === 'show' ? 'Seasons' : 'Episodes'}
-              </h3>
-              <div className="flex flex-col gap-2">
-                {detail!.children.map(c => {
-                  const langs = detail!.perEpisode.find(e => e.key === c.key)
-                  return (
-                    <Row key={c.key} item={c} onOpen={onOpen}
-                      trailing={
-                        <div className="flex items-center gap-2 pr-2 shrink-0">
-                          {langs && (
-                            <div className="text-right text-[11px] text-white/45 leading-tight max-w-[96px]">
-                              <p className="line-clamp-1">{langs.audio.join(', ') || '—'}</p>
-                              <p className="line-clamp-1"><span className="text-white/30">CC </span>{langs.subtitles.join(', ') || 'none'}</p>
-                            </div>
-                          )}
+            {children.length > 0 && (
+              <section>
+                <Heading className="mb-3">
+                  {item.type === 'show' ? `${children.length} season${children.length === 1 ? '' : 's'}` : `${children.length} episode${children.length === 1 ? '' : 's'}`}
+                </Heading>
+                <div className={`grid gap-2 ${item.type === 'show' ? 'min-[900px]:grid-cols-2' : ''}`}>
+                  {children.map(c => {
+                    const langs = detail!.perEpisode.find(e => e.key === c.key)
+                    return (
+                      <Row key={c.key} item={c} onOpen={onOpen}
+                        detail={langs ? (
+                          <span className="flex flex-wrap gap-x-3 text-[12px] text-white/55">
+                            <span className="flex items-center gap-1"><Languages size={12} />{langs.audio.join(', ') || '—'}</span>
+                            <span className="flex items-center gap-1"><Subtitles size={12} />{langs.subtitles.join(', ') || 'none'}</span>
+                          </span>
+                        ) : undefined}
+                        trailing={
                           <button type="button" aria-label={`Play ${itemTitle(c)}`}
                             onClick={() => openPlexPlayer({ key: c.key, title: c.type === 'episode' ? `${c.grandparentTitle ?? item.title} ${itemTitle(c)}` : `${item.title} ${c.title}` })}
-                            className="w-12 h-12 rounded-full bg-white/10 border border-hairline flex items-center justify-center text-white active:bg-white/25">
+                            className="w-12 h-12 mr-2 shrink-0 rounded-full bg-white/10 border border-hairline flex items-center justify-center text-white active:bg-white/25">
                             <Play size={20} fill="currentColor" className="ml-0.5" />
                           </button>
-                        </div>
-                      } />
-                  )
-                })}
-              </div>
-            </section>
-          )}
+                        } />
+                    )
+                  })}
+                </div>
+              </section>
+            )}
 
-          <RelatedShelves item={item} onOpen={onOpen} />
-        </>
+            <CastRow item={item} />
+            <RelatedShelves item={item} onOpen={onOpen} />
+          </div>
+        </div>
       )}
     </div>
   )
@@ -373,11 +405,11 @@ function streamName(s: PlexStream): string {
 
 function Chips<T extends number>({ options, value, onChange }: { options: { id: T; label: string }[]; value: T | undefined; onChange: (v: T) => void }) {
   return (
-    <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+    <div className="flex-1 min-w-0 flex gap-2 overflow-x-auto scrollbar-hide">
       {options.map(o => (
         <button key={o.id} type="button" onClick={() => onChange(o.id)}
-          className={`shrink-0 h-11 px-4 rounded-full text-sm border whitespace-nowrap active:scale-95 ${
-            value === o.id ? 'bg-white/20 text-white border-white/30' : 'bg-white/5 text-white/60 border-transparent'}`}>
+          className={`shrink-0 h-11 px-4 rounded-xl text-[14px] font-semibold border whitespace-nowrap active:scale-95 ${
+            value === o.id ? 'bg-white/20 text-white border-white/25' : 'bg-white/5 text-white/60 border-transparent'}`}>
           {o.label}
         </button>
       ))}
@@ -396,25 +428,29 @@ function LanguageBlock({ summary, unit }: { summary: LanguageSummary; unit: stri
     ))
   }
   return (
-    <section className="rounded-2xl bg-white/5 border border-hairline p-3">
-      <p className="text-white/50 text-[11px] uppercase tracking-widest font-semibold mb-2">
-        Languages · {summary.files} {unit}{summary.files === 1 ? '' : 's'}
-      </p>
+    <section className="rounded-2xl bg-white/[0.04] border border-hairline p-3">
+      <Heading className="mb-2">
+        Languages <span className="normal-case tracking-normal font-normal text-white/45">· {summary.files} {unit}{summary.files === 1 ? '' : 's'}</span>
+      </Heading>
       <div className="flex items-start gap-2 mb-1"><Languages size={16} className="text-white/50 mt-2 shrink-0" /><div className="flex flex-wrap">{line(summary.audioCount)}</div></div>
       <div className="flex items-start gap-2"><Subtitles size={16} className="text-white/50 mt-2 shrink-0" /><div className="flex flex-wrap">{line(summary.subtitleCount)}</div></div>
     </section>
   )
 }
 
-/** "Play on…" — the other Plex apps on the network, fetched when tapped. */
-function PlayOn({ itemKey }: { itemKey: string }) {
+/**
+ * "Play on…" — the other Plex apps on the network, fetched when tapped. A
+ * sheet rather than the old popover, which opened off the right edge of the
+ * Play row and, on the kiosk, under the fold of a long page.
+ */
+function PlayOn({ itemKey, title }: { itemKey: string; title: string }) {
   const [open, setOpen] = useState(false)
   const [players, setPlayers] = useState<PlexPlayerInfo[] | null>(null)
   const [sent, setSent] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     if (!open) return
-    setPlayers(null); setError(null)
+    setPlayers(null); setError(null); setSent(null)
     plexApi.players().then(p => setPlayers(p.players)).catch(err => setError(err.message))
   }, [open])
   const send = async (p: PlexPlayerInfo) => {
@@ -433,28 +469,23 @@ function PlayOn({ itemKey }: { itemKey: string }) {
   }
   const list = players && clientRole() === 'companion' ? [{ id: 'kiosk', name: 'TouchSphere kiosk', product: 'the wall' }, ...players] : players
   return (
-    <div className="relative">
-      <button type="button" onClick={() => setOpen(o => !o)} aria-label="Play on another device"
-        className={`h-14 w-14 rounded-2xl border border-hairline flex items-center justify-center text-white active:bg-white/25 ${open ? 'bg-white/20' : 'bg-glass-2'}`}>
+    <>
+      <button type="button" onClick={() => setOpen(true)} aria-label="Play on another device"
+        className="h-14 w-14 shrink-0 rounded-2xl bg-white/10 border border-hairline flex items-center justify-center text-white active:bg-white/25">
         <Tv size={22} />
       </button>
       {open && (
-        <div className="absolute right-0 top-16 z-20 w-64 rounded-2xl bg-black/95 border border-hairline p-2 shadow-2xl">
-          <p className="text-[11px] uppercase tracking-widest text-white/40 font-semibold px-2 py-1">Play on</p>
-          {error && <p className="text-amber-300 text-sm px-2 py-1">{error}</p>}
-          {players === null && !error && <p className="text-ink-dim text-sm px-2 py-1">Looking…</p>}
-          {list?.length === 0 && <p className="text-ink-dim text-sm px-2 py-1">No other Plex apps are on the network right now.</p>}
+        <PlexSheet title={`Play ${title} on…`} icon={<Tv size={18} className="text-[#e5a00d]" />} onClose={() => setOpen(false)}>
+          {error && <p className="text-amber-300 text-[14px] flex items-center gap-2"><AlertTriangle size={15} />{error}</p>}
+          {players === null && !error && <p className="text-white/55 text-[15px] py-2">Looking for Plex apps on the network…</p>}
+          {list?.length === 0 && <p className="text-white/55 text-[15px] py-2">No other Plex apps are on the network right now. Open Plex on the TV or console and try again.</p>}
           {list?.map(p => (
-            <button key={p.id} type="button" onClick={() => void send(p)}
-              className="w-full h-12 px-3 rounded-xl flex items-center gap-2 text-left text-sm text-white active:bg-white/15">
-              {sent === p.name ? <Check size={16} className="text-green-400" /> : <Tv size={16} className="text-white/50" />}
-              <span className="flex-1 min-w-0 truncate">{p.name}</span>
-              {p.product && <span className="text-[11px] text-white/40 truncate max-w-[80px]">{p.product}</span>}
-            </button>
+            <SheetRow key={p.id} on={sent === p.name} label={sent === p.name ? `Sent to ${p.name}` : p.name} hint={p.product}
+              icon={<Tv size={18} className="text-white/50 shrink-0" />} onPick={() => void send(p)} />
           ))}
-        </div>
+        </PlexSheet>
       )}
-    </div>
+    </>
   )
 }
 
@@ -498,16 +529,21 @@ function RequestsTab() {
   }
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="relative">
-        <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-white/40 pointer-events-none" />
-        <TouchInput value={query} onChange={setQuery} placeholder="Ask for a film or show…" ariaLabel="Search for something to request"
-          className="w-full bg-white/10 text-white rounded-2xl pl-11 pr-4 py-3.5 text-base placeholder:text-white/30 border border-hairline" />
+    <div className="flex flex-col gap-6 max-w-5xl w-full mx-auto">
+      {/* One sentence on what this tab is for: "Requests" alone does not say
+          that this is where something not in the library gets asked for. */}
+      <div className="flex flex-col gap-2">
+        <div className="relative">
+          <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-white/45 pointer-events-none" />
+          <TouchInput value={query} onChange={setQuery} placeholder="Ask for a film or show…" ariaLabel="Search for something to request"
+            className="w-full bg-white/10 text-white rounded-2xl pl-11 pr-4 h-14 text-base placeholder:text-white/40 border border-hairline" />
+        </div>
+        {!results && <p className="text-[13px] text-white/50 px-1">Not in the library? Search for it here and request it: Sonarr or Radarr downloads it and it shows up in Plex.</p>}
       </div>
       {error && <p className="text-amber-300 text-sm flex items-center gap-2"><AlertTriangle size={16} />{error}</p>}
 
       {results && (
-        <section className="flex flex-col gap-2">
+        <section className="grid gap-2 min-[900px]:grid-cols-2">
           {!results.length && <p className="text-ink-dim text-sm">Nothing called “{query.trim()}” on TMDB.</p>}
           {results.map(r => {
             const poster = tmdbPoster(r.poster)
@@ -520,7 +556,7 @@ function RequestsTab() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-[12px] text-ink-dim">{r.mediaType === 'tv' ? 'Show' : 'Film'}{r.year ? ` · ${r.year}` : ''}</p>
-                  <p className="text-sm text-white font-semibold leading-snug line-clamp-2">{r.title}</p>
+                  <p className="text-[15px] text-white font-semibold leading-snug line-clamp-2">{r.title}</p>
                   {state && <p className={`text-[12px] mt-0.5 ${r.status === 'available' ? 'text-green-300' : 'text-[#e5a00d]'}`}>{state}</p>}
                 </div>
                 {requestable && (
@@ -537,10 +573,10 @@ function RequestsTab() {
       )}
 
       <section>
-        <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2">Recent requests</h3>
+        <Heading className="mb-3">Recent requests</Heading>
         {requests === null && !error && <p className="text-ink-dim text-sm">Loading…</p>}
         {requests?.length === 0 && <p className="text-ink-dim text-sm">Nothing requested yet.</p>}
-        <div className="flex flex-col gap-2">
+        <div className="grid gap-2 min-[900px]:grid-cols-2">
           {requests?.map(r => {
             const poster = tmdbPoster(r.poster)
             const where = r.requestStatus === 'declined' ? 'Declined'
