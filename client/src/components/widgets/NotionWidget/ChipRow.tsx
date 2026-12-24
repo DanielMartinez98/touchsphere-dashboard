@@ -13,24 +13,24 @@ export default function ChipRow({
 }) {
   return (
     <div className="flex flex-col gap-2">
-      <span className="text-sm text-white/35 uppercase tracking-wider font-medium">{label}</span>
+      <span className="text-[13px] text-white/60 uppercase tracking-widest font-semibold">{label}</span>
       <div className="flex gap-2 overflow-x-auto pb-0.5 scrollbar-hide">
         {allowNone && (
           <button type="button" onClick={() => onChange(null)}
-            className={`flex-shrink-0 px-3 py-2 rounded-xl text-sm font-semibold border transition-all active:scale-95
+            className={`flex-shrink-0 h-11 px-3.5 rounded-xl text-[14px] font-semibold border transition-all active:scale-95
               ${value === null
                 ? 'bg-white/20 text-white border-white/30'
-                : 'bg-white/[0.05] text-white/35 border-transparent active:bg-white/10'}`}>
+                : 'bg-white/[0.05] text-white/60 border-hairline active:bg-white/10'}`}>
             None
           </button>
         )}
         {options.map(opt => (
           <button type="button" key={opt.id} onClick={() => onChange(opt.name)}
-            className="flex-shrink-0 px-3 py-2 rounded-xl text-sm font-semibold border transition-all active:scale-95"
+            className="flex-shrink-0 h-11 px-3.5 rounded-xl text-[14px] font-semibold border transition-all active:scale-95"
             style={{
               background:   value === opt.name ? colorBg(opt.color, 0.2) : 'rgba(255,255,255,0.04)',
-              color:        value === opt.name ? colorFg(opt.color)       : 'rgba(255,255,255,0.35)',
-              borderColor:  value === opt.name ? colorBg(opt.color, 0.5)  : 'transparent',
+              color:        value === opt.name ? colorFg(opt.color)       : 'rgba(255,255,255,0.6)',
+              borderColor:  value === opt.name ? colorBg(opt.color, 0.5)  : 'rgba(255,255,255,0.12)',
             }}>
             {opt.name}
           </button>
