@@ -29,7 +29,7 @@
 // belong here rather than in the gallery grid, because looking at a render full
 // size is the moment you decide it's nearly right and want another go at it.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   X, AlertTriangle, RefreshCw, ChevronLeft, ChevronRight, Copy, Check, Wand2, Brush, Info, Lasso, GitBranch, Sparkles, Clapperboard} from 'lucide-react'
@@ -37,11 +37,10 @@ import { closeImage, openImage, useImageJob, useImageTarget, type ImageJobState 
 import { usePlan, type EditPlan } from '../hooks/useEditPlan'
 import ImageLineage from './ImageLineage'
 import { redrawImage, reuseImagePrompt } from '../hooks/useImagePrompt'
-import { animateImage, animatorStyles, enhanceImage, upscalerStyle } from '../hooks/useImages'
-import { TouchInput } from './TouchInput'
+import { animatorStyles, enhanceImage, upscalerStyle } from '../hooks/useImages'
 import { onServerEvent } from '../hooks/useServerEvents'
 import type { ImproverOutcome, StoredImage } from '../hooks/useImages'
-import AnimateSettings from './widgets/ImageWidget/AnimateSettings'
+import AnimateSheet from './widgets/ImageWidget/AnimateSheet'
 
 /**
  * The gallery entry, whole.
@@ -233,43 +232,37 @@ export function ImageOverlay() {
 
       {/* Insets are max()'d against the safe area so the frame clears a notch and
           a home indicator on a phone, and sits exactly where it always did on
-          the kiosk, where every env() is 0. */}
+          the kiosk, where every env() is 0. The bottom also clears the on-screen
+          keyboard, since the panel under the picture holds a field.
+
+          Two shapes. On a phone and the kiosk the picture is on top and what
+          you do with it sits under it, at the thumb. On a computer the picture
+          takes the height and the same panel stands beside it. */}
       <div
-        className="fixed mx-auto max-w-[880px] z-[9400]
-                   bg-black/95 backdrop-blur-xl rounded-3xl border border-hairline
-                   flex flex-col overflow-hidden shadow-2xl"
+        className="fixed mx-auto max-w-[880px] lg:max-w-[1500px] z-[9400]
+                   bg-[#08080b] rounded-3xl border border-hairline overflow-hidden shadow-2xl
+                   grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)_auto]
+                   lg:grid-cols-[minmax(0,1fr)_400px] lg:grid-rows-[auto_minmax(0,1fr)]"
         style={{
-          left:   'max(1rem, env(safe-area-inset-left))',
-          right:  'max(1rem, env(safe-area-inset-right))',
-          top:    'max(2.5rem, env(safe-area-inset-top))',
-          bottom: 'max(2.5rem, env(safe-area-inset-bottom))',
+          left:   'max(0.75rem, env(safe-area-inset-left))',
+          right:  'max(0.75rem, env(safe-area-inset-right))',
+          top:    'max(1.5rem, env(safe-area-inset-top))',
+          bottom: 'max(1.5rem, env(safe-area-inset-bottom), calc(var(--ts-keyboard-h, 0px) + 0.5rem))',
         }}
       >
 
         {/* ── Header: what was asked for, and the way out ── */}
-        <div className="flex items-start gap-3 px-4 pt-4 pb-3 shrink-0">
+        <div className="min-w-0 flex items-start gap-3 px-4 pt-4 pb-3 lg:col-start-2 lg:row-start-1 lg:border-l lg:border-hairline">
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] uppercase tracking-widest text-white/35 font-semibold mb-1">
+            <p className="text-[13px] text-white/55 font-semibold mb-1">
               {cancelled ? 'Taken out of the queue'
                 : failed  ? 'Could not draw this'
-                : url     ? 'Generated image'
+                : url     ? `${videoUrl ? 'Clip' : 'Picture'}${index >= 0 ? ` ${index + 1} of ${gallery.length}` : ''}`
                 : waiting ? 'In the queue'
                 : 'Drawing'}
             </p>
-            {/* The prompt is the caption. It's the only thing that identifies one
-                picture from another later, and the model expands what the user
-                said — so it's worth reading, not hiding behind a title.
-
-                `selectable-text` opts it out of the app-wide "a tap is never a
-                text selection" rule. This is the one string in the app worth
-                lifting a phrase out of by hand, and on a phone a long press is
-                how that is done; the class also has to put -webkit-touch-callout
-                back, or the press selects nothing and offers no Copy. The two
-                buttons below cover the whole string, which is the common case
-                and the only one the kiosk — where a long-press selection is
-                genuinely fiddly — can manage. */}
             {plan && (
-              <p className="text-[11px] uppercase tracking-widest text-pink-300/80 font-semibold mb-0.5">
+              <p className="text-[13px] text-pink-200 font-semibold mb-0.5">
                 {plan.status === 'planning' ? 'Planning the edit'
                   : plan.status === 'done' ? `Done · ${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'}`
                   : plan.status === 'failed' ? 'Plan failed'
@@ -278,7 +271,12 @@ export function ImageOverlay() {
                   : 'Edit plan'}
               </p>
             )}
-            <p className="selectable-text text-sm text-white/85 leading-snug line-clamp-3">
+            {/* The prompt is the caption: it is what tells one picture from
+                another later. Short here; Details prints all of it.
+                `selectable-text` opts it out of the app-wide "a tap is never a
+                text selection" rule, so a phrase can be lifted out of it with
+                a long press on a phone. */}
+            <p className="selectable-text text-[15px] text-white/90 leading-snug line-clamp-2 lg:line-clamp-5">
               {planStep ? planStep.prompt : target.prompt}
             </p>
             {/* What the prompt improver did, on the picture itself rather than
@@ -290,47 +288,9 @@ export function ImageOverlay() {
           <CloseImageButton onClick={closeImage} />
         </div>
 
-        {/* ── What you do with the prompt ──
-            Only once there is a picture. While one is drawing this row would
-            offer to reuse a prompt that has produced nothing yet, and the
-            position counter would be counting a list this picture isn't in. */}
-        {url && target.prompt !== '' && (
-          <PromptActions
-            prompt={target.prompt}
-            // A redraw needs the picture itself, not just its words, and only a
-            // picture that is IN the gallery has an id the GPU box can be handed
-            // — which is the same condition that gives it a position.
-            source={index >= 0 ? { id: target.jobId, url, prompt: target.prompt } : null}
-            position={index >= 0 ? `${index + 1} of ${gallery.length}` : ''}
-            // Offered on the same condition, and for the same reason: the
-            // account of how a picture was drawn lives on its gallery record,
-            // so a render the list hasn't caught up with has nothing to show yet.
-            details={index >= 0 ? detailsOpen : null}
-            onDetails={() => setDetails(d => ({ ...d, open: !d.open }))}
-          />
-        )}
-
-        {/* ── How it was drawn ──
-            Between the actions and the picture rather than over it: this is
-            read alongside the image ("cfg 4, 30 steps — that's why this one
-            came out soft"), and an overlay panel would cover the evidence. */}
-        {url && detailsOpen && index >= 0 && entry && (
-          <ImageDetails
-            image={entry}
-            // The picture a redraw started from, when it is still in the
-            // gallery. Tapping it walks back up the chain, which is the whole
-            // reason the source id is worth showing rather than just the word
-            // "redraw".
-            onOpenSource={() => {
-              const src = gallery.find(g => g.id === entry.settings?.source)
-              if (src) show(src)
-            }}
-            hasSource={gallery.some(g => g.id === entry.settings?.source)}
-          />
-        )}
-
-        {/* ── Body ── */}
-        <div className="flex-1 min-h-0 flex items-center justify-center px-4 pb-4 relative">
+        {/* ── The picture ── */}
+        <div className="min-w-0 min-h-0 flex items-center justify-center px-3 pb-2 relative
+                        lg:col-start-1 lg:row-start-1 lg:row-span-2 lg:p-3">
           {url ? (
             // The picture is a button: tapping it is how the frame gets out of
             // the way (see `filled` above). `contain` rather than `cover`: a
@@ -350,8 +310,8 @@ export function ImageOverlay() {
               {videoUrl
                 // Muted and looping: Wan's clips have no sound, and a few
                 // seconds of motion is meant to be watched more than once.
-                ? <video src={videoUrl} poster={url} autoPlay loop muted playsInline className="max-w-full max-h-full object-contain rounded-2xl" />
-                : <img src={url} alt={target.prompt} className="max-w-full max-h-full object-contain rounded-2xl" />}
+                ? <video src={videoUrl} poster={url} autoPlay loop muted playsInline className="w-full h-full object-contain" />
+                : <img src={url} alt={target.prompt} className="w-full h-full object-contain" />}
             </button>
           ) : failed ? (
             <Failed
@@ -383,6 +343,42 @@ export function ImageOverlay() {
           {prev && <NavButton side="left"  label="Previous picture" onClick={() => show(prev)} />}
           {next && <NavButton side="right" label="Next picture"     onClick={() => show(next)} />}
         </div>
+
+        {/* ── What you do with it ──
+            Only once there is a picture. While one is drawing, this would offer
+            to reuse a prompt that has produced nothing yet. Capped so the
+            picture is never squeezed out by what is said about it. */}
+        {url && target.prompt !== '' && (
+          <div className="min-w-0 min-h-0 flex flex-col max-h-[min(58dvh,calc(100dvh-var(--ts-keyboard-h,0px)-11rem))]
+                          lg:max-h-none lg:col-start-2 lg:row-start-2 lg:border-l lg:border-hairline">
+            <PictureActions
+              prompt={target.prompt}
+              // A redraw needs the picture itself, not just its words, and only a
+              // picture that is IN the gallery has an id the GPU box can be handed.
+              source={index >= 0 ? { id: target.jobId, url, prompt: target.prompt } : null}
+              isClip={!!videoUrl}
+              // The account of how a picture was drawn lives on its gallery
+              // record, so a render the list hasn't caught up with has none yet.
+              details={index >= 0 ? detailsOpen : null}
+              onDetails={() => setDetails(d => ({ ...d, open: !d.open }))}
+            >
+              {detailsOpen && entry && (
+                <ImageDetails
+                  image={entry}
+                  // The picture a redraw started from, when it is still in the
+                  // gallery. Tapping it walks back up the chain.
+                  onOpenSource={() => {
+                    const src = gallery.find(g => g.id === entry.settings?.source)
+                    if (src) show(src)
+                  }}
+                  hasSource={gallery.some(g => g.id === entry.settings?.source)}
+                />
+              )}
+            </PictureActions>
+          </div>
+        )}
+        {/* While one is still drawing, the side column on a wide screen keeps its edge. */}
+        {!url && <div className="hidden lg:block lg:col-start-2 lg:row-start-2 lg:border-l lg:border-hairline" />}
       </div>
     </>,
     document.body,
@@ -390,56 +386,55 @@ export function ImageOverlay() {
 }
 
 /**
- * The three things you do with a finished picture.
+ * What you do with a finished picture, as one grid of labelled buttons.
  *
- * All of them are here, on the full-screen view, because that is where you
- * decide a picture is nearly right — and all three exist to avoid re-typing
- * forty words on an on-screen keyboard, which is the most expensive thing this
- * app can ask of anyone.
+ * All of it is here, on the full-screen view, because that is where you decide
+ * a picture is nearly right, and it exists to avoid re-typing forty words on an
+ * on-screen keyboard. It was a wrapping row of pills in three sizes, two of
+ * them icons with no name, that sat above the picture and pushed it down.
  *
- *   • Change this — a REDRAW. The picture becomes the base the next render
- *     paints over, and its own prompt is the first draft of the new one, since
- *     the model redraws from a description of the whole picture rather than
- *     from the change. This is the img2img half of the Draw panel.
- *   • Reuse prompt — the same words, a fresh render. Deliberately a separate
- *     button rather than a mode of the first: "another go at this idea" and
- *     "this exact picture but at night" want different starting points, and
- *     guessing wrong wastes a minute of GPU either way.
- *   • Copy — the phone half. `navigator.clipboard` needs a secure context,
- *     which Caddy provides, and the label reports what happened either way
- *     rather than failing silently into the console.
+ *   • Change is a REDRAW: the picture is the base the next render works from.
+ *   • Change a part is the same with the mask editor already up. The panel
+ *     hides that mode when the GPU box can't do it, so it lands on the
+ *     whole-picture flow there instead of on a dead button.
+ *   • Reuse prompt is the same words and a fresh render, a button of its own
+ *     because guessing between the two wastes a minute of GPU either way.
+ *   • Copy needs a secure context, which Caddy provides, and says what happened.
  *
- * Both of the first two fill the compose field and open the Draw corner on it,
- * then close this frame: filling a field nobody can see would not be reuse.
+ * Change and Reuse fill the compose field and open the Draw corner on it, then
+ * close this frame: filling a field nobody can see would not be reuse. Sharpen
+ * and Animate are absent, not disabled, when their models are not installed.
  */
-function PromptActions({
-  prompt, source, position, details, onDetails,
+function PictureActions({
+  prompt, source, isClip, details, onDetails, children,
 }: {
   prompt:   string
   /** The picture itself, when it is one the server can redraw. */
   source:   { id: string; url: string; prompt: string } | null
-  position: string
+  isClip:   boolean
   /** Whether the render details are showing, or null when there are none to show. */
   details:   boolean | null
   onDetails: () => void
+  /** The details, shown above the buttons. */
+  children?: ReactNode
 }) {
   const [copied, setCopied] = useState<'yes' | 'no' | null>(null)
-
   useEffect(() => {
     if (copied === null) return
     const t = setTimeout(() => setCopied(null), 1600)
     return () => clearTimeout(t)
   }, [copied])
-
   const copy = useCallback(() => {
-    navigator.clipboard?.writeText(prompt)
+    // Undefined outside a secure context, where optional chaining would have
+    // made the tap do nothing at all.
+    if (!navigator.clipboard) { setCopied('no'); return }
+    navigator.clipboard.writeText(prompt)
       .then(() => setCopied('yes'))
       .catch(() => setCopied('no'))
   }, [prompt])
-  // "Sharpen ×4": offered only when an upscaler is installed on the GPU box,
-  // absent rather than disabled otherwise. Queues a job on this picture and
-  // re-targets the frame to it, so the enlargement fills in where the
-  // original was.
+
+  // "Sharpen ×4" queues a job on this picture and re-targets the frame to it,
+  // so the enlargement fills in where the original was.
   const [upscaler, setUpscaler] = useState<string | null>(null)
   useEffect(() => { let on = true; void upscalerStyle().then(s => { if (on) setUpscaler(s) }); return () => { on = false } }, [])
   const [enhancing, setEnhancing] = useState(false)
@@ -453,247 +448,77 @@ function PromptActions({
     finally { setEnhancing(false) }
   }, [source, upscaler, enhancing])
 
-  // "Animate": offered only when the animator's files are on the GPU box. The
-  // motion is a few words, so it opens a small sheet rather than the Draw panel.
-  // A chip row appears only if more than one animator is ever installed.
   const [animators, setAnimators] = useState<string[]>([])
-  const [picked, setPicked] = useState<string | null>(null)
   useEffect(() => { let on = true; void animatorStyles().then(s => { if (on) setAnimators(s) }); return () => { on = false } }, [])
-  const animator = picked && animators.includes(picked) ? picked : (animators[0] ?? null)
-  const [animSheet, setAnimSheet] = useState(false)
-  const [motion, setMotion] = useState('')
-  const [seconds, setSeconds] = useState(3)
-  const [animating, setAnimating] = useState(false)
-  const [animError, setAnimError] = useState('')
-  // "Improve my prompt" for Animate: on unless turned off on this device,
-  // because the motion that works best is not what anyone types first.
-  const [animImprove, setAnimImprove] = useState(() => {
-    try { return localStorage.getItem('animate.improve') !== '0' } catch { return true }
-  })
-  const toggleAnimImprove = useCallback(() => {
-    setAnimImprove(v => {
-      try { localStorage.setItem('animate.improve', v ? '0' : '1') } catch { /* per-device nicety only */ }
-      return !v
-    })
-  }, [])
-  const animate = useCallback(async () => {
-    if (!source || !animator || animating) return
-    setAnimating(true)
-    setAnimError('')
-    try {
-      const id = await animateImage(source.id, motion, animator, seconds, animImprove)
-      setAnimSheet(false)
-      setMotion('')
-      openImage(id, motion.trim() || 'gentle natural motion')
-    } catch (err) {
-      setAnimError(err instanceof Error ? err.message : String(err))
-    } finally { setAnimating(false) }
-  }, [source, animator, animating, motion, seconds, animImprove])
+  const [animOpen, setAnimOpen] = useState(false)
+  const animating = animOpen && !!source && animators.length > 0
 
   return (
     <>
-    {/* The sheet may shrink and its upper part scrolls: with Settings open it
-        is over a thousand pixels of knobs, taller than any screen this runs
-        on, and the frame clips what does not fit. As a fixed-height block
-        (which it was) everything below the first few knobs, the Animate
-        button included, was cut off with no way to reach it. The length chips
-        and Cancel / Animate stay pinned under the scrolling part. */}
-    {animSheet && source && animator && (
-      <div className="px-4 pb-3 min-h-0 flex flex-col" data-keyboard-keep>
-        <div className="min-h-0 rounded-2xl bg-white/5 border border-hairline p-3 flex flex-col gap-2">
-          <div className="kb-room min-h-0 overflow-y-auto overscroll-contain space-y-2 -mr-1 pr-1">
-          <div className="text-[14px] text-white/80">What should move? The picture is the first frame.</div>
-          <TouchInput
-            value={motion}
-            onChange={setMotion}
-            placeholder={animImprove ? 'she waves' : 'she raises her right hand and waves it several times, smiling. Static camera.'}
-            ariaLabel="The motion"
-            className="w-full h-11 px-3 rounded-xl bg-black/30 border border-hairline text-white text-[15px]"
-          />
-          <button
-            type="button"
-            onClick={toggleAnimImprove}
-            aria-pressed={animImprove}
-            className="flex items-center gap-3 text-left active:scale-[0.99] transition"
-          >
-            <span className={`relative h-6 w-10 shrink-0 rounded-full transition ${animImprove ? 'bg-pink-500/70' : 'bg-white/15'}`}>
-              <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${animImprove ? 'left-[18px]' : 'left-0.5'}`} />
-            </span>
-            <span className="text-[14px] text-white/80">
-              Improve my prompt
-              <span className="block text-[12px] text-white/45">
-                {animImprove
-                  ? 'Type it simply ("she waves"). It looks at the picture and writes the motion step by step, the way the animator follows best.'
-                  : 'Your words are used exactly as typed.'}
-              </span>
-            </span>
-          </button>
-          {animators.length > 1 && (
-            <div className="flex flex-wrap items-center gap-2">
-              {animators.map(id => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setPicked(id)}
-                  className={`h-10 px-3 rounded-full border text-[13px] font-semibold active:scale-95 transition ${
-                    animator === id ? 'bg-pink-500/30 border-pink-400/50 text-white' : 'bg-white/10 border-hairline text-white/70'}`}
-                >
-                  {id === 'wf:anisora-v3.2' ? 'AniSora' : id.replace(/^wf:/, '')}
-                </button>
-              ))}
-            </div>
-          )}
-          <AnimateSettings style={animator} seconds={seconds} />
-          <div className="text-[12px] text-white/45">
-            Silent, 16 frames a second; longer clips are shots chained (time and size are under Settings). Gestures and expressions (a wave, a smile, arms up) work best; big moves like jumping or walking, and camera moves, come out weak.
+      <AnimateSheet
+        open={animating}
+        sourceId={source?.id ?? ''}
+        animators={animators}
+        onClose={() => setAnimOpen(false)}
+        onStarted={(id, motion) => { setAnimOpen(false); openImage(id, motion) }}
+      />
+      {!animating && (
+        <>
+          {children}
+          <div className="shrink-0 grid grid-cols-4 sm:grid-cols-7 lg:grid-cols-3 gap-2 px-4 pt-1 pb-4 lg:order-first">
+            {source && (
+              <ActionTile main icon={<Brush size={20} />} label="Change" onClick={() => { redrawImage(source); closeImage() }} />
+            )}
+            {source && (
+              <ActionTile icon={<Lasso size={20} />} label="Change a part" onClick={() => { redrawImage(source, { part: true }); closeImage() }} />
+            )}
+            {source && animators.length > 0 && (
+              <ActionTile icon={<Clapperboard size={20} />} label={isClip ? 'Animate again' : 'Animate'} onClick={() => setAnimOpen(true)} />
+            )}
+            {source && upscaler && (
+              <ActionTile icon={<Sparkles size={20} />} label={enhancing ? 'Adding it…' : 'Sharpen ×4'} disabled={enhancing} onClick={() => { void enhance() }} />
+            )}
+            <ActionTile icon={<Wand2 size={20} />} label="Reuse prompt" onClick={() => { reuseImagePrompt(prompt); closeImage() }} />
+            <ActionTile
+              icon={copied === 'yes' ? <Check size={20} className="text-green-300" />
+                : copied === 'no' ? <X size={20} className="text-amber-300" /> : <Copy size={20} />}
+              label={copied === 'yes' ? 'Copied' : copied === 'no' ? "Can't copy" : 'Copy prompt'}
+              onClick={copy}
+            />
+            {details !== null && (
+              <ActionTile icon={<Info size={20} />} label="Details" pressed={details} onClick={onDetails} />
+            )}
           </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {[3, 5, 10, 15, 20].map(n => (
-              <button
-                key={n}
-                type="button"
-                onClick={() => setSeconds(n)}
-                className={`h-10 px-3 rounded-full border text-[13px] font-semibold active:scale-95 transition ${
-                  seconds === n ? 'bg-pink-500/30 border-pink-400/50 text-white' : 'bg-white/10 border-hairline text-white/70'}`}
-              >
-                {n} s
-              </button>
-            ))}
-            <div className="flex-1" />
-            <button
-              type="button"
-              onClick={() => setAnimSheet(false)}
-              className="h-10 px-3 rounded-full bg-white/10 border border-hairline text-white/70 text-[13px] font-semibold active:scale-95 transition"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => { void animate() }}
-              disabled={animating}
-              className="h-10 px-4 rounded-full bg-pink-500/30 border border-pink-400/50 text-white text-[13px] font-semibold active:scale-95 transition disabled:opacity-50"
-            >
-              {animating ? 'Queuing…' : 'Animate'}
-            </button>
-          </div>
-          {animError && <div className="shrink-0 text-[13px] text-amber-300">{animError}</div>}
-        </div>
-      </div>
-    )}
-    {/* Wraps rather than scrolls: on a 390px phone three pills and a counter do
-        not fit on one line, and a row that has to be scrolled sideways to reach
-        its last button is a button nobody finds. (This was a "//" comment, which
-        inside JSX is text: it took a line of the frame's height, unseen.)
-        Hidden while the Animate sheet is up: on a phone these are three rows,
-        which left its Settings a window two knobs tall. Cancel brings them back. */}
-    <div className={`flex-wrap items-center gap-2 px-4 pb-3 shrink-0 ${animSheet && source && animator ? 'hidden' : 'flex'}`}>
-      {source && (
-        <button
-          type="button"
-          onClick={() => { redrawImage(source); closeImage() }}
-          className="h-11 px-4 rounded-full bg-pink-500/20 border border-pink-400/35 text-white
-                     text-[13px] font-semibold flex items-center gap-2
-                     active:scale-95 active:bg-pink-500/35 transition"
-        >
-          <Brush size={16} />
-          Change this
-        </button>
+        </>
       )}
-      {/* The same, narrowed to a part: opens the Draw panel with the mask
-          editor already up. The panel hides the part mode when the GPU box
-          can't do it, so this lands on the whole-picture flow there instead
-          of on a dead button. */}
-      {source && (
-        <button
-          type="button"
-          onClick={() => { redrawImage(source, { part: true }); closeImage() }}
-          className="h-11 px-4 rounded-full bg-white/10 border border-hairline text-white/70
-                     text-[13px] font-semibold flex items-center gap-2
-                     active:scale-95 active:bg-white/20 transition"
-        >
-          <Lasso size={16} />
-          Change a part
-        </button>
-      )}
-      {source && upscaler && (
-        <button
-          type="button"
-          onClick={() => { void enhance() }}
-          disabled={enhancing}
-          className="h-11 px-4 rounded-full bg-white/10 border border-hairline text-white/70
-                     text-[13px] font-semibold flex items-center gap-2
-                     active:scale-95 active:bg-white/20 transition disabled:opacity-50"
-        >
-          <Sparkles size={16} />
-          {enhancing ? 'Queuing…' : 'Sharpen ×4'}
-        </button>
-      )}
-      {source && animator && (
-        <button
-          type="button"
-          onClick={() => setAnimSheet(v => !v)}
-          aria-expanded={animSheet}
-          className="h-11 px-4 rounded-full bg-white/10 border border-hairline text-white/70
-                     text-[13px] font-semibold flex items-center gap-2
-                     active:scale-95 active:bg-white/20 transition"
-        >
-          <Clapperboard size={16} />
-          Animate
-        </button>
-      )}
-
-      <button
-        type="button"
-        onClick={() => { reuseImagePrompt(prompt); closeImage() }}
-        className="h-11 px-4 rounded-full bg-white/10 border border-hairline text-white/70
-                   text-[13px] font-semibold flex items-center gap-2
-                   active:scale-95 active:bg-white/20 transition"
-      >
-        <Wand2 size={16} />
-        Reuse prompt
-      </button>
-
-      <button
-        type="button"
-        onClick={copy}
-        aria-label={copied === 'no' ? "Couldn't copy the prompt" : 'Copy the prompt'}
-        // Icon only, unlike the two beside it: it is the least-used of the three
-        // and the row has to fit a phone. The check mark is the confirmation.
-        className="w-11 h-11 rounded-full bg-white/10 border border-hairline text-white/70
-                   flex items-center justify-center
-                   active:scale-95 active:bg-white/20 transition"
-      >
-        {copied === 'yes' ? <Check size={16} className="text-green-300" />
-          : copied === 'no' ? <X size={16} className="text-amber-300" />
-          : <Copy size={16} />}
-      </button>
-
-      {/* How it was drawn. Icon-only like Copy, and beside it, because both are
-          about the picture rather than about making another one — the two
-          labelled pills stay the row's headline. */}
-      {details !== null && (
-        <button
-          type="button"
-          onClick={onDetails}
-          aria-label={details ? 'Hide how this was drawn' : 'How this was drawn'}
-          aria-expanded={details}
-          className={`w-11 h-11 rounded-full border border-hairline flex items-center justify-center
-                      active:scale-95 transition ${
-            details ? 'bg-white/25 text-white' : 'bg-white/10 text-white/70 active:bg-white/20'
-          }`}
-        >
-          <Info size={16} />
-        </button>
-      )}
-
-      {/* Where this picture sits in the gallery — the thing that makes the two
-          arrows over the image legible as "there are more of these". */}
-      {position !== '' && (
-        <span className="ml-auto text-[11px] text-white/30 tabular-nums shrink-0">{position}</span>
-      )}
-    </div>
     </>
+  )
+}
+
+function ActionTile({ icon, label, onClick, main, pressed, disabled }: {
+  icon: ReactNode
+  label: string
+  onClick: () => void
+  /** The one most taps are for. */
+  main?: boolean
+  pressed?: boolean
+  disabled?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-pressed={pressed}
+      className={`min-h-[68px] min-w-0 rounded-2xl px-1 py-2 flex flex-col items-center justify-center gap-1.5
+                  border active:scale-95 transition disabled:opacity-50 ${
+        main ? 'bg-pink-500/25 border-pink-400/45 text-white'
+        : pressed ? 'bg-white/20 border-white/25 text-white'
+        : 'bg-white/[0.06] border-transparent text-white/75'}`}
+    >
+      {icon}
+      <span className="text-[13px] font-semibold leading-tight text-center">{label}</span>
+    </button>
   )
 }
 
@@ -815,20 +640,26 @@ function ImageDetails({
   })
 
   return (
-    // Capped and scrollable: a long negative prompt is a paragraph, and the
-    // picture below must not be squeezed out of the frame to print it.
-    <div className="shrink-0 max-h-[38%] overflow-y-auto px-4 pb-3">
+    // Scrollable inside a capped panel: a prompt can be five hundred words, and
+    // the picture must not be squeezed out of the frame to print it.
+    <div className="min-h-0 overflow-y-auto overscroll-contain px-4 pt-1 pb-3">
       <div className="rounded-2xl bg-white/[0.06] border border-hairline px-3.5 py-3">
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[12px]">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-[14px]">
           {rows.map((r, i) => (
             <div key={`${r.label}-${i}`} className="contents">
-              <dt className="text-white/35 whitespace-nowrap">{r.label}</dt>
+              <dt className="text-white/50 whitespace-nowrap">{r.label}</dt>
               {/* selectable-text for the same reason the prompt caption has it:
                   a seed is a number someone copies by hand on a phone. */}
               <dd className={`selectable-text tabular-nums break-words min-w-0 ${r.warn ? 'text-amber-300' : 'text-white/80'}`}>{r.value}</dd>
             </div>
           ))}
         </dl>
+
+        {/* All of the prompt: the caption shows its first lines only. */}
+        <div className="mt-3 pt-3 border-t border-hairline">
+          <p className="text-[13px] text-white/50 font-semibold mb-1">Prompt</p>
+          <p className="selectable-text text-[14px] text-white/80 leading-snug break-words">{image.prompt}</p>
+        </div>
 
         {/* The prompt as typed, when the improver replaced it. Above the
             negative because it is the more surprising of the two: the caption
@@ -837,10 +668,10 @@ function ImageDetails({
             actually asked for. */}
         {st?.promptOriginal && (
           <div className="mt-3 pt-3 border-t border-hairline">
-            <p className="text-[10px] uppercase tracking-widest text-white/30 font-semibold mb-1">
+            <p className="text-[13px] text-white/50 font-semibold mb-1">
               You asked for
             </p>
-            <p className="selectable-text text-[11px] text-white/45 leading-snug break-words">
+            <p className="selectable-text text-[14px] text-white/65 leading-snug break-words">
               {st.promptOriginal}
             </p>
           </div>
@@ -848,10 +679,10 @@ function ImageDetails({
 
         {st?.negative && (
           <div className="mt-3 pt-3 border-t border-hairline">
-            <p className="text-[10px] uppercase tracking-widest text-white/30 font-semibold mb-1">
+            <p className="text-[13px] text-white/50 font-semibold mb-1">
               Avoided
             </p>
-            <p className="selectable-text text-[11px] text-white/45 leading-snug break-words">
+            <p className="selectable-text text-[14px] text-white/65 leading-snug break-words">
               {st.negative}
             </p>
           </div>
@@ -867,8 +698,8 @@ function ImageDetails({
         <button
           type="button"
           onClick={() => setHistory(true)}
-          className="mt-3 mr-2 h-10 px-4 rounded-full bg-white/10 border border-hairline text-white/70
-                     text-[12px] font-semibold inline-flex items-center gap-2
+          className="mt-3 mr-2 h-11 px-4 rounded-full bg-white/10 border border-hairline text-white/70
+                     text-[14px] font-semibold inline-flex items-center gap-2
                      active:scale-95 active:bg-white/20 transition"
         >
           <GitBranch size={14} />
@@ -879,8 +710,8 @@ function ImageDetails({
           <button
             type="button"
             onClick={onOpenSource}
-            className="mt-3 h-10 px-4 rounded-full bg-white/10 border border-hairline text-white/70
-                       text-[12px] font-semibold flex items-center gap-2
+            className="mt-3 h-11 px-4 rounded-full bg-white/10 border border-hairline text-white/70
+                       text-[14px] font-semibold inline-flex items-center gap-2
                        active:scale-95 active:bg-white/20 transition"
           >
             <Brush size={14} />
@@ -889,7 +720,7 @@ function ImageDetails({
         )}
 
         {!st && (
-          <p className="mt-3 pt-3 border-t border-hairline text-[11px] text-white/30 leading-snug">
+          <p className="mt-3 pt-3 border-t border-hairline text-[13px] text-white/50 leading-snug">
             This picture predates the render details being recorded, so only its
             size, seed and date survive.
           </p>
