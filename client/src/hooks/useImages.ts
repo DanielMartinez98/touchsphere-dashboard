@@ -188,6 +188,8 @@ export interface StoredImage {
   /** That id made readable, resolved by the server on the way out. */
   modelLabel?: string
   settings?:   ImageSettings
+  /** The model comparison this picture was drawn for. Such pictures live on their board, not in the grid. */
+  compare?:    string
   at:     string
 }
 

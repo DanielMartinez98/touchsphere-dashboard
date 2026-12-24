@@ -12,9 +12,9 @@
 
 import { useEffect, useRef, useState } from 'react'
 import {
-  Sparkles, Trash2, AlertTriangle, Check, Layers, Gauge, X, Clock, Brush, Download,
+  Sparkles, Trash2, AlertTriangle, Check, Gauge, X, Clock, Brush,
   Wand2, ImagePlus, Loader2, LayoutGrid, Camera, History, ChevronDown, ChevronRight, Lightbulb,
-  Lasso, Search, ListChecks, Play, Ban,
+  Lasso, Search, ListChecks, Play, Ban, Columns3,
 } from 'lucide-react'
 import { TouchInput } from '../../TouchInput'
 import { openImage } from '../../../hooks/useImageOverlay'
@@ -27,6 +27,9 @@ import {
 import { cancelPlan, planEdit, runPlan, usePlan, type EditPlan, type PlanStep } from '../../../hooks/useEditPlan'
 import AdvancedPanel from './AdvancedPanel'
 import MaskEditor from './MaskEditor'
+import CompareView from './CompareView'
+import { StylePicker } from './StylePicker'
+import { styleName } from './styleName'
 import { STRENGTHS, styleUsable } from '../../../hooks/useImages'
 import type {
   HoldMode, ImageCapabilities, ImageParams, ImageStyle, InpaintPatchInfo, Orientation, QueuedJob, StoredImage,
@@ -246,24 +249,6 @@ function shortMs(ms: number): string {
 // "Auto" can say which number it means. Duplicated for the same reason SIZES is.
 const QUALITY_STEP_COUNT: Record<string, number> = { draft: 12, standard: 26, high: 44 }
 
-/**
- * "animagine-xl-4.0.safetensors" → "Animagine Xl 4.0".
- *
- * Checkpoint filenames are the least readable thing in this panel and the user
- * picked them by downloading, not by typing — so the list shows the name a
- * person would recognise, with the raw filename kept only as the value.
- */
-function pretty(file: string): string {
-  return file
-    .replace(/\.(safetensors|ckpt|sft)$/i, '')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .split(' ')
-    .map(w => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' ')
-}
-
 // Steps are the honest quality lever; the labels say what that costs, because
 // on a kiosk "High" with no warning just reads as the thing having got slower.
 const QUALITIES: { id: string; label: string; hint: string }[] = [
@@ -456,6 +441,16 @@ export default function ImageExpanded({
   // Two-step delete. These take real time and GPU to make, so a stray fingertip
   // on a 7" screen must not be able to destroy one in a single tap.
   const [confirming, setConfirming] = useState<string | null>(null)
+  // The gallery's delete buttons live behind "Select": a trash can on every
+  // thumbnail was the loudest thing in the grid and the easiest mis-tap on it.
+  const [selecting, setSelecting] = useState(false)
+  // Draw or Compare models, remembered per device like the other panel state.
+  const [tab, setTabState] = useState<'draw' | 'compare'>(() => {
+    try { return localStorage.getItem('image.tab') === 'compare' ? 'compare' : 'draw' } catch { return 'draw' }
+  })
+  const setTab = (t: 'draw' | 'compare') => { setTabState(t); try { localStorage.setItem('image.tab', t) } catch { /* fine */ } }
+  // Pictures drawn for a comparison live on their board, not in this grid.
+  const gallery = images.filter(img => !img.compare)
   // "Clear all" asks twice; the second tap has a few seconds to arrive.
   const [clearing, setClearing] = useState(false)
   // The ideas (recent prompts + starters) fold away, closed by default and
@@ -551,9 +546,21 @@ export default function ImageExpanded({
         paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))',
       }}
     >
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Title and the two things this corner does. Draw is one picture;
+          Compare models is the same prompt through several models, as a board
+          to pick winners from. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 shrink-0 pr-14">
         <Sparkles size={20} className="text-pink-300" />
-        <h2 className="text-lg font-semibold text-white">Draw a picture</h2>
+        <h2 className="text-lg font-semibold text-white mr-auto">{tab === 'draw' ? 'Draw a picture' : 'Compare models'}</h2>
+        <div role="tablist" aria-label="Draw or compare" className="flex p-1 rounded-2xl bg-white/5 border border-hairline">
+          {([['draw', 'Draw', <Sparkles key="d" size={15} />], ['compare', 'Compare models', <Columns3 key="c" size={15} />]] as const).map(([id, label, icon]) => (
+            <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+              className={`h-11 px-4 rounded-xl text-[14px] font-semibold flex items-center gap-1.5 transition-colors ${
+                tab === id ? 'bg-pink-500/25 text-white border border-pink-400/40' : 'text-white/55 border border-transparent'}`}>
+              {icon}{label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {enabled === false && (
@@ -567,6 +574,21 @@ export default function ImageExpanded({
         </div>
       )}
 
+      {tab === 'compare' ? (
+        <CompareView
+          styles={styles}
+          images={images}
+          draft={source ? '' : prompt}
+          improveDefault={improveDefault}
+          promptChoices={promptChoices}
+          activePrompt={activePrompt}
+          onUpload={onUpload}
+        />
+      ) : (
+      // Two columns on a wide screen — what you ask for on the left, kept in
+      // view, and what you got on the right — one column everywhere else.
+      <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(380px,460px)_minmax(0,1fr)] lg:gap-8 lg:items-start">
+      <div className="flex flex-col gap-4 min-w-0 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-5.5rem)] lg:overflow-y-auto lg:pr-2 lg:-mr-2 lg:pb-1">
       {/* ── Redrawing this one ──
           Above the prompt because it changes what the prompt MEANS: with a
           source, the text describes the picture you want out, not a fresh idea.
@@ -945,11 +967,11 @@ export default function ImageExpanded({
             <span className="w-5 h-5 rounded-full bg-white shadow" />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1.5 text-[13px] font-semibold text-white/85">
-              <Wand2 size={13} className={improve.on ? 'text-violet-300' : 'text-white/40'} />
+            <span className="flex items-center gap-1.5 text-[14px] font-semibold text-white/90">
+              <Wand2 size={14} className={improve.on ? 'text-violet-300' : 'text-white/45'} />
               Improve my prompt
             </span>
-            <span className="block text-[11px] text-white/40 leading-snug mt-0.5">
+            <span className="block text-[13px] text-white/50 leading-snug mt-0.5">
               {improve.on
                 ? 'A separate model rewrites it the way this style asks to be prompted, ' +
                   'on a fresh conversation each time.'
@@ -1014,31 +1036,21 @@ export default function ImageExpanded({
               type="button"
               disabled={uploading}
               onClick={() => fileRef.current?.click()}
-              className="flex-1 min-w-0 flex items-center gap-3 rounded-2xl px-3 h-14 bg-white/5
-                         border border-hairline active:bg-white/10 text-left disabled:opacity-50"
+              className="flex-1 min-w-0 flex items-center justify-center gap-2 rounded-2xl px-3 h-12 bg-white/5
+                         border border-hairline active:bg-white/10 text-[14px] font-semibold text-white/75 disabled:opacity-50"
             >
-              <span className="w-8 h-8 shrink-0 rounded-full bg-white/10 flex items-center
-                               justify-center text-white/60">
-                {uploading ? <Loader2 size={15} className="animate-spin" /> : <ImagePlus size={15} />}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-[13px] font-semibold text-white/85">
-                  {uploading ? 'Adding it…' : 'Use my own picture'}
-                </span>
-                <span className="block text-[11px] text-white/40 leading-snug">
-                  Start from a photo or drawing on this device instead of from scratch
-                </span>
-              </span>
+              {uploading ? <Loader2 size={16} className="animate-spin" /> : <ImagePlus size={16} />}
+              {uploading ? 'Adding it…' : 'Start from my own picture'}
             </button>
             <button
               type="button"
               disabled={uploading}
               onClick={() => cameraRef.current?.click()}
               aria-label="Take a photo and change it"
-              className="w-14 h-14 shrink-0 rounded-2xl bg-white/5 border border-hairline flex items-center
+              className="w-12 h-12 shrink-0 rounded-2xl bg-white/5 border border-hairline flex items-center
                          justify-center text-white/70 active:bg-white/10 disabled:opacity-50"
             >
-              <Camera size={20} />
+              <Camera size={19} />
             </button>
           </div>
         </div>
@@ -1056,11 +1068,11 @@ export default function ImageExpanded({
             type="button"
             onClick={toggleIdeas}
             aria-expanded={ideasOpen}
-            className="h-11 -mx-1 px-1 rounded-xl flex items-center gap-2 text-xs uppercase tracking-widest text-white/35 font-semibold active:bg-white/5"
+            className="h-11 -mx-1 px-1 rounded-xl flex items-center gap-2 text-[13px] uppercase tracking-widest text-white/55 font-semibold active:bg-white/5"
           >
             {ideasOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             <Lightbulb size={12} />Ideas
-            <span className="normal-case tracking-normal text-white/25 font-normal">
+            <span className="normal-case tracking-normal text-white/40 font-normal">
               · {recentPrompts.length ? `${recentPrompts.length} recent, ` : ''}{SUGGESTIONS.length} starters
             </span>
           </button>
@@ -1101,162 +1113,73 @@ export default function ImageExpanded({
         </div>
       )}
 
-      {/* ── Style / checkpoint ──
-          Above orientation because it matters more: the model decides whether
-          you get anime or photoreal, and swapping it is the difference between
-          "this isn't what I wanted" and one more tap. Only shown when there is
-          a choice to make — one installed checkpoint is not a decision. */}
-      {styles.length > 1 && (
-        <div className="flex flex-col gap-2 shrink-0">
-          <span className="text-xs uppercase tracking-widest text-white/35 font-semibold flex items-center gap-1.5">
-            <Layers size={13} />
-            Style
-          </span>
-          {/* A horizontal scroller rather than a dropdown: a native <select> on a
-              kiosk opens an OS popup that TouchKio renders badly, and these are
-              a handful of options, not a hundred. */}
-          <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
-            {/* An upscaler is not a way to draw, so it is not a style here; it
-                lives on the finished picture as "Sharpen ×4". */}
-            {styles.filter(st => !st.upscales && !st.animates).map(st => {
-              // A style whose files aren't on the GPU box can't draw. Shown but
-              // not selectable, because hiding it would leave someone who read
-              // about "Anima Turbo" wondering where it went — and the row is
-              // the only place that can say which file to go and fetch.
-              const usable = styleUsable(st)
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  disabled={!usable}
-                  onClick={() => usable && onModel(st.id)}
-                  title={usable ? undefined : `Not installed: ${st.missing!.join(', ')}`}
-                  className={`shrink-0 h-12 px-4 rounded-2xl text-[13px] font-semibold whitespace-nowrap
-                              flex items-center gap-2 transition-colors ${
-                    !usable
-                      ? 'bg-white/[0.03] text-white/25 border border-hairline line-through'
-                      : model === st.id
-                        ? 'bg-pink-500/25 text-white border border-pink-400/40 active:scale-95'
-                        : 'bg-white/5 text-white/50 border border-transparent active:scale-95'
-                  }`}
-                >
-                  {usable && model === st.id && <Check size={15} />}
-                  {!usable && <Download size={13} />}
-                  {/* A workflow style already has a human label from the server;
-                      only raw checkpoint FILENAMES need prettifying. */}
-                  {st.kind === 'workflow' ? st.label : pretty(st.label)}
-                </button>
-              )
-            })}
-          </div>
-
-          {/* The filenames, spelled out. A greyed row says "you can't have
-              this"; only the name of the file says what to do about it — and
-              on a kiosk there is no tooltip to hover for it. */}
-          {styles.some(st => !styleUsable(st)) && (
-            <div className="flex flex-col gap-1 rounded-xl bg-white/[0.03] border border-hairline p-3">
-              <span className="text-[11px] uppercase tracking-widest text-white/35 font-semibold">
-                Not installed on the image server
-              </span>
-              {styles.filter(st => !styleUsable(st) && !st.upscales && !st.animates).map(st => (
-                <span key={st.id} className="text-[11px] text-white/40 leading-snug">
-                  <span className="text-white/60">{st.label}</span>
-                  {' needs '}
-                  <span className="font-mono text-white/50">{st.missing!.join(', ')}</span>
-                </span>
-              ))}
-              <span className="text-[11px] text-white/25 leading-snug mt-0.5">
-                Drop the file into ComfyUI's matching models folder on the GPU box and it
-                appears here — nothing to restart on this end.
-              </span>
-              {/* A `nodes/` entry isn't a file: ComfyUI itself is older than the
-                  style's graph (Ideogram 4.6 needs 0.48), so no download fixes it. */}
-              {styles.some(st => !styleUsable(st) && st.missing!.some(m => m.startsWith('nodes/'))) && (
-                <span className="text-[11px] text-white/25 leading-snug">
-                  A <span className="font-mono">nodes/</span> entry is a ComfyUI node, not a file:
-                  update ComfyUI on the GPU box, then restart it.
-                </span>
-              )}
-            </div>
-          )}
-          {/* The first picture after a switch reloads the checkpoint into VRAM,
-              which is the 20s render. Saying so here stops it reading as a hang. */}
-          <span className="text-[11px] text-white/25 leading-snug">
-            Switching styles makes the next picture slower — the model has to load.
-            Applies to pictures you ask for out loud too.
-          </span>
-        </div>
-      )}
-
-      {/* ── Quality ──
-          Sampling steps and nothing else. cfg and sampler stay at whatever the
-          chosen style specifies, because those are per-model tuning — Anima
-          wants cfg 4 where SDXL wants 8 — and bending them from a "quality"
-          button would quietly wreck one of them. Advanced below has a cfg
-          control of its own for exactly that reason: it's per style, not a
-          speed dial. */}
-      <div className="flex flex-col gap-2 shrink-0">
-        <span className="text-xs uppercase tracking-widest text-white/35 font-semibold flex items-center gap-1.5">
-          <Gauge size={13} />
-          Quality
-          {/* A preset that isn't in effect must not look like it is. Advanced's
-              Steps wins when it's set, and a distilled style (Anima Turbo) wins
-              over both — it is trained to land in about ten steps and gains
-              nothing from forty-four. Either way the only way to notice
-              otherwise is to wonder why "High" renders as fast as "Draft". */}
-          {params.steps > 0 ? (
-            <span className="ml-auto normal-case tracking-normal text-pink-300/70">
-              overridden — {params.steps} steps
-            </span>
-          ) : !qualityApplies ? (
-            <span className="ml-auto normal-case tracking-normal text-pink-300/70">
-              set by this style
-            </span>
-          ) : null}
-        </span>
-        <div className={`flex gap-2 ${params.steps > 0 || !qualityApplies ? 'opacity-40' : ''}`}>
-          {QUALITIES.map(q => (
-            <button
-              key={q.id}
-              type="button"
-              onClick={() => onQuality(q.id)}
-              className={`flex-1 h-14 rounded-2xl flex flex-col items-center justify-center leading-tight
-                          transition-colors active:scale-95 ${
-                quality === q.id
-                  ? 'bg-white/20 text-white border border-white/25'
-                  : 'bg-white/5 text-white/45 border border-transparent'
-              }`}
-            >
-              <span className="text-[13px] font-semibold">{q.label}</span>
-              <span className="text-[10px] text-white/35">{q.hint}</span>
-            </button>
-          ))}
-        </div>
+      {/* ── Model ──
+          One button that names the model that will draw, and a sheet with the
+          rest. It was a scroller of twenty chips with the chosen one usually
+          off screen. */}
+      <div className="shrink-0">
+        <StylePicker styles={styles} model={model} onModel={onModel} />
       </div>
 
-      {/* Hidden on a redraw rather than disabled: an img2img latent is the source
-          picture's own shape, so these genuinely have nothing to set, and three
-          dead buttons read as the panel having broken. The source card above
-          says where the size comes from instead. */}
-      <div className={`flex gap-2 shrink-0 ${source ? 'hidden' : ''}`}>
-        {ORIENTATIONS.map(o => (
-          <button
-            key={o.id}
-            type="button"
-            onClick={() => setOrientation(o.id)}
-            className={`flex-1 h-14 rounded-2xl flex items-center justify-center gap-2 text-[13px] font-semibold
-                        transition-colors active:scale-95 ${
-              orientation === o.id
-                ? 'bg-white/20 text-white border border-white/25'
-                : 'bg-white/5 text-white/45 border border-transparent'
-            }`}
-          >
-            <span className={`${o.box} rounded-[3px] border-2 ${
-              orientation === o.id ? 'border-pink-300' : 'border-white/30'
-            }`} aria-hidden />
-            {o.label}
-          </button>
-        ))}
+      {/* ── Quality and shape ──
+          Quality is sampling steps and nothing else: cfg and sampler stay with
+          the style, because those are per-model tuning — Anima wants cfg 4
+          where SDXL wants 8. Two compact rows in one card, rather than two
+          rows of tall buttons and a third for the shape. */}
+      <div className="flex flex-col gap-2.5 shrink-0 rounded-2xl bg-white/[0.03] border border-hairline p-3">
+        <div className="flex items-center gap-2">
+          <span className="w-16 shrink-0 text-[13px] text-white/55 font-semibold flex items-center gap-1.5"><Gauge size={14} />Quality</span>
+          <div className={`flex-1 flex gap-1.5 ${params.steps > 0 || !qualityApplies ? 'opacity-40' : ''}`}>
+            {QUALITIES.map(q => (
+              <button
+                key={q.id}
+                type="button"
+                onClick={() => onQuality(q.id)}
+                className={`flex-1 h-12 rounded-xl text-[14px] font-semibold transition-colors active:scale-95 ${
+                  quality === q.id
+                    ? 'bg-white/20 text-white border border-white/25'
+                    : 'bg-white/5 text-white/55 border border-transparent'
+                }`}
+              >
+                {q.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {/* A preset that isn't in effect must not look like it is: Advanced's
+            Steps wins when it is set, and a distilled style sets its own. */}
+        {(params.steps > 0 || !qualityApplies) && (
+          <span className="text-[13px] text-pink-200/80 pl-[4.5rem] -mt-1">
+            {params.steps > 0 ? `Overridden in Advanced: ${params.steps} steps` : 'This model sets its own steps'}
+          </span>
+        )}
+        {/* Hidden on a redraw: an img2img latent is the source's own shape. */}
+        {!source && (
+          <div className="flex items-center gap-2">
+            <span className="w-16 shrink-0 text-[13px] text-white/55 font-semibold">Shape</span>
+            <div className="flex-1 flex gap-1.5">
+              {ORIENTATIONS.map(o => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => setOrientation(o.id)}
+                  aria-label={o.label}
+                  className={`flex-1 h-12 rounded-xl flex items-center justify-center gap-2 text-[14px] font-semibold
+                              transition-colors active:scale-95 ${
+                    orientation === o.id
+                      ? 'bg-white/20 text-white border border-white/25'
+                      : 'bg-white/5 text-white/55 border border-transparent'
+                  }`}
+                >
+                  <span className={`${o.box} rounded-[3px] border-2 ${
+                    orientation === o.id ? 'border-pink-300' : 'border-white/30'
+                  }`} aria-hidden />
+                  <span className="hidden min-[400px]:inline">{o.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ── Advanced ──
@@ -1276,17 +1199,27 @@ export default function ImageExpanded({
         onReset={onResetParams}
       />
 
+      {/* The button stays in reach while the settings above it scroll: on a
+          phone and on the kiosk it used to be two screens below the prompt.
+          It sits on the on-screen keyboard's top edge while that is up. The
+          line under it says what the tap will use, so nobody has to scroll
+          back up to check which model is selected. */}
+      <div
+        className="sticky z-10 shrink-0 -mx-1 px-1 pt-2 pb-1 bg-gradient-to-t from-black via-black/90 to-transparent"
+        style={{ bottom: 'var(--ts-keyboard-h, 0px)' }}
+      >
       <button
         type="button"
         onClick={draw}
         disabled={!canDraw}
-        className={`h-16 rounded-2xl flex items-center justify-center gap-2 text-base font-semibold shrink-0
+        className={`w-full h-16 rounded-2xl flex flex-col items-center justify-center leading-tight shrink-0
                     transition ${
           canDraw
-            ? 'bg-pink-500/25 border border-pink-400/40 text-white active:scale-[0.98] active:bg-pink-500/40'
-            : 'bg-white/5 border border-hairline text-white/30'
+            ? 'bg-[#4a1a33] border border-pink-400/45 text-white active:scale-[0.98] active:bg-[#5c2040]'
+            : 'bg-[#141418] border border-hairline text-white/35'
         }`}
       >
+        <span className="flex items-center gap-2 text-base font-semibold">
         {/* The label says which of the two things this tap does. While the GPU
             is busy it is genuinely a different action — the picture is not
             starting now — and a button that still said "Draw it" would be
@@ -1314,7 +1247,17 @@ export default function ImageExpanded({
             Draw it
           </>
         )}
+        </span>
+        <span className={`text-[12px] font-normal mt-0.5 truncate max-w-[90%] ${canDraw ? 'text-white/60' : 'text-white/30'}`}>
+          {[
+            styleName(current) || 'no model picked',
+            qualityApplies && params.steps === 0 ? QUALITIES.find(q => q.id === quality)?.label : params.steps > 0 ? `${params.steps} steps` : '',
+            source ? '' : ORIENTATIONS.find(o => o.id === orientation)?.label,
+            improve.on ? 'improved' : '',
+          ].filter(Boolean).join(' · ')}
+        </span>
       </button>
+      </div>
 
       {/* A refusal belongs where the finger already is. This used to reach the
           console only, so a tap that did nothing looked like a broken button. */}
@@ -1325,6 +1268,8 @@ export default function ImageExpanded({
         </div>
       )}
 
+      </div>
+      <div className="flex flex-col gap-4 min-w-0">
       {/* ── Queue ──
           Between the button and the gallery on purpose: it is the answer to
           "did that tap work?", and it is what the next tap on Draw adds to.
@@ -1362,40 +1307,47 @@ export default function ImageExpanded({
           followed the screen and could never be changed by the person looking
           at it. Now it is a per-device setting with chips and a pinch. */}
       <div>
-        {images.length > 0 && (
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] uppercase tracking-widest text-white/35 font-semibold flex items-center gap-1.5">
-              <LayoutGrid size={13} />Gallery <span className="text-white/20 normal-case tracking-normal">· {images.length}</span>
+        {gallery.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 mb-2">
+            <span className="text-[13px] uppercase tracking-widest text-white/55 font-semibold flex items-center gap-1.5 mr-auto">
+              <LayoutGrid size={14} />Gallery <span className="text-white/35 normal-case tracking-normal">· {gallery.length}</span>
             </span>
-            <div className="flex items-center gap-2">
-              {/* Clear the lot. Two taps, and the second must come within a
-                  few seconds; the button says what it will do rather than
-                  opening a dialog. */}
-              {clearing ? (
+            {selecting && (
+              // Clear the lot. Two taps, and the second must come within a few
+              // seconds; the button says what it will do rather than opening a dialog.
+              clearing ? (
                 <button
                   type="button"
-                  onClick={() => { setClearing(false); onClear() }}
+                  onClick={() => { setClearing(false); setSelecting(false); onClear() }}
                   onBlur={() => setClearing(false)}
-                  className="h-9 px-3 rounded-lg bg-red-600/85 text-white text-[12px] font-semibold active:scale-95"
+                  className="h-10 px-3 rounded-xl bg-red-600/85 text-white text-[13px] font-semibold active:scale-95"
                 >
-                  Delete all {images.length}?
+                  Delete all {gallery.length}?
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => { setClearing(true); setTimeout(() => setClearing(false), 4000) }}
-                  aria-label="Clear the whole gallery"
-                  className="h-9 px-3 rounded-lg bg-white/5 text-white/45 text-[12px] font-semibold flex items-center gap-1.5 active:bg-white/15"
+                  className="h-10 px-3 rounded-xl bg-white/5 text-white/60 text-[13px] font-semibold flex items-center gap-1.5 active:bg-white/15"
                 >
-                  <Trash2 size={13} />Clear all
+                  <Trash2 size={14} />Clear all
                 </button>
-              )}
-              <ColumnSlider value={columns} onChange={setGalleryColumns} />
-            </div>
+              )
+            )}
+            <button
+              type="button"
+              onClick={() => { setSelecting(v => !v); setConfirming(null) }}
+              aria-pressed={selecting}
+              className={`h-10 px-3 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 ${
+                selecting ? 'bg-white/20 text-white' : 'bg-white/5 text-white/60'}`}
+            >
+              {selecting ? <><Check size={14} />Done</> : <><Trash2 size={14} />Delete…</>}
+            </button>
+            <ColumnSlider value={columns} onChange={setGalleryColumns} />
           </div>
         )}
-        {images.length === 0 ? (
-          <p className="text-[13px] text-white/30 text-center py-8">
+        {gallery.length === 0 ? (
+          <p className="text-[14px] text-white/40 text-center py-8">
             Nothing drawn yet. Pictures you make — here or by asking out loud — collect here.
           </p>
         ) : (
@@ -1404,15 +1356,15 @@ export default function ImageExpanded({
             style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
             {...pinch}
           >
-            {images.map(img => (
+            {gallery.map(img => (
               <div key={img.id} className="relative aspect-square">
                 <button
                   type="button"
-                  onClick={() => openImage(img.id, img.prompt, img.url)}
-                  className="w-full h-full rounded-xl overflow-hidden border border-hairline
-                             active:scale-95 transition-transform"
+                  onClick={() => (selecting ? setConfirming(img.id) : openImage(img.id, img.prompt, img.url))}
+                  className={`w-full h-full rounded-xl overflow-hidden border active:scale-95 transition-transform ${
+                    selecting ? 'border-white/25 opacity-80' : 'border-hairline'}`}
                 >
-                  <img src={img.url} alt={img.prompt} className="w-full h-full object-cover" />
+                  <img src={img.url} alt={img.prompt} className="w-full h-full object-cover" loading="lazy" />
                   {/* A clip: its poster here, with a play mark so it reads as one. */}
                   {img.video && (
                     <span className="absolute left-1.5 bottom-1.5 w-7 h-7 rounded-full bg-black/60 text-white
@@ -1420,35 +1372,33 @@ export default function ImageExpanded({
                   )}
                 </button>
 
-                {confirming === img.id ? (
+                {/* Deleting is a mode, not a button on every picture: tap
+                    "Delete…", then a picture, then "Delete?" on it. Two taps on
+                    the picture itself, so a stray fingertip still can't lose one. */}
+                {selecting && (confirming === img.id ? (
                   <button
                     type="button"
                     onClick={() => { onDelete(img.id); setConfirming(null) }}
                     onBlur={() => setConfirming(null)}
-                    className="absolute inset-0 rounded-xl bg-red-600/85 text-white text-[13px]
+                    className="absolute inset-0 rounded-xl bg-red-600/85 text-white text-[14px]
                                font-semibold flex items-center justify-center active:scale-95"
                   >
                     Delete?
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirming(img.id)}
-                    aria-label={`Delete the picture of ${img.prompt}`}
-                    // 40px and offset outward — big enough to hit deliberately,
-                    // far enough from centre not to be hit by accident when the
-                    // intent was to open the picture.
-                    className="absolute -top-1 -right-1 w-10 h-10 rounded-full bg-black/70 border border-hairline
-                               flex items-center justify-center text-white/60 active:scale-90 active:bg-red-500/60"
-                  >
+                  <span className="absolute top-1.5 right-1.5 w-9 h-9 rounded-full bg-black/70 border border-hairline
+                                   flex items-center justify-center text-white/75 pointer-events-none">
                     <Trash2 size={15} />
-                  </button>
-                )}
+                  </span>
+                ))}
               </div>
             ))}
           </div>
         )}
       </div>
+      </div>
+      </div>
+      )}
     </div>
   )
 }

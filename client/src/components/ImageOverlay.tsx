@@ -29,7 +29,7 @@
 // belong here rather than in the gallery grid, because looking at a render full
 // size is the moment you decide it's nearly right and want another go at it.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   X, AlertTriangle, RefreshCw, ChevronLeft, ChevronRight, Copy, Check, Wand2, Brush, Info, Lasso, GitBranch, Sparkles, Clapperboard} from 'lucide-react'
@@ -115,7 +115,15 @@ export function ImageOverlay() {
   // progress bar are both about a render that has not begun.
   const waiting = job?.status === 'queued'
 
-  const gallery = useGallery(!!target)
+  const allPictures = useGallery(!!target)
+  // A picture drawn for a model comparison pages through ITS board; any other
+  // picture pages through the gallery without the test pictures in it — the
+  // same split the Draw panel's grid makes.
+  const openedId = target?.jobId
+  const gallery = useMemo(() => {
+    const openedCompare = openedId ? allPictures.find(g => g.id === openedId)?.compare : undefined
+    return allPictures.filter(g => (openedCompare ? g.compare === openedCompare : !g.compare))
+  }, [allPictures, openedId])
   // Closed by default and reset on every open. The details are an answer to a
   // question ("what drew this one?"), not part of looking at a picture — and a
   // panel that stayed open would take a third of the frame off the NEXT
