@@ -73,8 +73,8 @@ export function VersionChips({ listing }: { listing: ListingBrief }) {
   if (!listing.live && !listing.next) return null
   return (
     <span className="inline-flex flex-wrap gap-1.5">
-      {listing.live && <span className={`px-2 h-6 inline-flex items-center rounded-full border text-[12px] font-semibold ${TONE_CLS.live}`}>{listing.live} live</span>}
-      {listing.next && <span className={`px-2 h-6 inline-flex items-center rounded-full border text-[12px] font-semibold ${TONE_CLS[listing.next.tone]}`}>{listing.next.version} {lowerFirst(listing.next.text)}</span>}
+      {listing.live && <span className={`px-2 h-6 inline-flex items-center rounded-full border text-[13px] font-semibold ${TONE_CLS.live}`}>{listing.live} live</span>}
+      {listing.next && <span className={`px-2 h-6 inline-flex items-center rounded-full border text-[13px] font-semibold ${TONE_CLS[listing.next.tone]}`}>{listing.next.version} {lowerFirst(listing.next.text)}</span>}
     </span>
   )
 }
@@ -84,11 +84,11 @@ function ReviewCard({ r }: { r: AppReview }) {
     <article className="rounded-xl bg-white/[0.04] border border-white/8 px-3.5 py-3">
       <div className="flex items-center justify-between gap-3">
         <Stars value={r.rating} />
-        <span className="text-[12px] text-white/40 shrink-0 tabular-nums">{ago(r.at)}</span>
+        <span className="text-[13px] text-white/40 shrink-0 tabular-nums">{ago(r.at)}</span>
       </div>
       {r.title && <h4 className="text-[15px] font-semibold text-white mt-1.5 leading-snug selectable-text">{r.title}</h4>}
       {r.body && <p className="text-[14px] text-white/75 leading-snug mt-1 whitespace-pre-line selectable-text">{r.body}</p>}
-      <p className="text-[12px] text-white/40 mt-1.5 truncate">{[r.name, territoryName(r.territory)].filter(Boolean).join(' · ')}</p>
+      <p className="text-[13px] text-white/40 mt-1.5 truncate">{[r.name, territoryName(r.territory)].filter(Boolean).join(' · ')}</p>
       {r.reply && (
         <div className="mt-2 flex gap-2 text-[13px] text-white/60 leading-snug">
           <CornerDownRight size={14} className="shrink-0 mt-0.5 text-white/35" />
@@ -120,12 +120,12 @@ function Reviews({ d }: { d: AppDetail }) {
           <div className="shrink-0">
             <div className="text-[34px] leading-none font-semibold font-display text-white tabular-nums">{r.avg.toFixed(1)}</div>
             <div className="mt-1"><Stars value={r.avg} size={15} /></div>
-            <div className="text-[12px] text-white/50 mt-1 tabular-nums">{r.count.toLocaleString()} ratings</div>
+            <div className="text-[13px] text-white/50 mt-1 tabular-nums">{r.count.toLocaleString()} ratings</div>
           </div>
           {written > 0 && (
             <div className="flex-1 min-w-[180px] space-y-1">
               {d.stars.map((n, i) => (
-                <div key={i} className="flex items-center gap-2 text-[12px] text-white/50 tabular-nums">
+                <div key={i} className="flex items-center gap-2 text-[13px] text-white/50 tabular-nums">
                   <span className="w-3 text-right">{5 - i}</span>
                   <div className="flex-1"><ShareBar value={n} max={top} color={STAR} /></div>
                   <span className="w-6 text-right">{n}</span>
@@ -136,7 +136,7 @@ function Reviews({ d }: { d: AppDetail }) {
         </div>
       )}
       {(d.newRatings !== null || others.length > 0) && (
-        <p className="text-[12px] text-white/50 leading-snug tabular-nums">
+        <p className="text-[13px] text-white/50 leading-snug tabular-nums">
           {[
             d.newRatings !== null && d.newRatings > 0 ? `${d.newRatings.toLocaleString()} new ratings since ${shortDay(d.ratingTrend.find(t => t.date >= d.from)?.date ?? d.from)}` : null,
             ...others.map(o => `${countryName(o.cc)} ${o.avg.toFixed(1)} (${o.count.toLocaleString()})`),
@@ -145,7 +145,7 @@ function Reviews({ d }: { d: AppDetail }) {
       )}
       {d.summary && (
         <div className="rounded-xl bg-white/[0.04] border border-white/8 px-3.5 py-3">
-          <div className="text-[12px] text-white/45">Apple’s summary of the reviews</div>
+          <div className="text-[13px] text-white/45">Apple’s summary of the reviews</div>
           <p className="text-[14px] text-white/80 leading-snug mt-1 selectable-text">{d.summary}</p>
         </div>
       )}
@@ -165,7 +165,7 @@ function Reviews({ d }: { d: AppDetail }) {
               <button type="button" onClick={() => setMore(true)}
                 className="h-11 w-full rounded-xl bg-white/8 text-white/75 text-[14px] font-semibold active:scale-[0.99]">Show {list.length - shown.length} more</button>
             )}
-            {d.reviewsKept > d.reviews.length && <p className="text-[12px] text-white/35">The newest {d.reviews.length} of {d.reviewsKept} kept.</p>}
+            {d.reviewsKept > d.reviews.length && <p className="text-[13px] text-white/35">The newest {d.reviews.length} of {d.reviewsKept} kept.</p>}
           </>
         )}
     </SectionCard>
@@ -181,12 +181,12 @@ function Versions({ d }: { d: AppDetail }) {
         {d.versions.map(v => (
           <div key={`${v.version}-${v.state}`} className="flex items-center justify-between gap-3 min-h-10 px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/8">
             <span className="text-[15px] font-semibold text-white tabular-nums">{v.version}</span>
-            <span className={`px-2.5 min-h-6 py-0.5 inline-flex items-center rounded-full border text-[12px] font-semibold text-right ${TONE_CLS[v.tone]}`}>{v.text}</span>
+            <span className={`px-2.5 min-h-6 py-0.5 inline-flex items-center rounded-full border text-[13px] font-semibold text-right ${TONE_CLS[v.tone]}`}>{v.text}</span>
           </div>
         ))}
       </div>
       {(d.stateLog.length > 0 || lastOut) && (
-        <ul className="text-[12px] text-white/50 leading-relaxed">
+        <ul className="text-[13px] text-white/50 leading-relaxed">
           {d.stateLog.slice(0, 4).map((c, i) => <li key={i}>{c.version}: {lowerFirst(c.text)} · {ago(c.at)}</li>)}
           {lastOut && <li>{lastOut.version} reached its first devices on {prettyDay(lastOut.date)}</li>}
         </ul>
@@ -292,9 +292,9 @@ export function AppPage({ app, color, currency, days, onBack, onReport }: {
           { label: 'Per download', value: app.perDownload !== null ? cash(app.perDownload) : '—', c: null },
         ].map(t => (
           <div key={t.label} className="rounded-2xl bg-white/5 border border-white/8 px-3 py-2.5 min-w-0">
-            <div className="text-[12px] text-white/55 leading-tight truncate">{t.label}</div>
+            <div className="text-[13px] text-white/55 leading-tight truncate">{t.label}</div>
             <div className="text-[20px] font-semibold font-display text-white leading-tight mt-0.5 truncate tabular-nums">{t.value}</div>
-            <div className="text-[12px] leading-tight mt-0.5 min-h-[15px] truncate">
+            <div className="text-[13px] leading-tight mt-0.5 min-h-[15px] truncate">
               {t.c
                 ? <><span className={t.c.flat ? 'text-white/40' : t.c.up ? 'text-emerald-300' : 'text-red-300'}>{t.c.flat ? t.c.text : `${t.c.up ? '▲' : '▼'} ${t.c.text.replace(/^[+−]/, '')}`}</span><span className="text-white/40"> · 7 days</span></>
                 : <span className="text-white/40">{t.label === 'Per download' ? 'over 30 days' : '7 days'}</span>}
@@ -325,7 +325,7 @@ export function AppPage({ app, color, currency, days, onBack, onReport }: {
               </SectionCard>
             )}
             {(missing.length > 0 || d.problems.length > 0) && (
-              <p className="text-[12px] text-white/40 leading-snug px-1">
+              <p className="text-[13px] text-white/40 leading-snug px-1">
                 {missing.length > 0 && `Still to come from Apple: ${missing.join(', ')}. It starts sending these a day or two after the dashboard first asks.`}
                 {d.problems.length > 0 && ` Could not be read last time: ${d.problems.join('; ')}.`}
               </p>
