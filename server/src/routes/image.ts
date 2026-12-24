@@ -72,6 +72,7 @@ import {
   clearImages, styleUpscales, styleAnimates, animDefaults, samplerChoices,
 } from '../image'
 import { cancelPlan, createPlan, getPlan, runPlan } from '../image-plan'
+import { addStyles, createBoard, deleteBoard, estimateBoard, getBoard, listBoards, pick, renameBoard, resumeBoard, setRevealed, stopBoard } from '../image-compare'
 import { findAndFetch } from '../image-web'
 import { readStructure, writeStructure, DEFAULT_STRUCTURE } from '../image-structure'
 import {
@@ -441,6 +442,115 @@ router.post('/plan/:id/cancel', (req: Request, res: Response) => {
   const plan = cancelPlan(String(req.params['id'] ?? ''))
   if (!plan) { res.status(404).json({ error: 'no such plan' }); return }
   res.json(plan)
+})
+
+// ── Model comparisons (image-compare.ts) ──
+//
+// GET  /compare                    every board, newest first
+// POST /compare/estimate           { styles, pictures, improve } → { ms } before anything is queued
+// POST /compare                    { prompts[], styles[], seeds, width, height, orientation, improve, promptOption, blind, name }
+// GET  /compare/:id
+// POST /compare/:id/pick           { row, style|null }
+// POST /compare/:id/reveal         { revealed }
+// POST /compare/:id/stop | /resume
+// POST /compare/:id/styles         { styles[] } — add columns to a board that exists
+// POST /compare/:id/name           { name }
+// DELETE /compare/:id              ?keep=1 keeps the pictures in the gallery's test pile
+const strList = (v: unknown, max = 64): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max) : []
+
+router.get('/compare', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({ boards: listBoards() })
+})
+
+router.post('/compare/estimate', (req: Request, res: Response) => {
+  const body = req.body as Record<string, unknown> | undefined
+  const styles = strList(body?.['styles'])
+  const pictures = typeof body?.['pictures'] === 'number' ? Math.max(1, Math.min(64, body['pictures'])) : 1
+  res.json({ ms: estimateBoard(styles, pictures, body?.['improve'] !== false) })
+})
+
+router.post('/compare', async (req: Request, res: Response) => {
+  if (!imagesEnabled()) { res.status(503).json({ error: 'no image server is configured (Settings → AI devices, or COMFYUI_URL)' }); return }
+  const body = req.body as Record<string, unknown> | undefined
+  const num = (k: string) => typeof body?.[k] === 'number' && Number.isFinite(body[k]) ? body[k] as number : undefined
+  const o = body?.['orientation']
+  try {
+    const b = await createBoard({
+      prompts: strList(body?.['prompts'], 6),
+      styles: strList(body?.['styles']),
+      seeds: num('seeds') ?? 1,
+      ...(o === 'portrait' || o === 'landscape' || o === 'square' ? { orientation: o } : {}),
+      ...(num('width') !== undefined ? { width: num('width')! } : {}),
+      ...(num('height') !== undefined ? { height: num('height')! } : {}),
+      improve: body?.['improve'] !== false,
+      ...(typeof body?.['promptOption'] === 'string' && /^(original|opt-[a-f0-9]{6})$/.test(body['promptOption']) ? { promptOption: body['promptOption'] } : {}),
+      blind: body?.['blind'] === true,
+      ...(typeof body?.['name'] === 'string' ? { name: body['name'] } : {}),
+    })
+    res.status(202).json(b)
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
+router.get('/compare/:id', (req: Request, res: Response) => {
+  const b = getBoard(String(req.params['id'] ?? ''))
+  if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.setHeader('Cache-Control', 'no-store')
+  res.json(b)
+})
+
+router.post('/compare/:id/pick', (req: Request, res: Response) => {
+  const body = req.body as Record<string, unknown> | undefined
+  try {
+    const b = pick(String(req.params['id'] ?? ''), Number(body?.['row']), typeof body?.['style'] === 'string' ? body['style'] : null)
+    if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+    res.json(b)
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
+router.post('/compare/:id/reveal', (req: Request, res: Response) => {
+  const b = setRevealed(String(req.params['id'] ?? ''), (req.body as { revealed?: unknown } | undefined)?.revealed !== false)
+  if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.json(b)
+})
+
+router.post('/compare/:id/stop', (req: Request, res: Response) => {
+  const b = stopBoard(String(req.params['id'] ?? ''))
+  if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.json(b)
+})
+
+router.post('/compare/:id/resume', (req: Request, res: Response) => {
+  if (!imagesEnabled()) { res.status(503).json({ error: 'no image server is configured' }); return }
+  const b = resumeBoard(String(req.params['id'] ?? ''))
+  if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.json(b)
+})
+
+router.post('/compare/:id/styles', async (req: Request, res: Response) => {
+  try {
+    const b = await addStyles(String(req.params['id'] ?? ''), strList((req.body as Record<string, unknown> | undefined)?.['styles']))
+    res.json(b)
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
+router.post('/compare/:id/name', (req: Request, res: Response) => {
+  const name = (req.body as { name?: unknown } | undefined)?.name
+  const b = renameBoard(String(req.params['id'] ?? ''), typeof name === 'string' ? name : '')
+  if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.json(b)
+})
+
+router.delete('/compare/:id', (req: Request, res: Response) => {
+  if (!deleteBoard(String(req.params['id'] ?? ''), req.query['keep'] !== '1')) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.json({ ok: true })
 })
 
 router.get('/queue', (_req: Request, res: Response) => {

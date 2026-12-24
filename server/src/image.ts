@@ -96,6 +96,8 @@ const DEFAULT_NEGATIVE = process.env['COMFYUI_NEGATIVE']
 // actually notice; a megapixel PNG is a couple of MB, so a full gallery is a
 // few hundred MB of the volume. IMAGE_MAX_STORED lowers it on a tight disk.
 const MAX_STORED = Number(process.env['IMAGE_MAX_STORED'] ?? 200)
+// Pictures drawn for model comparisons, kept apart from the gallery's 200.
+const MAX_COMPARE_STORED = Number(process.env['IMAGE_MAX_COMPARE_STORED'] ?? 400)
 
 // Guard rails on what the model is allowed to ask for. A model that emits
 // width: 8192 would OOM the card and take the container down with it.
@@ -616,6 +618,13 @@ export interface StoredImage {
    * need nothing new — the PNG is the poster, the video is what plays.
    */
   video?:  string
+  /**
+   * The model comparison this picture was drawn for (image-compare.ts). Such a
+   * picture lives on its board rather than in the gallery: the Draw panel's
+   * grid leaves it out, and it is pruned against its own cap so a 40-picture
+   * test cannot push the user's own pictures off the end of the gallery.
+   */
+  compare?: string
   /** ISO timestamp. */
   at:      string
 }
@@ -640,7 +649,7 @@ export function listImages(): StoredImage[] {
         !!e && typeof e === 'object' &&
         typeof (e as StoredImage).id === 'string' &&
         typeof (e as StoredImage).file === 'string')
-      .slice(0, MAX_STORED)
+      .slice(0, MAX_STORED + MAX_COMPARE_STORED)
   } catch {
     return []
   }
@@ -661,8 +670,14 @@ function saveIndex(entries: StoredImage[]): void {
 
 /** Add to the gallery and drop the oldest over the cap, files and all. */
 function remember(entry: StoredImage): void {
-  const kept = [entry, ...listImages().filter(e => e.id !== entry.id)]
-  const dropped = kept.splice(MAX_STORED)
+  const all = [entry, ...listImages().filter(e => e.id !== entry.id)]
+  // Two caps, one per kind: the gallery's own pictures and the ones drawn for
+  // a model comparison. Each is pruned oldest-first against its own number.
+  const own = all.filter(e => !e.compare)
+  const tests = all.filter(e => e.compare)
+  const dropped = [...own.splice(MAX_STORED), ...tests.splice(MAX_COMPARE_STORED)]
+  const gone = new Set(dropped.map(e => e.id))
+  const kept = all.filter(e => !gone.has(e.id))
   saveIndex(kept)
   for (const old of dropped) {
     if (old.video) { try { fs.unlinkSync(path.join(imagesDir(), old.video)) } catch { /* already gone */ } }
@@ -711,7 +726,7 @@ export function adoptOrphanImages(): number {
   if (adopted.length === 0) return 0
   // Merged by time so a recovered picture sits where it was drawn, not at the top.
   const all = [...adopted, ...listImages()].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
-  saveIndex(all.slice(0, MAX_STORED))
+  saveIndex(all.slice(0, MAX_STORED + MAX_COMPARE_STORED))
   console.log(`[image] adopted ${adopted.length} orphaned picture(s) back into the gallery: ${adopted.map(a => a.file).join(', ')}`)
   return adopted.length
 }
@@ -729,8 +744,11 @@ export function forgetImage(id: string): boolean {
 
 /** Empty the gallery: every render and upload, and the files behind them. */
 export function clearImages(): number {
-  const all = listImages()
-  saveIndex([])
+  // The gallery's own pictures. A comparison's pictures belong to its board
+  // and go when the board is deleted, not with "Clear all" in the grid.
+  const everything = listImages()
+  const all = everything.filter(e => !e.compare)
+  saveIndex(everything.filter(e => e.compare))
   for (const e of all) {
     try { fs.unlinkSync(path.join(imagesDir(), e.file)) } catch { /* already gone */ }
     if (e.video) { try { fs.unlinkSync(path.join(imagesDir(), e.video)) } catch { /* already gone */ } }
@@ -828,6 +846,8 @@ export type JobStatus = 'queued' | 'running' | 'ready' | 'failed' | 'cancelled'
 
 export interface ImageJob {
   id:       string
+  /** The model comparison this render belongs to. Absent for an ordinary picture. */
+  compare?: string
   prompt:   string
   negative: string
   width:    number
@@ -1255,6 +1275,7 @@ function wire(job: ImageJob) {
     ...(job.file  ? { file: job.file, url: `/api/image/file/${job.file}` } : {}),
     ...(job.video ? { video: job.video, videoUrl: `/api/image/file/${job.video}` } : {}),
     ...(job.seconds ? { seconds: job.seconds } : {}),
+    ...(job.compare ? { compare: job.compare } : {}),
     ...(job.error ? { error: job.error } : {}),
     // Whether the improver was asked for, and what it did. Sent from the first
     // frame so the queue and the frame can say "will be improved" before it runs.
@@ -1317,6 +1338,8 @@ function refreshQueue(): void {
 
 export interface ImageRequest {
   prompt:    string
+  /** The model comparison this render belongs to (image-compare.ts), carried onto the stored picture. */
+  compare?:  string
   negative?: string
   width?:    number
   height?:   number
@@ -1650,6 +1673,7 @@ export function startImage(req: ImageRequest): ImageJob {
     improveWhy:     '',
     queuedAt:  Date.now(),
     startedAt: Date.now(),
+    ...(req.compare ? { compare: req.compare } : {}),
     // Animate's improver is its own (composeAnimatePrompt) and runs only when
     // asked for explicitly: the Animate sheet sends it, the voice tool does not.
     ...(animates ? { seconds: clampSeconds(req.seconds), improve: req.improve === true, anim: animSettings(style, p) } : {}),
@@ -2214,6 +2238,7 @@ async function run(job: ImageJob): Promise<void> {
       ...(job.video ? { video: job.video } : {}),
       width: job.width, height: job.height, seed: job.seed,
       ...(job.model ? { model: job.model } : {}),
+      ...(job.compare ? { compare: job.compare } : {}),
       // Recorded from the graph that was sent, not from the job's overrides —
       // see renderedWith(). Written AFTER endedAt so the render time is real.
       settings: renderedWith(job, graph, changed),

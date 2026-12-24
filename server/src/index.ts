@@ -117,6 +117,8 @@ void (async () => {
   try {
     const { adoptOrphanImages, dropOrphanPrompts } = await import('./image')
     adoptOrphanImages()
+    const { loadBoards } = await import('./image-compare')
+    loadBoards()
     void dropOrphanPrompts().catch(() => undefined)
   } catch (err) {
     console.warn('[startup] could not check for orphaned pictures:', err instanceof Error ? err.message : err)
