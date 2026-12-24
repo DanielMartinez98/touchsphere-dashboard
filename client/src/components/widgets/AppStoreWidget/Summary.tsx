@@ -43,14 +43,17 @@ function Delta({ now, before, suffix }: { now: number; before: number; suffix: s
   return <span className={c.up ? 'text-emerald-300' : 'text-red-300'}>{c.up ? '▲' : '▼'} {c.text.replace(/^[+−]/, '')} <span className="text-white/45">{suffix}</span></span>
 }
 
-function Figure({ label, value, sub, foot, onOpen }: { label: string; value: string; sub: React.ReactNode; foot: string; onOpen: () => void }) {
+function Figure({ label, value, sub, foot, onOpen, wide }: { label: string; value: string; sub: React.ReactNode; foot: string; onOpen: () => void; wide?: boolean }) {
+  // On a phone the newest day spans both columns and the week and month sit
+  // under it, so all three are on screen at once. They used to slide sideways
+  // with the second one cut off mid-sentence.
   return (
     <button type="button" onClick={onOpen}
-      className="text-left rounded-2xl bg-white/5 border border-white/8 px-3.5 py-3 min-w-[168px] shrink-0 sm:min-w-0 sm:shrink active:bg-white/10">
-      <div className="text-[13px] text-white/55 leading-tight truncate">{label}</div>
-      <div className="font-semibold font-display text-white leading-tight mt-1 truncate tabular-nums text-[26px]">{value}</div>
-      <div className="text-[12px] leading-tight mt-1 truncate">{sub}</div>
-      <div className="text-[12px] text-white/40 leading-tight mt-1 truncate tabular-nums">{foot}</div>
+      className={`text-left rounded-2xl bg-white/5 border border-white/8 px-3.5 py-3 min-w-0 active:bg-white/10 flex flex-col ${wide ? 'col-span-2 sm:col-span-1' : ''}`}>
+      <div className="text-[13px] text-white/55 leading-tight truncate flex items-center gap-1">{label}<ChevronRight size={14} className="text-white/25 ml-auto shrink-0" /></div>
+      <div className={`font-semibold font-display text-white leading-tight mt-1 truncate tabular-nums ${wide ? 'text-[30px] sm:text-[26px]' : 'text-[24px] sm:text-[26px]'}`}>{value}</div>
+      <div className="text-[13px] leading-snug mt-1">{sub}</div>
+      <div className="text-[13px] text-white/45 leading-snug mt-auto pt-1 tabular-nums">{foot}</div>
     </button>
   )
 }
@@ -110,10 +113,24 @@ export function Summary({ s, store, colors, onReport, onApp }: {
   const thisMonth = monthName(m.from)
   const lastMonth = monthName(new Date(new Date(`${m.from}T12:00:00Z`).getTime() - 5 * 86_400_000).toISOString())
 
+  const records = (s.records.bestDay || s.records.bestMonth) && (
+        <p className="text-[13px] text-white/40 leading-snug px-1 tabular-nums">
+          {[
+            s.records.bestDay ? `Best day on record: ${cash(s.records.bestDay.revenue)} on ${prettyDay(s.records.bestDay.date)}` : null,
+            s.records.bestMonth ? `best month: ${monthName(`${s.records.bestMonth.month}-01`)} with ${cash(s.records.bestMonth.revenue)}` : null,
+          ].filter(Boolean).join(' · ')}.
+          {s.approx ? ` Money earned in other currencies is converted to ${s.currency} at today’s rate, so totals are close but not to the cent.` : ''}
+        </p>
+      )
+
   return (
-    <div className="space-y-3">
-      <div className="flex overflow-x-auto -mx-4 px-4 pb-1 sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-3 gap-2" style={{ scrollbarWidth: 'none' }}>
-        <Figure label={prettyDay(s.asOf)} value={cash(revenueOf(day))} onOpen={() => onReport('yesterday')}
+    // One column on the kiosk and a phone; on a computer what happened is on
+    // the left and the apps on the right, as Draw puts the composer beside
+    // the gallery, so nothing a mouse reaches is a scroll away.
+    <div className="flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:gap-5 lg:items-start">
+    <div className="flex flex-col gap-3 min-w-0">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        <Figure wide label={prettyDay(s.asOf)} value={cash(revenueOf(day))} onOpen={() => onReport('yesterday')}
           sub={<span className={s.day.verdict === 'above' ? 'text-emerald-300' : s.day.verdict === 'below' ? 'text-red-300' : 'text-white/45'}>{dayVerdict || ' '}</span>}
           foot={`${compact(day.downloads)} download${day.downloads === 1 ? '' : 's'}${s.day.usual ? ` · usually ${cash(s.day.usual.revenue)}` : ''}`} />
         <Figure label="Last 7 days" value={cash(revenueOf(week))} onOpen={() => onReport('7d')}
@@ -134,7 +151,7 @@ export function Summary({ s, store, colors, onReport, onApp }: {
                 : <>Day {m.daysIn} of {m.daysTotal}.</>}
           </p>
           <button type="button" onClick={() => setGoalOpen(true)}
-            className="h-10 px-3 rounded-xl bg-white/10 text-white/75 text-[12px] font-semibold flex items-center gap-1.5 active:scale-95 shrink-0">
+            className="h-10 px-3 rounded-xl bg-white/10 text-white/75 text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 shrink-0">
             <Target size={14} /> {m.goal !== null ? 'Change goal' : 'Set a goal'}
           </button>
         </div>
@@ -143,14 +160,14 @@ export function Summary({ s, store, colors, onReport, onApp }: {
           <div className="absolute inset-y-0 left-0 rounded-full bg-indigo-400" style={{ width: pct(m.soFar) }} />
           {target > 0 && <div className="absolute -inset-y-1 w-0.5 rounded bg-white/80" style={{ left: `calc(${pct(target)} - 1px)` }} />}
         </div>
-        <div className="flex justify-between gap-3 text-[11px] text-white/40 mt-1.5 tabular-nums">
+        <div className="flex justify-between gap-3 text-[12px] text-white/40 mt-1.5 tabular-nums">
           <span><span className="inline-block w-2 h-2 rounded-full bg-indigo-400 mr-1" />so far {cash(m.soFar)}</span>
           <span><span className="inline-block w-2 h-2 rounded-full bg-white/25 mr-1" />pace {cash(m.projected)}</span>
           {target > 0 && <span><span className="inline-block w-0.5 h-2.5 bg-white/80 mr-1 align-[-1px]" />{m.goal !== null ? 'goal' : lastMonth} {cash(target)}</span>}
         </div>
       </section>
 
-      <SectionCard title="What changed" note={s.notes.length ? 'This week against the week before, and anything that stopped reporting.' : undefined}>
+      <SectionCard title={s.notes.length ? `What changed · ${s.notes.length}` : 'What changed'} note={s.notes.length ? 'This week against the week before, and anything that stopped reporting.' : undefined}>
         {s.notes.length === 0 ? (
           <p className="text-[14px] text-white/55 leading-snug">
             Nothing unusual. Every app is within a quarter of last week, and every source is reporting.
@@ -175,9 +192,13 @@ export function Summary({ s, store, colors, onReport, onApp }: {
         )}
       </SectionCard>
 
-      <SectionCard title="Each app" note="The last 7 days. Tap an app for its reviews, versions and uninstalls.">
+      {records}
+    </div>
+
+    <div className="min-w-0">
+      <SectionCard title={`Each app · ${s.apps.length}`} note="The last 7 days. Tap an app for its reviews, versions and uninstalls.">
         {s.apps.length === 0 && <p className="text-[14px] text-white/45">Every app is switched off. Settings → App Store brings them back.</p>}
-        <div className="grid gap-2 lg:grid-cols-2">
+        <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-1 2xl:grid-cols-2">
           {s.apps.map(a => {
             const color = colors.get(a.id) ?? OTHER_COLOR
             const c = change(revenueOf(a.week), revenueOf(a.weekPrev)) ?? change(a.week.downloads, a.weekPrev.downloads)
@@ -192,25 +213,31 @@ export function Summary({ s, store, colors, onReport, onApp }: {
                   </span>
                   <span className="text-[16px] font-semibold text-white tabular-nums shrink-0">{cash(revenueOf(a.week))}</span>
                 </div>
-                <div className="flex items-baseline justify-between gap-3 text-[12px] mt-0.5 tabular-nums">
+                <div className="flex items-baseline justify-between gap-3 text-[13px] mt-0.5 tabular-nums">
                   <span className="text-white/55 truncate">{compact(a.week.downloads)} downloads · {cash(a.week.adRevenue)} ads · {cash(a.week.proceeds)} sales</span>
                   {c && <span className={`shrink-0 ${c.flat ? 'text-white/40' : c.up ? 'text-emerald-300' : 'text-red-300'}`}>{c.flat ? c.text : `${c.up ? '▲' : '▼'} ${c.text.replace(/^[+−]/, '')}`}</span>}
                 </div>
                 {a.listing && (a.listing.rating || a.listing.live || a.listing.next) && (
-                  <div className="flex items-center gap-2 flex-wrap mt-1.5 text-[12px] text-white/60 tabular-nums">
+                  <div className="flex items-center gap-2 flex-wrap mt-1.5 text-[13px] text-white/60 tabular-nums">
                     {a.listing.rating && <span className="inline-flex items-center gap-1"><Stars value={a.listing.rating.avg} size={12} /> {a.listing.rating.avg.toFixed(1)}</span>}
                     {a.listing.reviews7 > 0 && <span className={a.listing.low7 > 0 ? 'text-red-300' : ''}>{a.listing.reviews7} new review{a.listing.reviews7 === 1 ? '' : 's'}</span>}
                     <VersionChips listing={a.listing} />
                   </div>
                 )}
                 {a.trend.some(v => v > 0) && <div className="mt-2"><Spark points={a.trend} color={color} /></div>}
-                <div className="text-[12px] text-white/45 leading-snug mt-2 tabular-nums">
-                  {[
-                    a.perDownload !== null ? `${cash(a.perDownload)} earned per download` : null,
-                    a.adsPerSession !== null ? `about ${a.adsPerSession} ads a session` : null,
-                    a.best ? `best day ${cash(a.best.revenue)} (${shortDay(a.best.date)})` : null,
-                    a.lifetime ? `${cash(a.lifetime.revenue)} and ${compact(a.lifetime.downloads)} downloads since ${shortDay(a.lifetime.since)}` : 'no figures yet',
-                  ].filter(Boolean).join(' · ')}
+                {/* The four facts as label and figure, not one long sentence of dots. */}
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 mt-2.5 text-[13px] leading-tight tabular-nums">
+                  {([
+                    a.perDownload !== null ? ['Per download', cash(a.perDownload)] : null,
+                    a.adsPerSession !== null ? ['Ads a session', `about ${a.adsPerSession}`] : null,
+                    a.best ? ['Best day', `${cash(a.best.revenue)} · ${shortDay(a.best.date)}`] : null,
+                    a.lifetime ? [`Since ${shortDay(a.lifetime.since)}`, `${cash(a.lifetime.revenue)} · ${compact(a.lifetime.downloads)} dl`] : ['So far', 'no figures yet'],
+                  ].filter(Boolean) as [string, string][]).map(([k, v]) => (
+                    <div key={k} className="min-w-0">
+                      <div className="text-white/40 text-[12px] truncate">{k}</div>
+                      <div className="text-white/80 truncate">{v}</div>
+                    </div>
+                  ))}
                 </div>
               </button>
             )
@@ -218,16 +245,7 @@ export function Summary({ s, store, colors, onReport, onApp }: {
         </div>
       </SectionCard>
 
-      {(s.records.bestDay || s.records.bestMonth) && (
-        <p className="text-[12px] text-white/40 leading-snug px-1 tabular-nums">
-          {[
-            s.records.bestDay ? `Best day on record: ${cash(s.records.bestDay.revenue)} on ${prettyDay(s.records.bestDay.date)}` : null,
-            s.records.bestMonth ? `best month: ${monthName(`${s.records.bestMonth.month}-01`)} with ${cash(s.records.bestMonth.revenue)}` : null,
-          ].filter(Boolean).join(' · ')}.
-          {s.approx ? ` Money earned in other currencies is converted to ${s.currency} at today’s rate, so totals are close but not to the cent.` : ''}
-        </p>
-      )}
-
+    </div>
       {goalOpen && <GoalSheet s={s} store={store} onClose={() => setGoalOpen(false)} />}
     </div>
   )
