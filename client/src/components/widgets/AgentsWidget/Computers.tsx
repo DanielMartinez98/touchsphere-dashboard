@@ -148,7 +148,8 @@ export function ComputersSection({ machines, now, onForget, connectOpen, onConne
       {machines.length > 0 && (
         <section className="flex flex-col gap-2">
           <SectionTitle>Computers</SectionTitle>
-          <ul className="flex flex-col gap-2">
+          {/* Two across on a computer's screen: a card is a handful of short lines. */}
+          <ul className="grid gap-2 lg:grid-cols-2 lg:items-start">
             {machines.map(m => <ComputerCard key={m.machine} m={m} now={now} onForget={onForget} onConnect={onConnect} />)}
           </ul>
         </section>

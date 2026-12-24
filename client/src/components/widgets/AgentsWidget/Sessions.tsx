@@ -22,6 +22,7 @@ import {
 } from '../../../hooks/useAgents'
 import { removeAgentLog, useAgentLog, type LogSummary } from '../../../hooks/useClaudeChats'
 import { Chevron, Chip, ClampText, Problem, SectionTitle, TwoTap } from './parts'
+import { passes, sessionFocus, type FocusFilter } from './focus'
 import { messageOf } from './util'
 
 export const QUIET_BTN = 'min-h-11 px-4 rounded-full bg-white/5 border border-hairline text-[15px] text-white/75 flex items-center gap-2 active:scale-95 disabled:opacity-50'
@@ -220,14 +221,18 @@ export function SessionRow({ s, machine, now, onDismiss, name, extra }: {
 
 // ── by project ──────────────────────────────────────────────────────────────
 
-export function SessionsSection({ view, now, onDismiss, hide }: {
+export function SessionsSection({ view, now, onDismiss, hide, filter }: {
   view: AgentsView
   now: number
   onDismiss: (key: string) => Promise<void>
   /** Sessions drawn elsewhere on the panel: a project thread's row. */
   hide?: Set<string>
+  /** The Now tab's tile: only the rows that ask this of the person. */
+  filter?: FocusFilter
 }) {
   const projects = byProject(view, hide)
+    .map(p => ({ ...p, sessions: p.sessions.filter(s => passes(sessionFocus(s), filter ?? 'all')) }))
+    .filter(p => p.sessions.length > 0)
   if (projects.length === 0) return null
   return (
     <>
