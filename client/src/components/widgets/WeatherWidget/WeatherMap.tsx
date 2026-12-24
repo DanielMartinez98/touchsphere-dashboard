@@ -93,7 +93,16 @@ function loadSimple(): boolean {
  * viewport under the tab bar, and it no longer reserves room for the widget
  * chrome because that bar already did.
  */
-export default function WeatherMap({ nested = false }: { nested?: boolean } = {}) {
+export default function WeatherMap({ nested = false, card = false }: {
+  nested?: boolean
+  /**
+   * Drawn as one card on the Weather tab, which now carries the forecast and
+   * the numbers itself: the map fills its parent, the scrubber is always shown
+   * (it is the only way into the past and the week ahead here), and the strip
+   * keeps only the three numbers for the time scrubbed to.
+   */
+  card?: boolean
+} = {}) {
   const mapRef = useRef<HTMLDivElement>(null)
   const mapInstanceRef = useRef<any>(null)
   const markerRef = useRef<any>(null)
@@ -113,7 +122,8 @@ export default function WeatherMap({ nested = false }: { nested?: boolean } = {}
   const [rawOffset, setRawOffset] = useState(0)
   const [committedOffset, setCommittedOffset] = useState(0)
   const [mapReady, setMapReady] = useState(false)
-  const [simple, setSimple] = useState(loadSimple)
+  const [simplePref, setSimple] = useState(loadSimple)
+  const simple = card || simplePref
 
   function toggleSimple() {
     setSimple(prev => {
@@ -121,7 +131,7 @@ export default function WeatherMap({ nested = false }: { nested?: boolean } = {}
       try { localStorage.setItem(SIMPLE_KEY, next ? '1' : '0') } catch { /* ignore */ }
       // Leaving detail mode with the scrubber parked in the past would strand the
       // strip on a time the user can no longer see or change — snap back to now.
-      if (next && rawOffset !== 0) handleScrub(0)
+      if (next && !card && rawOffset !== 0) handleScrub(0)
       return next
     })
   }
@@ -336,9 +346,9 @@ export default function WeatherMap({ nested = false }: { nested?: boolean } = {}
 
   return (
     <div
-      className={nested ? 'flex flex-col' : 'flex flex-col h-full pt-16'}
+      className={card ? 'relative isolate flex flex-col h-full' : nested ? 'flex flex-col' : 'flex flex-col h-full pt-16'}
       // Tab bar: pt-16 (4rem) + h-14 (3.5rem) + pb-3 (0.75rem) = 8.25rem.
-      style={nested ? { height: 'calc(100dvh - 8.25rem - env(safe-area-inset-bottom))' } : undefined}
+      style={nested && !card ? { height: 'calc(100dvh - 8.25rem - env(safe-area-inset-bottom))' } : undefined}
     >
       {/* Map */}
       <div className="relative flex-1 min-h-0">
@@ -346,7 +356,7 @@ export default function WeatherMap({ nested = false }: { nested?: boolean } = {}
         <div ref={mapRef} className="absolute inset-0 bg-[#111] touch-none" />
         {/* Simple ⇄ Details. Sits on the map (the strip below scrolls
             horizontally, so a control in it would scroll out of reach). */}
-        <button
+        {!card && <button
           type="button"
           onClick={toggleSimple}
           aria-pressed={!simple}
@@ -354,7 +364,7 @@ export default function WeatherMap({ nested = false }: { nested?: boolean } = {}
         >
           {simple ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           {simple ? 'Details' : 'Simple'}
-        </button>
+        </button>}
 
         {/* Imagery badge. States the truth about what's painted on the map:
             real radar for that timestamp, a live cloud snapshot at "now", or
@@ -474,7 +484,7 @@ export default function WeatherMap({ nested = false }: { nested?: boolean } = {}
 
       {/* Time scrubber — 2 days back → 5 days ahead, all of it real data.
           Detail mode only: in simple mode the widget is a glance, not a tool. */}
-      <div className={`flex-shrink-0 bg-black/80 border-t border-white/10 px-3 pt-2 pb-3 ${simple ? 'hidden' : ''}`}>
+      <div className={`flex-shrink-0 bg-black/80 border-t border-white/10 px-3 pt-2 pb-3 ${simple && !card ? 'hidden' : ''}`}>
 
         {/* Temperature trace + rain-chance shading across the window. The "now"
             line splits observed past (left) from forecast (right). */}
@@ -575,7 +585,7 @@ export default function WeatherMap({ nested = false }: { nested?: boolean } = {}
             type="button"
             onClick={() => handleScrub(0)}
             disabled={rawOffset === 0}
-            className="text-[11px] px-4 py-1.5 rounded-full bg-white/8 text-white/70 active:bg-white/15 disabled:opacity-30"
+            className="text-[13px] px-4 h-10 rounded-full bg-white/8 text-white/70 active:bg-white/15 disabled:opacity-30"
           >
             Back to now
           </button>
