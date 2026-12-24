@@ -1,0 +1,91 @@
+// The animator's saved knobs for one style, and what a clip costs at them.
+// Shared by the Animate sheet, whose button says how long the clip will take,
+// and its Settings, which change that number.
+
+import { useCallback, useEffect, useState } from 'react'
+import { DEFAULT_PARAMS, type AnimDefaults, type ImageParams, type ParamsResponse } from './useImages'
+
+/**
+ * Only this sheet's knobs back to Auto. Not the server's `reset`, which would
+ * also forget this style's negative and prefix overrides from Settings → Prompts.
+ */
+export const ANIM_RESET: Partial<ImageParams> = {
+  steps: 0, highSteps: 0, cfg: 0, shift: 0, videoRes: 0, shotSeconds: 0,
+  sampler: '', scheduler: '', seedMode: 'random',
+}
+
+const FALLBACK: AnimDefaults = {
+  steps: 8, highSteps: 3, cfg: 1, shift: 5, sampler: 'euler', scheduler: 'simple', res: 768, shotSeconds: 5,
+}
+
+/** The settings in effect: saved values over the graph's own. Mirrors animSettings() on the server. */
+export function effectiveAnim(p: ImageParams, d: AnimDefaults) {
+  const steps = (p.steps ?? 0) > 0 ? Math.max(2, p.steps) : d.steps
+  const autoHigh = Math.round(steps * d.highSteps / Math.max(1, d.steps))
+  return {
+    steps,
+    highSteps: Math.max(1, Math.min(steps - 1, (p.highSteps ?? 0) > 0 ? p.highSteps! : autoHigh)),
+    cfg:       (p.cfg ?? 0) > 0 ? p.cfg : d.cfg,
+    shift:     (p.shift ?? 0) > 0 ? p.shift! : d.shift,
+    sampler:   p.sampler || d.sampler,
+    scheduler: p.scheduler || d.scheduler,
+    res:       (p.videoRes ?? 0) > 0 ? p.videoRes! : d.res,
+    shot:      (p.shotSeconds ?? 0) > 0 ? p.shotSeconds! : d.shotSeconds,
+  }
+}
+
+/** Minutes for a clip, from the measured 10 min per 5 s at the defaults. Mirrors animCost(). */
+export function animMinutes(e: ReturnType<typeof effectiveAnim>, seconds: number): number {
+  const pixels = (e.res * e.res * 1.5) / (768 * 1152)
+  return Math.max(1, Math.round(10 * (e.steps / 8) * pixels * (e.cfg > 1 ? 2 : 1) * seconds / 5))
+}
+
+export interface AnimParams {
+  p: ImageParams
+  d: AnimDefaults
+  samplers: string[]
+  schedulers: string[]
+  save: (patch: Partial<ImageParams>) => Promise<void>
+}
+
+/** '' reads nothing: no animator is installed, or the sheet has not been opened. */
+export function useAnimParams(style: string): AnimParams {
+  const [p, setP] = useState<ImageParams>(DEFAULT_PARAMS)
+  const [d, setD] = useState<AnimDefaults>(FALLBACK)
+  const [samplers, setSamplers] = useState<string[]>([])
+  const [schedulers, setSchedulers] = useState<string[]>([])
+
+  // Cancelled guard: a style switch while the first answer is in flight must
+  // not leave the sheet describing (and then saving against) the other style.
+  useEffect(() => {
+    if (!style) return
+    let on = true
+    fetch(`/api/image/params?style=${encodeURIComponent(style)}`)
+      .then(r => r.json() as Promise<ParamsResponse>)
+      .then(j => {
+        if (!on) return
+        setP({ ...DEFAULT_PARAMS, ...(j.values ?? {}) })
+        if (j.anim?.defaults) setD(j.anim.defaults)
+        setSamplers(j.anim?.samplers ?? [])
+        setSchedulers(j.anim?.schedulers ?? [])
+      })
+      .catch(() => { /* the defaults stand; a save will report itself */ })
+    return () => { on = false }
+  }, [style])
+
+  // Optimistic, then the server's normalized answer wins (the Advanced panel's shape).
+  const save = useCallback(async (patch: Partial<ImageParams>) => {
+    setP(prev => ({ ...prev, ...patch }))
+    try {
+      const res = await fetch('/api/image/params', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ style, ...patch }),
+      })
+      const j = await res.json() as ParamsResponse
+      if (j.values) setP({ ...DEFAULT_PARAMS, ...j.values })
+    } catch { /* kept locally; the next open reloads the truth */ }
+  }, [style])
+
+  return { p, d, samplers, schedulers, save }
+}

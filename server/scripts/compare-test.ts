@@ -126,7 +126,7 @@ async function fakeComfy(files: string[], ckpts: string[]): Promise<{ url: strin
         const list = [files]
         return json({ [cls]: { input: { required: {
           unet_name: list, clip_name: list, clip_name1: list, clip_name2: list, vae_name: list, ckpt_name: [ckpts],
-          lora_name: list, model_name: list, name: list, control_net_name: list,
+          lora_name: list, model_name: list, name: list, control_net_name: [['controlnet-union-sdxl-promax.safetensors']],
           sampler_name: [['euler', 'euler_ancestral', 'er_sde', 'res_multistep', 'dpmpp_2m']],
           scheduler: [['simple', 'normal', 'beta', 'sgm_uniform', 'karras']],
         } } } })
