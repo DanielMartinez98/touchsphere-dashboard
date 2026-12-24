@@ -1,11 +1,12 @@
-import { useState } from 'react'
-import { Keyboard, Send, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { OPEN_TYPING } from './HomeDock'
+import { Send, X } from 'lucide-react'
 import type { VoiceState } from '../hooks/useVoice'
 import { TouchInput } from './TouchInput'
 
 interface Props {
   voice: VoiceState
-  /** Offer the keyboard button beside the sphere. Off on the phone layout, which has its own field. */
+  /** Offer the typing sheet (the dock's Type button opens it). Off on the phone layout, which has its own field. */
   typing?: boolean
 }
 
@@ -82,31 +83,23 @@ function TypeSheet({ onSend, onClose, busy }: { onSend: (t: string) => void; onC
 export function VoiceInterface({ voice, typing = false }: Props) {
   const { isListening, isSpeaking, isTranscribing, isThinking, transcript, reply, error, stopSpeaking, cancelListening, sendText } = voice
   const [typeOpen, setTypeOpen] = useState(false)
+  // The Type button lives in the dock now (HomeDock); it asks for the sheet.
+  useEffect(() => {
+    if (!typing) return
+    const on = () => setTypeOpen(true)
+    window.addEventListener(OPEN_TYPING, on)
+    return () => window.removeEventListener(OPEN_TYPING, on)
+  }, [typing])
 
   return (
     <>
-      {/* ── Keyboard: type instead of speaking. Sits just outside the sphere's
-             tap circle, lower-right, so it is reachable without touching the
-             orb; hidden while the sheet is up. ── */}
-      {typing && !typeOpen && (
-        <button
-          type="button"
-          onClick={() => setTypeOpen(true)}
-          aria-label="Type to the assistant"
-          className="absolute left-1/2 top-1/2 z-20 translate-x-[140px] translate-y-[140px] w-14 h-14 rounded-full
-                     bg-black/55 backdrop-blur-md border border-white/20 text-white/80 flex items-center justify-center
-                     active:scale-95 transition shadow-lg"
-        >
-          <Keyboard size={22} />
-        </button>
-      )}
       {typing && typeOpen && (
         <TypeSheet onSend={sendText} onClose={() => setTypeOpen(false)} busy={isSpeaking || isThinking} />
       )}
 
       {/* ── Error toast (mic blocked / not secure) ── */}
       {error && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 z-40 w-[min(88vw,500px)] pointer-events-none">
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 sm:portrait:bottom-[184px] z-40 w-[min(88vw,500px)] pointer-events-none">
           <div className="bg-red-500/20 backdrop-blur-md rounded-2xl px-5 py-3 border border-red-500/40 w-full flex items-center gap-3">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-red-300 flex-shrink-0">
               <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
@@ -120,7 +113,7 @@ export function VoiceInterface({ voice, typing = false }: Props) {
 
       {/* ── Text overlay (transcript + reply) ── */}
       {(transcript || reply || isTranscribing || isThinking) && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 z-30 w-[min(88vw,500px)] flex flex-col items-center gap-3 pointer-events-none">
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 sm:portrait:bottom-[184px] z-30 w-[min(88vw,500px)] flex flex-col items-center gap-3 pointer-events-none">
           {/* Transcript from /api/stt (the local Whisper, or ElevenLabs Scribe
               behind it) — distinct violet color so it reads as "what you said"
               vs. the amber AI reply below. */}
@@ -184,7 +177,7 @@ export function VoiceInterface({ voice, typing = false }: Props) {
              it. Sits in the same slot as the speaking "Stop" button, which is
              never on screen at the same time. ── */}
       {isListening && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 z-30 flex justify-center">
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 sm:portrait:bottom-[184px] z-30 flex justify-center">
           <button
             type="button"
             onClick={cancelListening}

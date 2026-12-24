@@ -19,6 +19,15 @@ interface WidgetProps {
    * only overlap it.
    */
   pill?: boolean
+  /**
+   * The corner's name and icon, drawn by the pill itself as its first row so
+   * every corner starts the same way: the accent-coloured icon, the name in
+   * caps, and `badge` (a count, a Play button) at the far end. The collapsed
+   * body below it only answers the corner's question.
+   */
+  title?: string
+  icon?: React.ReactNode
+  badge?: React.ReactNode
 }
 
 // Corners are offset by the safe-area insets so a notched phone doesn't put the
@@ -40,7 +49,9 @@ const expandOrigin: Record<WidgetPosition, string> = {
   'top-center':   'origin-top',
 }
 
-export default function Widget({ position, collapsed, expanded, isOpen, onToggle, accent, pill = true }: WidgetProps) {
+export default function Widget({ position, collapsed, expanded, isOpen, onToggle, accent, pill = true, title, icon, badge }: WidgetProps) {
+  const right = position === 'top-right' || position === 'bottom-right'
+  const top = position.startsWith('top')
   // Swipe-down-to-close: the drag is initiated only from the grab handle at the
   // top of the overlay so it never fights with scrolling content below.
   const dragControls = useDragControls()
@@ -64,35 +75,34 @@ export default function Widget({ position, collapsed, expanded, isOpen, onToggle
       {/*
         Collapsed pill — always visible.
 
-        The width rule is the whole phone story. Two pills sit side by side with
-        the mode pill (top) or the gear + mic pair (bottom) between them, and on
-        a 390px iPhone the old 44vw/46vw left ~38px of centre channel for a
-        control that needs 150 — so the corners ran underneath it and the clock
-        read "1:58 PM" with its leading digit behind the Work badge.
+        One shape for all four corners (2026-12-24, the home screen redesign):
+        the same width per row and the same height floor, a header row with
+        the corner's icon and name, and the answer under it. They used to be
+        four different sizes (200 to 290px wide, 70 to 150px tall), each with
+        its own label size, which made the wall read as four unrelated cards.
 
-        `sm:` is the switch rather than a hand-rolled media query because the
-        720px kiosk and any iPad sit ABOVE the 640px breakpoint and keep the
-        exact 230/290px they have today, while only genuinely narrow screens get
-        the vw sizing. 34vw caps a phone pill at ~133px, which leaves a real
-        gutter down the middle for the centre controls to live in.
-
-        The top two are narrower (200–230px) than the bottom pair because the
-        top-centre hub (work/rest switch plus clock, date, weather and next
-        event) has to fit between them: 720 − 2×230 leaves it ~240px on the
-        kiosk.
+        The width rule is still the phone story. `sm:` is the switch because
+        the 720px kiosk and any iPad sit above the 640px breakpoint, and only
+        genuinely narrow screens get the vw sizing. The top pair is narrower
+        than the bottom pair because the top-centre hub has to fit between
+        them (720 − 2×230 leaves it 260px on the kiosk), and the bottom pair is
+        250px so the dock (settings, mic, type) fits between those. From xl
+        (a computer) there is room for more of each answer.
       */}
       {pill && <motion.button
         onClick={onToggle}
         onPointerDown={onPointerDown}
         className={`
-          relative flex flex-col gap-1.5 p-3.5 sm:p-5
+          relative flex flex-col gap-1.5 p-3.5 sm:p-4 xl:p-5
           min-w-[30vw] max-w-[34vw]
-          ${position.startsWith('top') ? 'sm:min-w-[200px] sm:max-w-[230px]' : 'sm:min-w-[230px] sm:max-w-[290px]'}
+          ${top
+            ? 'sm:min-w-0 sm:max-w-none sm:w-[230px] sm:min-h-[112px] xl:w-[300px] xl:min-h-[124px]'
+            : 'sm:min-w-0 sm:max-w-none sm:w-[250px] sm:min-h-[128px] xl:w-[320px] xl:min-h-[140px]'}
           bg-black/60 backdrop-blur-md border border-hairline
           rounded-3xl cursor-pointer active:scale-95
           transition-colors hover:bg-white/10
-          ${position === 'top-right' || position === 'bottom-right' ? 'items-end' : 'items-start'}
-          ${position.startsWith('top') ? 'rounded-t-none' : 'rounded-b-none'}
+          ${right ? 'items-end text-right' : 'items-start text-left'}
+          ${top ? 'rounded-t-none' : 'rounded-b-none'}
           ${position.endsWith('right') ? 'rounded-r-none' : position.endsWith('left') ? 'rounded-l-none' : ''}
         `}
         style={{
@@ -106,6 +116,13 @@ export default function Widget({ position, collapsed, expanded, isOpen, onToggle
         whileTap={{ scale: 0.95 }}
       >
         {rippleLayer}
+        {title && (
+          <span className={`flex items-center gap-2 w-full min-h-[24px] ${right ? 'flex-row-reverse' : ''}`}>
+            {icon && <span className="shrink-0 flex" style={{ color: accent }} aria-hidden>{icon}</span>}
+            <span className="text-[14px] font-semibold uppercase tracking-[0.12em] leading-none" style={{ color: accent ? `${accent}e6` : undefined }}>{title}</span>
+            {badge && <span className={`${right ? 'mr-auto' : 'ml-auto'} flex items-center gap-2`}>{badge}</span>}
+          </span>
+        )}
         {collapsed}
       </motion.button>}
 

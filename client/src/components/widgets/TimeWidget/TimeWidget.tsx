@@ -35,7 +35,7 @@ function WeatherLine({ justify }: { justify: string }) {
         <img src={ICON_URL(weather.icon)} alt="" className="w-7 h-7 -my-1.5 shrink-0" onError={() => setIconError(true)} />
       )}
       <span className="text-sm font-semibold tabular-nums text-white">{Math.round(weather.temp)}°</span>
-      <span className="text-[13px] text-ink-dim capitalize truncate">{weather.description}</span>
+      <span className="text-[14px] text-ink-dim capitalize truncate">{weather.description}</span>
     </span>
   )
 }
@@ -52,7 +52,7 @@ export function TimeCollapsed({ timers, stopwatch, align = 'end' }: {
   const now = useClock()
   const { events, error } = useCalendar()
 
-  const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const time = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
   const date = now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
 
   const upcoming = events.filter(e => new Date(e.end) > now)
@@ -81,14 +81,16 @@ export function TimeCollapsed({ timers, stopwatch, align = 'end' }: {
       <span className={`mt-1 flex items-center gap-1.5 w-full ${justify}`}>
         <CalendarDays size={15} className="text-yellow-300/80 shrink-0" />
         {error ? (
-          <span className="text-[13px] text-red-400">Calendar unavailable</span>
+          <span className="text-[14px] text-red-400">Calendar unavailable</span>
         ) : next ? (
-          <span className={`text-[13px] text-cyan-300 font-semibold truncate ${align === 'center' ? 'text-center' : 'text-right'}`}>
-            {new Date(next.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          <span className={`text-[14px] text-cyan-300 font-semibold truncate ${align === 'center' ? 'text-center' : 'text-right'}`}>
+            {/* numeric, not 2-digit: "1:00 PM", as the phone's Today card and
+                every calendar write it, rather than "01:00 PM". */}
+            {next.allDay ? 'All day' : new Date(next.start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
             {' · '}{next.title}
           </span>
         ) : (
-          <span className="text-[13px] text-ink-dim">Nothing left today</span>
+          <span className="text-[14px] text-ink-dim">Nothing left today</span>
         )}
       </span>
 

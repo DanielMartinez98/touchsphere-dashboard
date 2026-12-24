@@ -59,7 +59,7 @@ export function FocusTimer() {
   const bar = resting ? 'bg-emerald-300' : 'bg-cyan-300'
 
   return (
-    <div className={`absolute left-1/2 -translate-x-1/2 bottom-[68px] sm:bottom-[96px] z-20 w-[min(92vw,420px)] rounded-2xl border backdrop-blur-md shadow-lg overflow-hidden ${tone} ${s.ringing ? 'focus-ring' : ''}`}>
+    <div className={`absolute left-1/2 -translate-x-1/2 bottom-[88px] sm:bottom-[92px] sm:portrait:bottom-[184px] z-20 w-[min(92vw,420px)] rounded-2xl border backdrop-blur-md shadow-lg overflow-hidden ${tone} ${s.ringing ? 'focus-ring' : ''}`}>
       <div className="flex items-center gap-3 pl-4 pr-2 py-2">
         <button
           type="button"

@@ -12,7 +12,6 @@ export function MediaCollapsed({ nextItem, guide }: Props) {
   const showProgress = guide?.status === 'ready' && guide.counted.total > 0
   return (
     <>
-      <span className="text-xs font-medium text-white/50 uppercase tracking-[0.14em]">Up Next</span>
       {nextItem ? (
         // The poster is the fastest way to recognise the queued item from arm's
         // length — same cached artwork the expanded list uses, so no extra fetch.
@@ -31,13 +30,13 @@ export function MediaCollapsed({ nextItem, guide }: Props) {
                   <span className="block h-full bg-[var(--accent,#06b6d4)]/70 rounded-full"
                         style={{ width: `${guide.percent}%` }} />
                 </span>
-                <span className="text-[11px] text-white/40 tabular-nums shrink-0">{guide.percent}%</span>
+                <span className="text-[14px] text-white/50 tabular-nums shrink-0">{guide.percent}%</span>
               </span>
             )}
           </div>
         </div>
       ) : (
-        <span className="text-sm text-ink-dim">Nothing in queue</span>
+        <span className="text-[15px] text-ink-dim">Nothing in queue</span>
       )}
     </>
   )

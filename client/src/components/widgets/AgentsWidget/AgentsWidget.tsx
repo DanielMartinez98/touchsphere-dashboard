@@ -140,7 +140,6 @@ export function AgentsCollapsed({ agents }: { agents: AgentsState }) {
   const { view, offline, now } = agents
   return (
     <>
-      <span className="text-[14px] font-medium uppercase tracking-[0.14em]" style={{ color: `${AGENTS_ACCENT}cc` }}>Claude</span>
       {offline
         // Also once it HAS loaded: what it last said is not what is true now.
         ? <span className="text-[15px] text-ink-dim leading-tight text-right">Server offline</span>

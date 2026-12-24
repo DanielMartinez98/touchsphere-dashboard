@@ -19,32 +19,31 @@ export function MailCollapsed({ counts, total, enabled }: Props) {
 
   return (
     <>
-      <span className="text-xs font-medium text-white/50 uppercase tracking-[0.14em]">Mail</span>
-
       {enabled === null ? (
         <span className="w-4 h-4 rounded-full border-2 border-white/20 border-t-sky-400 animate-spin" />
       ) : enabled === false ? (
-        <span className="text-sm text-ink-dim leading-tight">Not set up</span>
+        <span className="text-[15px] text-ink-dim leading-tight">Not set up</span>
       ) : broken.length === counts.length && counts.length > 0 ? (
-        <span className="text-sm text-amber-300/90 leading-tight">Sign in again</span>
+        <span className="text-[15px] text-amber-300/90 leading-tight">Sign in again</span>
       ) : total === 0 ? (
         <>
-          <span className="text-sm font-semibold text-sky-300">Primary clear</span>
+          <span className="text-[17px] font-semibold text-sky-300 leading-tight">Primary clear</span>
           {counts.some(c => (c.inbox ?? 0) > 0) && (
-            <span className="text-[11px] text-white/35 leading-tight text-center">
+            <span className="text-[14px] text-white/45 leading-tight">
               {counts.reduce((n, c) => n + (c.inbox ?? 0), 0).toLocaleString()} elsewhere
             </span>
           )}
         </>
       ) : (
         <>
-          <span className="text-2xl font-bold font-display tabular-nums text-white leading-none">
-            {total}
+          <span className="flex items-baseline gap-2">
+            <span className="text-2xl font-bold font-display tabular-nums text-white leading-none">{total}</span>
+            <span className="text-[15px] text-ink-mid leading-none">unread</span>
           </span>
           {/* "Primary", named: the inbox as a whole was 26,540 unread on the
               mailbox this was built for, and a number that size on a wall means
               nothing. This is the count of mail a person might open. */}
-          <span className="text-[11px] text-white/45 leading-tight text-center">
+          <span className="text-[14px] text-white/55 leading-tight">
             {counts.length > 1
               ? `in Primary · ${withMail.length} of ${counts.length} inboxes`
               : 'in Primary'}
