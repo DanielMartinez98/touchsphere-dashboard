@@ -1559,3 +1559,86 @@ export async function locateBox(image: Buffer, what: string): Promise<Box | null
     clearTimeout(timer)
   }
 }
+
+/**
+ * How many people a picture prompt asks for: the Danbooru count tags (2girls,
+ * 1boy, 1girl…) and the brief's own "Two people:" opening. 0 when it names
+ * nobody, 1 for a solo picture. Only the numbers matter here: a group picture
+ * is drawn wide, and with the regional switch on each person gets a prompt of
+ * their own (splitPeople()).
+ */
+export function peopleIn(prompt: string): number {
+  const text = prompt.toLowerCase()
+  let n = 0
+  for (const m of text.matchAll(/\b(\d)\s*(girls|boys|others)\b/g)) n += Number(m[1])
+  n += (text.match(/\b1\s*(girl|boy|other)\b/g) ?? []).length
+  if (/\bmultiple (girls|boys|others)\b/.test(text)) n = Math.max(n, 2)
+  if (n >= 2) return n
+  const WORDS: Record<string, number> = { two: 2, three: 3, four: 4, five: 5 }
+  const w = text.match(/\b(two|three|four|five)\s+(people|characters|persons|girls|boys|women|men)\b/)
+  if (w) return WORDS[w[1]!]!
+  return n
+}
+
+export const REGION_MAX_PEOPLE = 4
+
+/**
+ * One prompt per person, left to right, for regional prompting: the base
+ * prompt still describes the whole scene, and each of these is laid over that
+ * person's part of the picture so the model draws their own look there rather
+ * than a mix of both. Copied out of the prompt by the improver's model, never
+ * invented: the tags and sentences that belong to that person and nobody
+ * else. Never fails the render: null means draw without regions.
+ */
+export async function splitPeople(prompt: string, people: number): Promise<{ regions: string[] | null; why: string; ms: number; conversation?: AiExchange }> {
+  const started = Date.now()
+  const settings = readPrompter()
+  const model = settings.model || ENV_MODEL || OLLAMA_MODEL
+  const system =
+    `You split a picture prompt that shows ${people} people into one short prompt per person, ordered from the LEFT of the picture to the RIGHT. ` +
+    'For each person copy, word for word, only what belongs to that person: their character tag and series tag (or their full name and series), ' +
+    'the artist tag of their series if there is one, and the sentence or sentences about their look, clothes, expression and action. ' +
+    'Add nothing that is not in the prompt. Leave out every other person, count tags such as 2girls or 1boy, and the word solo. ' +
+    'If the prompt does not say who is on the left, keep the order in which they are named. ' +
+    `Answer ONLY JSON: {"people":["prompt for the left person", ...]} with exactly ${people} entries.`
+  const turns: AiTurn[] = [turn('system', system), turn('user', prompt)]
+  const give = (regions: string[] | null, why: string) => ({
+    regions, why, ms: Date.now() - started,
+    conversation: { purpose: 'Giving each person their own part of the picture', model, turns },
+  })
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), settings.thinkLong ? THINK_LONG_TIMEOUT_MS : TIMEOUT_MS * 2)
+  let url = imageModelUrl()
+  try {
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
+    url = (await ollamaUrlSettled('image')).replace(/\/$/, '')
+    const res = await fetch(`${url}/api/chat`, {
+      method: 'POST', headers, signal: ctrl.signal,
+      body: JSON.stringify({
+        model, stream: false, think: false, keep_alive: 0, format: 'json',
+        messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
+        options: { num_ctx: 8192, temperature: 0, num_predict: 1200 },
+      }),
+    })
+    noteUse('improver', { model, backup: false, ok: res.ok, where: placeOf(url, boxNameFor) })
+    if (!res.ok) { turns.push(turn('assistant', `(no answer: HTTP ${res.status})`)); return give(null, `${model} answered HTTP ${res.status}`) }
+    const json = (await res.json()) as { message?: { content?: string }; response?: string }
+    const raw = json.message?.content ?? json.response ?? ''
+    turns.push(turn('assistant', raw))
+    const text = unwrap(raw)
+    const start = text.indexOf('{'), end = text.lastIndexOf('}')
+    if (start < 0 || end <= start) return give(null, 'the answer was not JSON')
+    const list = (JSON.parse(text.slice(start, end + 1)) as { people?: unknown }).people
+    if (!Array.isArray(list)) return give(null, 'the answer had no list of people')
+    const regions = list
+      .map(x => typeof x === 'string' ? x.replace(/\b(\d\s*(girls?|boys?|others?)|solo)\b\s*,?\s*/gi, '').replace(/\s+/g, ' ').trim().slice(0, 600) : '')
+      .filter(Boolean)
+    if (regions.length !== people) return give(null, `it gave ${regions.length} people where the prompt has ${people}`)
+    return give(regions, '')
+  } catch (err) {
+    return give(null, describeCallError(err, model, url))
+  } finally {
+    clearTimeout(timer)
+  }
+}

@@ -184,6 +184,11 @@ function Facts({ st, origin }: { st: ImageSettings | null; origin: string }) {
   else if (st?.inpaintPatchSkipped === 'missing') rows.push(['Inpainting patch', 'not installed'])
   else if (st?.mask) rows.push(['Inpainting patch', 'no'])
   if (st?.hiresFrom) rows.push(['Drawn first at', `${st.hiresFrom}, then enlarged`])
+  if (st?.group) {
+    rows.push(['People', `${st.group.people}${st.group.widenedFrom ? `, drawn wide (was ${st.group.widenedFrom})` : ''}`])
+    if (st.group.regions) st.group.regions.forEach((r, i) => rows.push([i === 0 ? 'Each person' : '', `${i + 1}. ${r}`]))
+    else if (st.group.regionsWhy) rows.push(['Each person', `not used: ${st.group.regionsWhy}`])
+  }
   if (st?.steps) rows.push(['Steps', String(st.steps)])
   if (st?.cfg) rows.push(['Guidance', String(st.cfg)])
   if (st?.improvedBy) rows.push(['Prompt rewritten by', st.improvedWith ? `${st.improvedBy} · ${st.improvedWith}` : st.improvedBy])
@@ -193,8 +198,8 @@ function Facts({ st, origin }: { st: ImageSettings | null; origin: string }) {
   if (!rows.length) return null
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 mt-1.5">
-      {rows.map(([k, v]) => (
-        <div key={k} className="contents">
+      {rows.map(([k, v], i) => (
+        <div key={`${i}-${k}`} className="contents">
           <dt className="text-[11px] text-white/30 whitespace-nowrap">{k}</dt>
           <dd className="text-[11px] text-white/70 break-words">{v}</dd>
         </div>

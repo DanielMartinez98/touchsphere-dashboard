@@ -33,7 +33,7 @@ import { estimateRender, humanMs, recordRender } from './image-timing'
 import { serviceUrl, serviceUrlSettled, onAiServiceChange } from './ai-devices'
 import { freeLlama, setVramHooks } from './llm-backend'
 import type { AiExchange, PromptLength } from './image-prompt'
-import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, preparePrompt, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
+import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, preparePrompt, peopleIn, splitPeople, REGION_MAX_PEOPLE, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -563,6 +563,8 @@ export interface ImageSettings {
   ai?:             Array<{ purpose: string; model: string; backupFor?: string; backupWhy?: string }>
   /** Drawn in two passes: the composition at this size, then enlarged and re-detailed (SDXL above ~1.3 MP). */
   hiresFrom?:      string
+  /** Two or more people: how many, the size before widening, and the per-person prompts if those were used. */
+  group?:          { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** A clip: how many seconds of motion were asked for. */
   seconds?:        number
   /** A clip: the settings it was animated with (see AnimSettings). */
@@ -1048,6 +1050,12 @@ export interface ImageJob {
   improveState:   '' | 'rewritten' | 'skipped' | 'failed'
   /** Why it was skipped or failed, in a sentence. '' when it rewrote the prompt. */
   improveWhy:     string
+  /**
+   * Two or more people in the prompt (see peopleIn()): how many, the size the
+   * picture had before it was widened for them, and, with the "own part of the
+   * picture" switch on, one prompt per person from left to right.
+   */
+  group?: { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** When it was asked for. Distinct from startedAt, which run() resets. */
   queuedAt: number
   /** Set once status is 'ready'. Serve via /api/image/file/<file>. */
@@ -1934,6 +1942,45 @@ async function run(job: ImageJob): Promise<void> {
         improveNote = ` The prompt was left exactly as you wrote it — ${why}.`
       }
       console.warn(`[image] ${job.id} prompt not improved by ${better.model} (${better.ms}ms) — ${why}`)
+    }
+  }
+
+  // Two or more people. Researched and tested on Anima 3.8B (2026-12-25):
+  // a square picture under a megapixel has no room for two figures, and the
+  // model squeezes them into one or drops one; the same prompt drawn wide at
+  // a megapixel kept both, sharper. Only a fresh picture: a redraw keeps its
+  // source's shape, and an editor, upscaler or clip its own.
+  if (!job.source && !styleEdits(job.model) && !styleUpscales(job.model) && !styleAnimates(job.model)) {
+    const people = peopleIn(job.prompt)
+    if (people >= 2) {
+      const fid = fidelitySettings()
+      job.group = { people }
+      if (fid.groupWide && job.width <= job.height * 1.2) {
+        const from = `${job.width}×${job.height}`
+        const mp = Math.max(1, (job.width * job.height) / 1_000_000)
+        const size = fitSideRange(sizeForMegapixels(3, 2, mp, 64), job.model, 64)
+        job.width = size.width
+        job.height = size.height
+        job.group.widenedFrom = from
+        improveNote += ` It has ${people} people, so it is drawn wide at ${job.width}×${job.height} instead of ${from}, giving each of them room.`
+      }
+      if (fid.groupRegions) {
+        if (people > REGION_MAX_PEOPLE) {
+          job.group.regionsWhy = `more than ${REGION_MAX_PEOPLE} people`
+        } else {
+          push(job, 'improving', `Giving each of the ${people} people their own part of the picture…`)
+          const split = await splitPeople(job.prompt, people)
+          job.improveMs += split.ms
+          if (split.conversation) job.conversation.push(split.conversation)
+          if (split.regions) {
+            job.group.regions = split.regions
+            improveNote += ` Each person also gets their own prompt over their part of the picture, left to right.`
+          } else {
+            job.group.regionsWhy = split.why
+            improveNote += ` Each person could not be given their own part of the picture (${split.why}), so it is drawn from the one prompt.`
+          }
+        }
+      }
     }
   }
 
@@ -3632,8 +3679,12 @@ export interface FidelitySettings {
   meta: string
   /** Tags of the user's own, added when a prompt names a known series. */
   extra: string
+  /** Two or more people: draw a landscape picture of at least one megapixel. */
+  groupWide: boolean
+  /** Two or more people: each one also gets their own prompt over their part of the picture. */
+  groupRegions: boolean
 }
-export const DEFAULT_FIDELITY: FidelitySettings = { creator: true, meta: 'official style', extra: '' }
+export const DEFAULT_FIDELITY: FidelitySettings = { creator: true, meta: 'official style', extra: '', groupWide: true, groupRegions: false }
 const FIDELITY_META = new Set(['official style', 'anime screencap', 'official art', ''])
 
 function fidelityFile(): string {
@@ -3647,6 +3698,8 @@ export function fidelitySettings(): FidelitySettings {
       creator: raw.creator !== false,
       meta: typeof raw.meta === 'string' && FIDELITY_META.has(raw.meta) ? raw.meta : DEFAULT_FIDELITY.meta,
       extra: typeof raw.extra === 'string' ? raw.extra.slice(0, 300) : '',
+      groupWide: raw.groupWide !== false,
+      groupRegions: raw.groupRegions === true,
     }
   } catch {
     return { ...DEFAULT_FIDELITY }
@@ -3659,6 +3712,8 @@ export function setFidelity(patch: Partial<FidelitySettings>): FidelitySettings 
     ...(typeof patch.creator === 'boolean' ? { creator: patch.creator } : {}),
     ...(typeof patch.meta === 'string' && FIDELITY_META.has(patch.meta) ? { meta: patch.meta } : {}),
     ...(typeof patch.extra === 'string' ? { extra: patch.extra.slice(0, 300) } : {}),
+    ...(typeof patch.groupWide === 'boolean' ? { groupWide: patch.groupWide } : {}),
+    ...(typeof patch.groupRegions === 'boolean' ? { groupRegions: patch.groupRegions } : {}),
   }
   const dir = path.dirname(fidelityFile())
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
@@ -3667,7 +3722,7 @@ export function setFidelity(patch: Partial<FidelitySettings>): FidelitySettings 
   try {
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')
     fs.renameSync(tmp, p)
-    console.log(`[image] character fidelity: creator=${next.creator} meta="${next.meta}" extra="${next.extra}"`)
+    console.log(`[image] character fidelity: creator=${next.creator} meta="${next.meta}" extra="${next.extra}" groupWide=${next.groupWide} groupRegions=${next.groupRegions}`)
   } catch (err) {
     try { fs.unlinkSync(tmp) } catch { /* nothing */ }
     console.error('[image] failed to save the fidelity settings:', err)
@@ -5431,6 +5486,8 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
     graph[negId]!.inputs[negKey] = joinPrefix(job.negativePrefix, job.negative)
   }
 
+  if (job.group?.regions && job.group.regions.length >= 2 && posId && posKey) addRegions(graph, samplerId, posId, posKey, job)
+
   const latentId = findNode(graph, ['EmptyLatentImage', 'EmptySD3LatentImage', 'EmptyFlux2LatentImage', 'EmptyLatentImageAdvanced'])
   if (latentId) {
     graph[latentId]!.inputs['width'] = job.width
@@ -5829,6 +5886,51 @@ const SDXL_NATIVE_PIXELS = 1024 * 1024
 /** Above this an SDXL model is drawing a canvas it never saw, and starts tiling the subject. */
 const HIRES_ABOVE_PIXELS = 1.3 * SDXL_NATIVE_PIXELS
 const HIRES_SAMPLER = 'touchsphere_hires_sampler'
+const REGION_COMBINE = 'touchsphere_region_combine'
+/** How strongly a person's own prompt holds over their part, and how much of their neighbour's part it reaches into. */
+const REGION_STRENGTH = 0.6
+const REGION_OVERLAP = 0.2
+/** The share of the schedule left to the whole-scene prompt alone, so the layout is settled before the people are. */
+const REGION_START = 0.2
+
+/**
+ * Regional prompting for a group picture: one copy of the positive text node
+ * per person (job.group.regions, left to right), each masked to a vertical band
+ * of the picture, combined with the whole-scene prompt the sampler already had.
+ * Core nodes only (SolidMask, MaskComposite, ConditioningSetMask,
+ * ConditioningSetTimestepRange, ConditioningCombine): the area-based node
+ * crashes Anima 3.8B's sampler, the mask-based one works. Tuned on crossovers
+ * (2026-12-25): at full strength from the first step each band drew its person
+ * as a solo close-up, a giant face beside a small figure; so the bands overlap,
+ * hold at REGION_STRENGTH, and start after the scene prompt has laid out the
+ * picture. Skipped, silently, when the positive is not a plain text node the
+ * sampler reads directly; renderedWith() then says so.
+ */
+function addRegions(graph: ComfyGraph, samplerId: string, posId: string, posKey: 'text' | 'prompt', job: ImageJob): void {
+  const sampler = graph[samplerId]!
+  const link = sampler.inputs['positive']
+  if (!Array.isArray(link) || link[0] !== posId) return
+  const regions = job.group!.regions!
+  const W = job.width, H = job.height, band = W / regions.length, over = Math.round(band * REGION_OVERLAP)
+  graph['touchsphere_region_blank'] = { class_type: 'SolidMask', inputs: { value: 0, width: W, height: H } }
+  let acc: [string, number] | null = null
+  regions.forEach((text, i) => {
+    const x0 = Math.max(0, Math.round(i * band) - over)
+    const x1 = Math.min(W, Math.round((i + 1) * band) + over)
+    const id = `touchsphere_region_${i}`
+    graph[`${id}_text`] = { class_type: graph[posId]!.class_type, inputs: { ...graph[posId]!.inputs, [posKey]: joinPrefix(job.prefix, joinPrompt(text, job.optimizations)) } }
+    graph[`${id}_solid`] = { class_type: 'SolidMask', inputs: { value: 1, width: x1 - x0, height: H } }
+    graph[`${id}_mask`] = { class_type: 'MaskComposite', inputs: { destination: ['touchsphere_region_blank', 0], source: [`${id}_solid`, 0], x: x0, y: 0, operation: 'add' } }
+    graph[`${id}_time`] = { class_type: 'ConditioningSetTimestepRange', inputs: { conditioning: [`${id}_text`, 0], start: REGION_START, end: 1 } }
+    graph[`${id}_cond`] = { class_type: 'ConditioningSetMask', inputs: { conditioning: [`${id}_time`, 0], mask: [`${id}_mask`, 0], strength: REGION_STRENGTH, set_cond_area: 'default' } }
+    if (acc) {
+      graph[`${id}_sum`] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: acc, conditioning_2: [`${id}_cond`, 0] } }
+      acc = [`${id}_sum`, 0]
+    } else acc = [`${id}_cond`, 0]
+  })
+  graph[REGION_COMBINE] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: [posId, 0], conditioning_2: acc! } }
+  sampler.inputs['positive'] = [REGION_COMBINE, 0]
+}
 
 /**
  * Draw big SDXL pictures in two passes ("hires fix").
@@ -5944,6 +6046,7 @@ function renderedWith(job: ImageJob, graph: ComfyGraph, changed?: number | null)
         ...(c.backupFor !== undefined ? { backupFor: c.backupFor, ...(c.backupWhy ? { backupWhy: c.backupWhy.slice(0, 200) } : {}) } : {}),
       })),
     } : {}),
+    ...(job.group ? { group: { ...job.group, ...(job.group.regions && !graph[REGION_COMBINE] ? { regions: undefined, regionsWhy: job.group.regionsWhy || 'this style has no prompt node to copy' } : {}) } } : {}),
     // Drawn in two passes: the size the composition was laid out at.
     ...((graph[HIRES_SAMPLER] || graph[NATIVE_RESIZE]) && latentOf(graph)
       ? { hiresFrom: `${latentOf(graph)!.inputs['width']}×${latentOf(graph)!.inputs['height']}` } : {}),

@@ -340,6 +340,25 @@ async function main(): Promise<void> {
     check('tags still filtered by tag', prompter.stripInvented('sakura', '1girl, haruno sakura, pink hair, smile') === '1girl, haruno sakura, smile')
   }
 
+  console.log('Two or more people')
+  {
+    check('peopleIn counts 2girls', prompter.peopleIn('2girls, haruno sakura, nami (one piece)') === 2)
+    check('peopleIn counts 1boy, 1girl', prompter.peopleIn('1boy, 1girl, son goku') === 2)
+    check('peopleIn counts "Two people:"', prompter.peopleIn('Two people: Goku and Naruto arm wrestle.') === 2)
+    check('peopleIn: solo is one', prompter.peopleIn('1girl, solo, makima') === 1)
+    g = await render({ prompt: '1boy, 1girl, son goku, haruno sakura', model: 'wf:anima-3.8b-v1-1', width: 768, height: 768 })
+    const l = one(g, 'EmptySD3LatentImage')
+    check('a square two-person picture is drawn wide at a megapixel', l['width'] === 1216 && l['height'] === 832, JSON.stringify(l))
+    g = await render({ prompt: '1girl, solo, makima', model: 'wf:anima-3.8b-v1-1', width: 768, height: 768 })
+    check('a solo one keeps its size', one(g, 'EmptySD3LatentImage')['width'] === 768)
+    g = await render({ prompt: '2girls, x', model: 'wf:anima-3.8b-v1-1', source: src.id, denoise: 0.65 })
+    check('no regions without the switch', of(g, 'ConditioningSetMask').length === 0)
+    image.setFidelity({ groupWide: false })
+    g = await render({ prompt: '2girls, x', model: 'wf:anima-3.8b-v1-1', width: 768, height: 768 })
+    check('the switch off keeps the size', one(g, 'EmptySD3LatentImage')['width'] === 768)
+    image.setFidelity({ groupWide: true })
+  }
+
   console.log(`\n${passed} passed, ${failed} failed`)
   fs.rmSync(cache, { recursive: true, force: true })
   process.exit(failed ? 1 : 0)

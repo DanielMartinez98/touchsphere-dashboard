@@ -4527,7 +4527,7 @@ function VTuberPreview({ spec, enabled, zoom, offsetY }: VTuberPreviewProps) {
 // the model card names), the meta tag, and any tags of their own. The improver
 // is told the same goal as a short guide; these are the parts that are applied
 // whether or not the improver is on.
-interface FidelitySettings { creator: boolean; meta: string; extra: string }
+interface FidelitySettings { creator: boolean; meta: string; extra: string; groupWide?: boolean; groupRegions?: boolean }
 const META_CHOICES: Array<{ value: string; label: string; what: string }> = [
   { value: 'official style',  label: 'Official style',  what: 'drawn the way the source draws it' },
   { value: 'anime screencap', label: 'Anime screencap', what: 'a frame of the show' },
@@ -4614,6 +4614,21 @@ function FidelityCard() {
         </div>
         <Hint>Added after a known series tag, never twice. Leave empty to add nothing.</Hint>
       </Card>
+
+      <SwitchRow
+        title="Draw two or more people wide"
+        description="When the prompt has two or more people (2girls, 1boy, 1girl…), a new picture is drawn landscape at a megapixel or more, so neither one is squeezed out. Any style; not redraws."
+        on={f?.groupWide !== false}
+        disabled={!f}
+        onChange={groupWide => { void save({ groupWide }) }}
+      />
+      <SwitchRow
+        title="Give each person their own part of the picture"
+        description="Each person, left to right, also gets a prompt of their own over their part of the picture, so their look does not mix with the other's. Sharper likeness, but about twice as slow, and the layout can come out odd. Up to four people."
+        on={f?.groupRegions === true}
+        disabled={!f}
+        onChange={groupRegions => { void save({ groupRegions }) }}
+      />
     </Section>
   )
 }
