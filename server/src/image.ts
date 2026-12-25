@@ -33,7 +33,7 @@ import { estimateRender, humanMs, recordRender } from './image-timing'
 import { serviceUrl, serviceUrlSettled, onAiServiceChange } from './ai-devices'
 import { freeLlama, setVramHooks } from './llm-backend'
 import type { AiExchange, PromptLength } from './image-prompt'
-import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
+import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, preparePrompt, peopleIn, splitPeople, REGION_MAX_PEOPLE, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -563,6 +563,8 @@ export interface ImageSettings {
   ai?:             Array<{ purpose: string; model: string; backupFor?: string; backupWhy?: string }>
   /** Drawn in two passes: the composition at this size, then enlarged and re-detailed (SDXL above ~1.3 MP). */
   hiresFrom?:      string
+  /** Two or more people: how many, the size before widening, and the per-person prompts if those were used. */
+  group?:          { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** A clip: how many seconds of motion were asked for. */
   seconds?:        number
   /** A clip: the settings it was animated with (see AnimSettings). */
@@ -1048,6 +1050,12 @@ export interface ImageJob {
   improveState:   '' | 'rewritten' | 'skipped' | 'failed'
   /** Why it was skipped or failed, in a sentence. '' when it rewrote the prompt. */
   improveWhy:     string
+  /**
+   * Two or more people in the prompt (see peopleIn()): how many, the size the
+   * picture had before it was widened for them, and, with the "own part of the
+   * picture" switch on, one prompt per person from left to right.
+   */
+  group?: { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** When it was asked for. Distinct from startedAt, which run() resets. */
   queuedAt: number
   /** Set once status is 'ready'. Serve via /api/image/file/<file>. */
@@ -1882,18 +1890,33 @@ async function run(job: ImageJob): Promise<void> {
       `Rewriting the prompt for ${styleLabel(job.model)}${withOption} before drawing it. This is a ` +
       `separate model (${prompterModel()}) on a brand new conversation, so nothing else ` +
       'you have asked for today can colour it.')
-    const better = await improvePrompt(job.prompt, {
+    // The pre-improver first (Settings → Drawing → "Put my request in the
+    // brief format first"): the request becomes the brief the model tests
+    // are written in, and the chosen way of asking specialises THAT. Never
+    // fails the render — a miss hands the improver the typed words as before.
+    const typed = job.prompt
+    let brief = typed
+    if (readPrompter().preEnabled) {
+      push(job, 'improving', 'Putting your request into the brief format first (who, what they look like and wear, ' +
+        'the action, the place, the light, the style, the shot), then rewriting it for ' + `${styleLabel(job.model)}.`)
+      const pre = await preparePrompt(typed)
+      job.improveMs += pre.ms
+      if (pre.conversation) job.conversation.push(pre.conversation)
+      if (pre.changed) brief = pre.prompt
+      else console.warn(`[image] ${job.id} pre-improver kept your words (${pre.ms}ms) — ${pre.why}`)
+    }
+    const better = await improvePrompt(brief, {
       label:    styleLabel(job.model),
       guidance: stylePromptGuide(job.model),
       bestPractices: styleImproverGuide(job.model),
       maxChars: promptLimit(job.model),
       length:   stylePromptLength(job.model),
       prose:    stylePromptStyle(job.model) === 'prose',
-    }, job.promptOption)
+    }, job.promptOption, brief !== typed ? typed : undefined)
     job.improveMs += better.ms
     if (better.conversation) job.conversation.push(better.conversation)
     if (better.changed) {
-      job.promptOriginal = better.original
+      job.promptOriginal = typed
       job.improvedBy = better.model
       job.improvedWith = better.option ?? ''
       job.improverNotes = better.notes ?? ''
@@ -1907,9 +1930,57 @@ async function run(job: ImageJob): Promise<void> {
       // never answered" must not look the same on the finished picture.
       const why = better.why || `${better.model} handed back your words unchanged`
       job.improveState = 'failed'
-      job.improveWhy = why
-      improveNote = ` The prompt was left exactly as you wrote it — ${why}.`
+      if (brief !== typed) {
+        // The brief alone is still the format the tests drew from: better
+        // than the bare request, so it is what gets drawn.
+        job.promptOriginal = typed
+        job.prompt = brief
+        job.improveWhy = `${why}; the brief it was given was drawn instead`
+        improveNote = ` The model-specific rewrite did not work (${why}), so the brief of your request was drawn.`
+      } else {
+        job.improveWhy = why
+        improveNote = ` The prompt was left exactly as you wrote it — ${why}.`
+      }
       console.warn(`[image] ${job.id} prompt not improved by ${better.model} (${better.ms}ms) — ${why}`)
+    }
+  }
+
+  // Two or more people. Researched and tested on Anima 3.8B (2026-12-25):
+  // a square picture under a megapixel has no room for two figures, and the
+  // model squeezes them into one or drops one; the same prompt drawn wide at
+  // a megapixel kept both, sharper. Only a fresh picture: a redraw keeps its
+  // source's shape, and an editor, upscaler or clip its own.
+  if (!job.source && !styleEdits(job.model) && !styleUpscales(job.model) && !styleAnimates(job.model)) {
+    const people = peopleIn(job.prompt)
+    if (people >= 2) {
+      const fid = fidelitySettings()
+      job.group = { people }
+      if (fid.groupWide && job.width <= job.height * 1.2) {
+        const from = `${job.width}×${job.height}`
+        const mp = Math.max(1, (job.width * job.height) / 1_000_000)
+        const size = fitSideRange(sizeForMegapixels(3, 2, mp, 64), job.model, 64)
+        job.width = size.width
+        job.height = size.height
+        job.group.widenedFrom = from
+        improveNote += ` It has ${people} people, so it is drawn wide at ${job.width}×${job.height} instead of ${from}, giving each of them room.`
+      }
+      if (fid.groupRegions) {
+        if (people > REGION_MAX_PEOPLE) {
+          job.group.regionsWhy = `more than ${REGION_MAX_PEOPLE} people`
+        } else {
+          push(job, 'improving', `Giving each of the ${people} people their own part of the picture…`)
+          const split = await splitPeople(job.prompt, people)
+          job.improveMs += split.ms
+          if (split.conversation) job.conversation.push(split.conversation)
+          if (split.regions) {
+            job.group.regions = split.regions
+            improveNote += ` Each person also gets their own prompt over their part of the picture, left to right.`
+          } else {
+            job.group.regionsWhy = split.why
+            improveNote += ` Each person could not be given their own part of the picture (${split.why}), so it is drawn from the one prompt.`
+          }
+        }
+      }
     }
   }
 
@@ -2105,7 +2176,24 @@ async function run(job: ImageJob): Promise<void> {
     } else {
       const promptId = await queuePrompt(graph)
       console.log(`[image] ${job.id} → comfy prompt ${promptId}`)
-      outputs = await awaitOutput(promptId, job)
+      try {
+        outputs = await awaitOutput(promptId, job)
+      } catch (err) {
+        // The Anima 3.8B node pack keeps only its last 64 prompt encodings
+        // (RUN_WINDOW in semantic_v2_runtime.py), while ComfyUI keeps the
+        // unchanged negative's encoding cached from many renders ago. Once 64
+        // newer ones exist, every render fails with "no longer registered".
+        // Clearing ComfyUI's cache (free_memory, models stay loaded) makes the
+        // negative encode afresh; one retry.
+        if (!(err instanceof Error) || !/no longer registered/.test(err.message)) throw err
+        console.warn(`[image] ${job.id} the Anima 3.8B prompt cache expired; clearing ComfyUI's cache and drawing again`)
+        await comfyFetch('/free', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ unload_models: false, free_memory: true }),
+        }, 5000).catch(() => undefined)
+        await new Promise(r => setTimeout(r, 2000))
+        outputs = await awaitOutput(await queuePrompt(graph), job)
+      }
     }
     const output = outputs.find(o => /\.png$/i.test(o.filename)) ?? outputs[0]!
     push(job, 'saving',
@@ -3429,6 +3517,15 @@ const ANIMA_PROMPT_GUIDE =
   'the scene calls for as its own plain tag and nothing more. Do not invent details of clothing.\n' +
   'STYLE CHANGES on a character ("as a cyberpunk"): character, series and creator tags first, the ' +
   'new style after them, so identity wins.\n' +
+  'TWO OR MORE CHARACTERS (a crossover above all — the Anima 3.8B card and the community guidebook both ' +
+  'say a bare list of names makes the model blend them into one person): FIRST the count tag that matches ' +
+  'the people asked for — 2girls, 2boys, or 1boy, 1girl — never 1girl, 1boy or solo for two people. Then ' +
+  'each character tag immediately followed by its own series tag. Then, after the tags, ONE SENTENCE PER ' +
+  'CHARACTER, left to right, naming them in full with their series ("On the left, Son Goku from Dragon ' +
+  'Ball grips the table with both hands."), with what that one wears and does. Never he, she or they when ' +
+  'there is more than one person: repeat the name. Each character\'s appearance and clothes go ONLY in that ' +
+  'character\'s own sentence, never in the shared tags, so nothing moves from one to the other. Then one ' +
+  'sentence for what they do together. No weight on one character above another.\n' +
   'NEVER: quality tags (masterpiece, best quality, absurdres — they are added for you), realism or ' +
   'photo tags (this is an illustration model and its card says so), text longer than one word.\n' +
   'IF A PICTURE MISSED: raise the weight on the character tag with the (tag:1.4) syntax, on the ' +
@@ -3499,26 +3596,28 @@ const CHARACTER_ALIASES: Array<[RegExp, string]> = [
   [/\battack on titan\b/i, 'shingeki no kyojin'],
   [/\bkrillin\b/i, 'kuririn'],
   [/\bbulma\b/i, 'bulma'],
-  [/\bzoro\b(?=[\s\S]*\bone piece\b)/i, 'roronoa zoro'],
-  [/\bluffy\b(?=[\s\S]*\bone piece\b)/i, 'monkey d. luffy'],
+  [/\b(?:roronoa\s+)?zoro(?:\s+roronoa)?\b(?=[\s\S]*\bone piece\b)/i, 'roronoa zoro'],
+  [/\b(?:monkey\s+d\.?\s+)?luffy(?:\s+monkey\s+d\.?)?\b(?=[\s\S]*\bone piece\b)/i, 'monkey d. luffy'],
   // Characters a small local model keeps getting wrong in fight prompts: the
   // Western name order, a dropped surname, or a garbled romanisation
   // ("roro nozoro"). Danbooru files Japanese names family-name first, with
   // long vowels written out (gojou, ryoumen, tanjirou).
-  [/\b(?:roro ?nozoro|roro rojin|zoro rojin|roronoa)\b/i, 'roronoa zoro'],
-  [/\bmihawk\b(?=[\s\S]*\bone piece\b)/i, 'dracule mihawk'],
-  [/\b(?:son )?goku\b(?=[\s\S]*\bdragon ?ball\b)/i, 'son goku'],
-  [/\bgojo(?: satoru)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'gojou satoru'],
-  [/\b(?:ryomen )?sukuna\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'ryoumen sukuna'],
-  [/\bitadori(?: yuji)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'itadori yuuji'],
+  [/\b(?:roro ?nozoro|roro rojin|zoro rojin|roronoa(?:\s+zoro)?)\b/i, 'roronoa zoro'],
+  [/\b(?:dracule\s+)?mihawk(?:\s+dracule)?\b(?=[\s\S]*\bone piece\b)/i, 'dracule mihawk'],
+  [/\b(?:son\s+)?gok(?:u|ū|uu)(?:\s+son)?\b(?=[\s\S]*\bdragon ?ball\b)/i, 'son goku'],
+  [/\b(?:satoru\s+)?goj(?:o|ou|ō)(?:\s+satoru)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'gojou satoru'],
+  [/\b(?:ryou?men\s+)?sukuna(?:\s+ryou?men)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'ryoumen sukuna'],
+  [/\b(?:yuu?ji\s+)?itadori(?:\s+yuu?ji)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'itadori yuuji'],
   [/\blevi(?: ackerman)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'levi (shingeki no kyojin)'],
-  [/\bmikasa\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'mikasa ackerman'],
+  [/\b(?:ackerman\s+)?mikasa(?:\s+ackerman)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'mikasa ackerman'],
   [/\beren(?: jaeger| yeager)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'eren yeager'],
-  [/\bsasuke(?: uchiha)?\b/i, 'uchiha sasuke'],
-  [/\bitachi(?: uchiha)?\b/i, 'uchiha itachi'],
-  [/\bkakashi(?: hatake)?\b/i, 'hatake kakashi'],
-  [/\btanjiro(?: kamado)?\b/i, 'kamado tanjirou'],
-  [/\bnezuko(?: kamado)?\b/i, 'kamado nezuko'],
+  [/\b(?:uzumaki\s+naruto|naruto\s+uzumaki)\b/i, 'uzumaki naruto'],
+  [/\b(?:haruno\s+sakura|sakura\s+haruno)\b/i, 'haruno sakura'],
+  [/\b(?:uchiha\s+)?sasuke(?:\s+uchiha)?\b/i, 'uchiha sasuke'],
+  [/\b(?:uchiha\s+)?itachi(?:\s+uchiha)?\b/i, 'uchiha itachi'],
+  [/\b(?:hatake\s+)?kakashi(?:\s+hatake)?\b/i, 'hatake kakashi'],
+  [/\b(?:kamado\s+)?tanjirou?(?:\s+kamado)?\b/i, 'kamado tanjirou'],
+  [/\b(?:kamado\s+)?nezuko(?:\s+kamado)?\b/i, 'kamado nezuko'],
 ]
 
 export function applyAnimaFidelity(prompt: string, original = ''): { prompt: string; added: string } {
@@ -3533,7 +3632,24 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
       .replace(/\s{2,}/g, ' ').replace(/\s+,/g, ',').replace(/,\s*,/g, ',').trim()
   }
   for (const [alias, tag] of CHARACTER_ALIASES) {
-    if (alias.test(out) && !out.toLowerCase().includes(tag)) { out = out.replace(alias, tag); added.push(tag) }
+    // Every spelling becomes the tag, in either name order, so "satoru gojo"
+    // cannot come out as "satoru gojou satoru" and "monkey d luffy" as
+    // "monkey d monkey d. luffy". Counted as added only when it was not there.
+    // A bracketed tag ("lunch (dragon ball)", "power (chainsaw man)") stands for
+    // an ordinary word, so only its first use is swapped, and only when the
+    // tag is not already there — "launch an attack" must stay a launch.
+    const had = out.toLowerCase().includes(tag)
+    if (tag.includes('(')) {
+      if (!had && alias.test(out)) { out = out.replace(alias, tag); added.push(tag) }
+      continue
+    }
+    // Once the series is named anywhere, every mention counts — the
+    // lookahead only says "this is the one from that series", and a later
+    // sentence about the same person comes after the series tag, not before.
+    if (!alias.test(out)) continue
+    const all = new RegExp(alias.source.replace(/\(\?=\[\\s\\S\]\*[^]*\)$/, ''), alias.flags.includes('g') ? alias.flags : alias.flags + 'g')
+    out = out.replace(all, tag)
+    if (!had) added.push(tag)
   }
   // "lunch (dragon ball) (dragon ball)": the model had already written the
   // bracketed series after the dub name the alias replaced.
@@ -3541,7 +3657,7 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
   // The model glues the series straight onto a character ("gojou satoru
   // jujutsu kaisen"), which the encoder reads as one unknown name.
   out = out.replace(
-    /\b(gojou satoru|ryoumen sukuna|itadori yuuji|roronoa zoro|dracule mihawk|monkey d\. luffy|son goku)\s+(jujutsu kaisen|one piece|dragon ?ball)\b/gi,
+    /\b(gojou satoru|ryoumen sukuna|itadori yuuji|roronoa zoro|dracule mihawk|monkey d\. luffy|son goku|uzumaki naruto|haruno sakura)\s+(jujutsu kaisen|one piece|dragon ?ball|naruto)\b/gi,
     '$1, $2')
   if (f.creator && !/(^|[,\s])@/.test(out)) {
     for (const [series, creator] of ANIMA_CREATORS) {
@@ -3550,9 +3666,11 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
       // Insert after the tag the series name sits in — up to the next comma.
       const tagEnd = out.indexOf(',', m.index)
       const at = tagEnd === -1 ? out.length : tagEnd
+      if (out.toLowerCase().includes(creator)) continue
       out = `${out.slice(0, at)}, ${creator}${out.slice(at)}`
       added.push(creator)
-      break
+      // A crossover gets each series' own creator after that series' tag,
+      // so neither character is drawn in the other one's hand.
     }
   }
   // The user's own extra tags for named characters, when the prompt names one
@@ -3578,8 +3696,12 @@ export interface FidelitySettings {
   meta: string
   /** Tags of the user's own, added when a prompt names a known series. */
   extra: string
+  /** Two or more people: draw a landscape picture of at least one megapixel. */
+  groupWide: boolean
+  /** Two or more people: each one also gets their own prompt over their part of the picture. */
+  groupRegions: boolean
 }
-export const DEFAULT_FIDELITY: FidelitySettings = { creator: true, meta: 'official style', extra: '' }
+export const DEFAULT_FIDELITY: FidelitySettings = { creator: true, meta: 'official style', extra: '', groupWide: true, groupRegions: false }
 const FIDELITY_META = new Set(['official style', 'anime screencap', 'official art', ''])
 
 function fidelityFile(): string {
@@ -3593,6 +3715,8 @@ export function fidelitySettings(): FidelitySettings {
       creator: raw.creator !== false,
       meta: typeof raw.meta === 'string' && FIDELITY_META.has(raw.meta) ? raw.meta : DEFAULT_FIDELITY.meta,
       extra: typeof raw.extra === 'string' ? raw.extra.slice(0, 300) : '',
+      groupWide: raw.groupWide !== false,
+      groupRegions: raw.groupRegions === true,
     }
   } catch {
     return { ...DEFAULT_FIDELITY }
@@ -3605,6 +3729,8 @@ export function setFidelity(patch: Partial<FidelitySettings>): FidelitySettings 
     ...(typeof patch.creator === 'boolean' ? { creator: patch.creator } : {}),
     ...(typeof patch.meta === 'string' && FIDELITY_META.has(patch.meta) ? { meta: patch.meta } : {}),
     ...(typeof patch.extra === 'string' ? { extra: patch.extra.slice(0, 300) } : {}),
+    ...(typeof patch.groupWide === 'boolean' ? { groupWide: patch.groupWide } : {}),
+    ...(typeof patch.groupRegions === 'boolean' ? { groupRegions: patch.groupRegions } : {}),
   }
   const dir = path.dirname(fidelityFile())
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
@@ -3613,7 +3739,7 @@ export function setFidelity(patch: Partial<FidelitySettings>): FidelitySettings 
   try {
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')
     fs.renameSync(tmp, p)
-    console.log(`[image] character fidelity: creator=${next.creator} meta="${next.meta}" extra="${next.extra}"`)
+    console.log(`[image] character fidelity: creator=${next.creator} meta="${next.meta}" extra="${next.extra}" groupWide=${next.groupWide} groupRegions=${next.groupRegions}`)
   } catch (err) {
     try { fs.unlinkSync(tmp) } catch { /* nothing */ }
     console.error('[image] failed to save the fidelity settings:', err)
@@ -5377,6 +5503,8 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
     graph[negId]!.inputs[negKey] = joinPrefix(job.negativePrefix, job.negative)
   }
 
+  if (job.group?.regions && job.group.regions.length >= 2 && posId && posKey) addRegions(graph, samplerId, posId, posKey, job)
+
   const latentId = findNode(graph, ['EmptyLatentImage', 'EmptySD3LatentImage', 'EmptyFlux2LatentImage', 'EmptyLatentImageAdvanced'])
   if (latentId) {
     graph[latentId]!.inputs['width'] = job.width
@@ -5775,6 +5903,51 @@ const SDXL_NATIVE_PIXELS = 1024 * 1024
 /** Above this an SDXL model is drawing a canvas it never saw, and starts tiling the subject. */
 const HIRES_ABOVE_PIXELS = 1.3 * SDXL_NATIVE_PIXELS
 const HIRES_SAMPLER = 'touchsphere_hires_sampler'
+const REGION_COMBINE = 'touchsphere_region_combine'
+/** How strongly a person's own prompt holds over their part, and how much of their neighbour's part it reaches into. */
+const REGION_STRENGTH = 0.6
+const REGION_OVERLAP = 0.2
+/** The share of the schedule left to the whole-scene prompt alone, so the layout is settled before the people are. */
+const REGION_START = 0.2
+
+/**
+ * Regional prompting for a group picture: one copy of the positive text node
+ * per person (job.group.regions, left to right), each masked to a vertical band
+ * of the picture, combined with the whole-scene prompt the sampler already had.
+ * Core nodes only (SolidMask, MaskComposite, ConditioningSetMask,
+ * ConditioningSetTimestepRange, ConditioningCombine): the area-based node
+ * crashes Anima 3.8B's sampler, the mask-based one works. Tuned on crossovers
+ * (2026-12-25): at full strength from the first step each band drew its person
+ * as a solo close-up, a giant face beside a small figure; so the bands overlap,
+ * hold at REGION_STRENGTH, and start after the scene prompt has laid out the
+ * picture. Skipped, silently, when the positive is not a plain text node the
+ * sampler reads directly; renderedWith() then says so.
+ */
+function addRegions(graph: ComfyGraph, samplerId: string, posId: string, posKey: 'text' | 'prompt', job: ImageJob): void {
+  const sampler = graph[samplerId]!
+  const link = sampler.inputs['positive']
+  if (!Array.isArray(link) || link[0] !== posId) return
+  const regions = job.group!.regions!
+  const W = job.width, H = job.height, band = W / regions.length, over = Math.round(band * REGION_OVERLAP)
+  graph['touchsphere_region_blank'] = { class_type: 'SolidMask', inputs: { value: 0, width: W, height: H } }
+  let acc: [string, number] | null = null
+  regions.forEach((text, i) => {
+    const x0 = Math.max(0, Math.round(i * band) - over)
+    const x1 = Math.min(W, Math.round((i + 1) * band) + over)
+    const id = `touchsphere_region_${i}`
+    graph[`${id}_text`] = { class_type: graph[posId]!.class_type, inputs: { ...graph[posId]!.inputs, [posKey]: joinPrefix(job.prefix, joinPrompt(text, job.optimizations)) } }
+    graph[`${id}_solid`] = { class_type: 'SolidMask', inputs: { value: 1, width: x1 - x0, height: H } }
+    graph[`${id}_mask`] = { class_type: 'MaskComposite', inputs: { destination: ['touchsphere_region_blank', 0], source: [`${id}_solid`, 0], x: x0, y: 0, operation: 'add' } }
+    graph[`${id}_time`] = { class_type: 'ConditioningSetTimestepRange', inputs: { conditioning: [`${id}_text`, 0], start: REGION_START, end: 1 } }
+    graph[`${id}_cond`] = { class_type: 'ConditioningSetMask', inputs: { conditioning: [`${id}_time`, 0], mask: [`${id}_mask`, 0], strength: REGION_STRENGTH, set_cond_area: 'default' } }
+    if (acc) {
+      graph[`${id}_sum`] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: acc, conditioning_2: [`${id}_cond`, 0] } }
+      acc = [`${id}_sum`, 0]
+    } else acc = [`${id}_cond`, 0]
+  })
+  graph[REGION_COMBINE] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: [posId, 0], conditioning_2: acc! } }
+  sampler.inputs['positive'] = [REGION_COMBINE, 0]
+}
 
 /**
  * Draw big SDXL pictures in two passes ("hires fix").
@@ -5890,6 +6063,7 @@ function renderedWith(job: ImageJob, graph: ComfyGraph, changed?: number | null)
         ...(c.backupFor !== undefined ? { backupFor: c.backupFor, ...(c.backupWhy ? { backupWhy: c.backupWhy.slice(0, 200) } : {}) } : {}),
       })),
     } : {}),
+    ...(job.group ? { group: { ...job.group, ...(job.group.regions && !graph[REGION_COMBINE] ? { regions: undefined, regionsWhy: job.group.regionsWhy || 'this style has no prompt node to copy' } : {}) } } : {}),
     // Drawn in two passes: the size the composition was laid out at.
     ...((graph[HIRES_SAMPLER] || graph[NATIVE_RESIZE]) && latentOf(graph)
       ? { hiresFrom: `${latentOf(graph)!.inputs['width']}×${latentOf(graph)!.inputs['height']}` } : {}),
@@ -6943,7 +7117,11 @@ async function awaitOutput(promptId: string, job: ImageJob, announce = true): Pr
       continue
     }
     if (entry.status?.status_str === 'error') {
-      const msg = JSON.stringify(entry.status.messages ?? []).slice(0, 400)
+      // The node's own exception first: the message list opens with
+      // execution_start and cache lines, which used to fill all 400 characters.
+      const failure = (entry.status.messages ?? []).find(m => Array.isArray(m) && m[0] === 'execution_error') as [string, { node_type?: string; exception_message?: string }] | undefined
+      const why = failure?.[1]?.exception_message ? `${failure[1].node_type ?? 'a node'}: ${failure[1].exception_message.trim()}` : ''
+      const msg = (why || JSON.stringify(entry.status.messages ?? [])).slice(0, 400)
       throw new Error(`ComfyUI errored while rendering: ${msg}`)
     }
     // Every saved file across every output node. SaveVideo reports its clip

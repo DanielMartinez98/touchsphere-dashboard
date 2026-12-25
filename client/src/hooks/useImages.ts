@@ -63,6 +63,8 @@ export interface ImageSettings {
   ai?:             AiStepUsed[]
   /** Drawn in two passes: the composition at this size first, then enlarged and re-detailed. */
   hiresFrom?:      string
+  /** Two or more people: how many, the size before widening, and the per-person prompts if those were used. */
+  group?:          { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** Booster text that was appended to the prompt, when there was any. */
   optimizations?:  string
   /** What the prompt improver did, when it was on for this picture. Absent when it was off. */
@@ -148,6 +150,8 @@ export interface PrompterSettings {
   rewordFreely?:         boolean
   /** The improver thinks as long as it takes (true) or fast (false). */
   thinkLong?:            boolean
+  /** Put the request into the tests' brief format before the improver rewrites it. */
+  preEnabled?:           boolean
   /**
    * More ways of asking the improver, beside the original `template`. Created
    * and edited in Settings → Drawing; one is chosen in the Draw panel.

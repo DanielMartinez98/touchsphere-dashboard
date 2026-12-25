@@ -1592,6 +1592,16 @@ function DrawingTab() {
           onChange={enabled => { void setPrompter({ enabled }) }}
         />
         <SwitchRow
+          title="Put my request in the brief format first"
+          description={<>Before the improver, a first step turns what you typed into the brief the model
+            tests are written in: the style and series, each character by full name and series, how they
+            look (only when certain), what they wear in this scene, the action, the place, the light and
+            the shot. The improver then rewrites that brief for the model, with your chosen way of asking
+            unchanged. Its instructions are under Prompts, "Brief before the improver".</>}
+          on={prompter.preEnabled !== false}
+          onChange={preEnabled => { void setPrompter({ preEnabled }) }}
+        />
+        <SwitchRow
           title="Let it reword freely"
           description={<>Off: every name and noun you typed has to survive the rewrite, or your own words are
             drawn instead (filler like "fully" or "really" doesn't count). That is what stops "launch from
@@ -4517,7 +4527,7 @@ function VTuberPreview({ spec, enabled, zoom, offsetY }: VTuberPreviewProps) {
 // the model card names), the meta tag, and any tags of their own. The improver
 // is told the same goal as a short guide; these are the parts that are applied
 // whether or not the improver is on.
-interface FidelitySettings { creator: boolean; meta: string; extra: string }
+interface FidelitySettings { creator: boolean; meta: string; extra: string; groupWide?: boolean; groupRegions?: boolean }
 const META_CHOICES: Array<{ value: string; label: string; what: string }> = [
   { value: 'official style',  label: 'Official style',  what: 'drawn the way the source draws it' },
   { value: 'anime screencap', label: 'Anime screencap', what: 'a frame of the show' },
@@ -4604,6 +4614,21 @@ function FidelityCard() {
         </div>
         <Hint>Added after a known series tag, never twice. Leave empty to add nothing.</Hint>
       </Card>
+
+      <SwitchRow
+        title="Draw two or more people wide"
+        description="When the prompt has two or more people (2girls, 1boy, 1girl…), a new picture is drawn landscape at a megapixel or more, so neither one is squeezed out. Any style; not redraws."
+        on={f?.groupWide !== false}
+        disabled={!f}
+        onChange={groupWide => { void save({ groupWide }) }}
+      />
+      <SwitchRow
+        title="Give each person their own part of the picture"
+        description="Each person, left to right, also gets a prompt of their own over their part of the picture, so their look does not mix with the other's. Sharper likeness, but about twice as slow, and the layout can come out odd. Up to four people."
+        on={f?.groupRegions === true}
+        disabled={!f}
+        onChange={groupRegions => { void save({ groupRegions }) }}
+      />
     </Section>
   )
 }
