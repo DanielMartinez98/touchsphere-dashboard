@@ -200,6 +200,40 @@ async function main(): Promise<void> {
     'a call that starts during the unload goes out after it', order)
   slow.close()
 
+  // 11. A call that gets no answer is recorded as a failure on the AI models
+  // card, not left showing the last success, and a backup that also failed
+  // is not marked as having answered.
+  process.env['LLAMA_URL'] = llama.url
+  const ask11 = (job: 'guide' | 'vision', url: string, model: string) => be.llmChatDetailed(job, url, {
+    method: 'POST', signal: AbortSignal.timeout(5_000),
+    body: JSON.stringify({ model, stream: false, messages: [{ role: 'user', content: 'x' }] }),
+  }, 'gemma4')
+  await ask11('guide', ollama.url, 'gemma4')
+  check(lastUse('guide')?.ok === true, 'a guide answered by Ollama is recorded as answered', lastUse('guide'))
+  let threw11 = false
+  try { await ask11('guide', 'http://127.0.0.1:1', 'gemma4') } catch { threw11 = true }
+  const u11 = lastUse('guide')
+  check(threw11 && u11?.ok === false && u11.model === 'gemma4' && !!u11.why?.includes('could not be reached'),
+    'an unreachable Ollama still throws, and the card shows the failure instead of the earlier success', u11)
+
+  const broken = await server(() => ({ status: 500, json: { error: 'out of memory' } }))
+  llamaStatus = 503
+  const fb11 = await ask11('vision', broken.url, 'qwen4')
+  const a11 = be.answeredBy(fb11.res), v11 = lastUse('vision')
+  check(fb11.via === 'ollama' && !fb11.res.ok && a11?.backup === false, 'a backup that answered HTTP 500 is not marked as the backup answering', a11)
+  check(v11?.ok === false && !v11.backup && !!v11.why?.includes('HTTP 503') && !!v11.why?.includes('HTTP 500'),
+    'and the card says both the main model and its backup failed', v11)
+  const { backupOf } = await import('../src/image-prompt')
+  check(backupOf(a11).backupFor === undefined, "so a picture's AI details do not say the backup wrote its prompt", backupOf(a11))
+
+  let threw11b = false
+  try { await ask11('vision', 'http://127.0.0.1:1', 'qwen4') } catch { threw11b = true }
+  const v11b = lastUse('vision')
+  check(threw11b && v11b?.ok === false && !!v11b.why?.includes('HTTP 503') && !!v11b.why?.includes('could not be reached'),
+    'a backup that could not be reached is recorded as a failure too, with both reasons', v11b)
+  llamaStatus = 200
+  broken.close()
+
   llama.close(); ollama.close()
   console.log(failures ? `\n${failures} failed` : '\nall passed')
   process.exit(failures ? 1 : 0)
