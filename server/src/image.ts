@@ -2176,7 +2176,24 @@ async function run(job: ImageJob): Promise<void> {
     } else {
       const promptId = await queuePrompt(graph)
       console.log(`[image] ${job.id} → comfy prompt ${promptId}`)
-      outputs = await awaitOutput(promptId, job)
+      try {
+        outputs = await awaitOutput(promptId, job)
+      } catch (err) {
+        // The Anima 3.8B node pack keeps only its last 64 prompt encodings
+        // (RUN_WINDOW in semantic_v2_runtime.py), while ComfyUI keeps the
+        // unchanged negative's encoding cached from many renders ago. Once 64
+        // newer ones exist, every render fails with "no longer registered".
+        // Clearing ComfyUI's cache (free_memory, models stay loaded) makes the
+        // negative encode afresh; one retry.
+        if (!(err instanceof Error) || !/no longer registered/.test(err.message)) throw err
+        console.warn(`[image] ${job.id} the Anima 3.8B prompt cache expired; clearing ComfyUI's cache and drawing again`)
+        await comfyFetch('/free', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ unload_models: false, free_memory: true }),
+        }, 5000).catch(() => undefined)
+        await new Promise(r => setTimeout(r, 2000))
+        outputs = await awaitOutput(await queuePrompt(graph), job)
+      }
     }
     const output = outputs.find(o => /\.png$/i.test(o.filename)) ?? outputs[0]!
     push(job, 'saving',
