@@ -169,8 +169,14 @@ export const QUALITY_STEPS: Record<string, number> = {
   draft:    12,   // rough idea, fastest
   standard: 26,
   high:     44,   // diminishing returns past here on most models
+  // Each model's own best: the top of its published step range, and the canvas
+  // it draws its finest at (see `best` on BUILTIN_WORKFLOWS). 0 because the
+  // number differs per model; startImage() reads it from the style. The
+  // default since 2026-12-25, when Daniel asked for every model's defaults to
+  // be its best quality rather than one middling count for all of them.
+  best:     0,
 }
-export const DEFAULT_QUALITY = 'standard'
+export const DEFAULT_QUALITY = 'best'
 
 function qualityFile(): string {
   return path.join(process.env['CACHE_DIR'] ?? '/tmp/touchsphere-cache', 'image-quality.json')
@@ -1532,6 +1538,8 @@ export function startImage(req: ImageRequest): ImageJob {
   // Its size is its own — the source's, four times over.
   const upscales = styleUpscales(style)
   const animates = styleAnimates(style)
+  const onBest = selectedQuality() === 'best'
+  const bestPixels = onBest ? (styleBest(style).pixels ?? 0) : 0
   const edits = styleEdits(style) || upscales || animates
   const size0 = source
     ? upscales
@@ -1543,6 +1551,11 @@ export function startImage(req: ImageRequest): ImageJob {
       : sizeForMegapixels(source.width, source.height, p.megapixels > 0 ? p.megapixels : 1, p.multipleOf)
     : p.megapixels > 0
       ? sizeForMegapixels(asked.width, asked.height, p.megapixels, p.multipleOf)
+      // On Best, a model with a published best canvas draws there, in the
+      // shape the orientation asked for; the fixed orientation sizes (under a
+      // megapixel) are below what most of these models were trained at.
+      : bestPixels > 0
+      ? sizeForMegapixels(asked.width, asked.height, bestPixels, Math.max(64, p.multipleOf))
       : asked
   // A style with a published side range (Krea 2) is fitted into it, fresh
   // render or redraw alike. Editors, upscalers and clips keep their own size.
@@ -1561,6 +1574,7 @@ export function startImage(req: ImageRequest): ImageJob {
     ? Math.max(1, Math.min(150, Math.round(Number(req.steps))))
     : p.steps > 0 ? p.steps
     : styleIgnoresQuality(style) ? 0
+    : onBest ? (styleBest(style).steps ?? 0)
     : (QUALITY_STEPS[selectedQuality()] ?? 0)
 
   const job: ImageJob = {
@@ -4169,6 +4183,15 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   ignoresQuality?: boolean
   /**
+   * What the Best quality preset (the default) draws this model with, from its
+   * own card: `steps` is the top of its published range (only for a style the
+   * preset steers; a distilled one keeps its graph's count), `pixels` the
+   * megapixels of the canvas it draws its finest at, used when Advanced leaves
+   * the size on Auto. Either absent = the graph's steps / the orientation's
+   * fixed size. Researched 2026-12-25; the sources are beside each entry.
+   */
+  best?: { steps?: number; pixels?: number }
+  /**
    * True for a style that EDITS a picture rather than drawing one: it has a
    * LoadImage of its own that the source goes into, wants the prompt as an
    * instruction ("make it night"), and has no strength to choose because it
@@ -4233,6 +4256,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
 }> = {
   'krea-2-turbo': {
     label: 'Krea 2 Turbo',
+    // Krea: 1024-2048 px a side; drawn near the top of it (2 MP) at its fixed 8 steps.
+    best: { pixels: 2 },
     graph: krea2TurboGraph(),
     // Distilled: 8 steps at cfg 1 are the model, so the quality row has no say.
     ignoresQuality: true,
@@ -4258,6 +4283,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'krea-2-raw': {
     label: 'Krea 2 Raw',
+    // Krea: 52 steps (the graph's), trained to 1k, so a full megapixel within 1024 a side.
+    best: { pixels: 1 },
     graph: krea2RawGraph(),
     // 52 steps at cfg 3.5 are Krea's own numbers; the quality preset's 12/26/44
     // would cut them. Advanced → Steps still overrides.
@@ -4284,6 +4311,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'animos-v2a': {
     label: 'AniMos v2a',
+    // Card: 50 steps (the graph's) at 1024×1024, trained at 512/768/1024.
+    best: { pixels: 1 },
     graph: animosV2aGraph(),
     // The card's 50 steps are what was measured; the draft/standard/high preset
     // (12/26/44) would quietly draw it worse. Advanced → Steps still overrides.
@@ -4336,6 +4365,9 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'qwen-image-2.1': {
     label: 'Qwen-Image 2.1',
+    // ComfyUI's guide: the published pipeline runs 40-50 steps (25 leaves fizzle in
+    // detail) and the model draws natively at 2K; 2 MP keeps a picture near two minutes.
+    best: { steps: 40, pixels: 2 },
     graph: qwenImage21Graph(),
     // Read by Qwen3-VL 8B, a language model: sentences, not tags.
     promptStyle: 'prose',
@@ -4366,6 +4398,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'qwen-image-2.1-edit': {
     label: 'Qwen-Image 2.1 (edit)',
+    // ComfyUI's guide: whole-picture edits want ~25 steps, hands and fine detail settle by 30.
+    best: { steps: 30 },
     graph: qwenImage21EditGraph(),
     edits: true,
     promptStyle: 'prose',
@@ -4391,6 +4425,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'moss-image-sft': {
     label: 'MOSS-Image',
+    // Card: 50 steps at 1024×1024 (the template's 25 is its quick setting).
+    best: { steps: 50, pixels: 1 },
     graph: mossImageGraph(),
     promptStyle: 'prose',
     improverGuide: MOSS_IMAGE_IMPROVER_GUIDE,
@@ -4452,6 +4488,9 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'wai-illustrious-v16': {
     label: 'WAI-Illustrious v16',
+    // Card: 25-40 steps at 1024² or more, then hires fix ×1.5 at denoise 0.35-0.5;
+    // 2.25 MP is that ×1.5, which hiresFix() draws as 1 MP plus a second pass.
+    best: { steps: 30, pixels: 2.25 },
     // The most-used anime checkpoint on Civitai: an Illustrious XL fine-tune,
     // and the one comparisons pick for keeping a named character and costume
     // consistent, which is where Anima is weakest. Card: Euler a, 15-30 steps,
@@ -4486,6 +4525,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'noobai-xl-vpred-v1': {
     label: 'NoobAI XL v-pred 1.0',
+    // Card: euler, 28-35 steps, about 1 MP; the same ×1.5 second pass as WAI for detail.
+    best: { steps: 32, pixels: 2.25 },
     // Re-added 2026-12-23 so it can be tried beside the newer anime models.
     // The v-prediction release, which comparisons rank above the epsilon one
     // for colour, contrast and lighting. Card: Euler (other samplers "will not
@@ -4513,6 +4554,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'anima-aesthetic-v1-1': {
     label: 'Anima Aesthetic v1.1',
+    // Card: 30-50 steps, cfg 4-5; drawn at a megapixel, the size it was trained around.
+    best: { steps: 40, pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -4528,6 +4571,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'anima-turbo-v1-1': {
     label: 'Anima Turbo v1.1',
+    // Card: 8-12 steps at cfg 1 (the graph's 10); a megapixel.
+    best: { pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -4558,6 +4603,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   'anima-turbo-v1-2': {
     label: 'Anima Turbo v1.2',
+    // Card: 8 steps at cfg 1 (the graph's); a megapixel.
+    best: { pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -4578,6 +4625,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   'anima-gem-3.8b': {
     label: 'Anima-Gem 3.8B',
+    // Card: res_multistep/beta 30 steps at cfg 5; 40 for the finest detail, at about 1 MP.
+    best: { steps: 40, pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -4595,6 +4644,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   'anima-3.8b-v1-1': {
     label: 'Anima 3.8B v1.1',
+    // Card: 40 steps at cfg 6 (the graph's), about 1 MP.
+    best: { steps: 40, pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -5049,6 +5100,12 @@ export async function rebalanceAvailable(): Promise<boolean> {
 export function styleInpaintPatch(style: string): string {
   if (!style.startsWith(WORKFLOW_PREFIX)) return ''
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.inpaintPatch ?? ''
+}
+
+/** What the Best preset draws a style with. See `best`. */
+export function styleBest(style: string): { steps?: number; pixels?: number } {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return {}
+  return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.best ?? {}
 }
 
 /** The canvas a style draws cleanly at, in pixels; 0 = no limit. See `nativePixels`. */
@@ -6121,6 +6178,10 @@ export interface StyleDefaults {
    * doubles the time; the Advanced panel says so beside the control.
    */
   cfgFixed?: boolean
+  /** Steps the Best preset uses for this style (its card's best, else the graph's). */
+  bestSteps: number
+  /** Megapixels the Best preset draws at when the size is on Auto; 0 = the orientation's fixed size. */
+  bestPixels: number
 }
 
 /**
@@ -6137,6 +6198,8 @@ export function styleDefaults(style: string): StyleDefaults {
     sampler: 'euler', scheduler: 'normal', hasCfg: true,
     turboKnown: turboHints(style).length > 0,
     qualityApplies: !styleIgnoresQuality(style),
+    bestSteps: styleBest(style).steps ?? 20,
+    bestPixels: styleBest(style).pixels ?? 0,
   }
   const graph = style.startsWith(WORKFLOW_PREFIX)
     ? workflowGraph(style.slice(WORKFLOW_PREFIX.length))
@@ -6168,6 +6231,8 @@ export function styleDefaults(style: string): StyleDefaults {
     hasCfg:    guidanceId !== null || 'cfg' in inputs,
     turboKnown: fallback.turboKnown,
     qualityApplies: fallback.qualityApplies,
+    bestSteps: styleBest(style).steps ?? n(stepsAt ? graph[stepsAt]!.inputs['steps'] : undefined, fallback.steps),
+    bestPixels: fallback.bestPixels,
     ...(styleSideRange(style) ? { sideRange: styleSideRange(style)! } : {}),
     ...(styleRebalances(style) ? { rebalance: true } : {}),
     ...(n(inputs['cfg'], 0) === 1 && guidanceId === null && !styleUsesNegative(style) ? { cfgFixed: true } : {}),
