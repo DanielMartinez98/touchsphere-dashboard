@@ -3547,6 +3547,8 @@ const CHARACTER_ALIASES: Array<[RegExp, string]> = [
   [/\blevi(?: ackerman)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'levi (shingeki no kyojin)'],
   [/\b(?:ackerman\s+)?mikasa(?:\s+ackerman)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'mikasa ackerman'],
   [/\beren(?: jaeger| yeager)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'eren yeager'],
+  [/\b(?:uzumaki\s+naruto|naruto\s+uzumaki)\b/i, 'uzumaki naruto'],
+  [/\b(?:haruno\s+sakura|sakura\s+haruno)\b/i, 'haruno sakura'],
   [/\b(?:uchiha\s+)?sasuke(?:\s+uchiha)?\b/i, 'uchiha sasuke'],
   [/\b(?:uchiha\s+)?itachi(?:\s+uchiha)?\b/i, 'uchiha itachi'],
   [/\b(?:hatake\s+)?kakashi(?:\s+hatake)?\b/i, 'hatake kakashi'],
@@ -3591,7 +3593,7 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
   // The model glues the series straight onto a character ("gojou satoru
   // jujutsu kaisen"), which the encoder reads as one unknown name.
   out = out.replace(
-    /\b(gojou satoru|ryoumen sukuna|itadori yuuji|roronoa zoro|dracule mihawk|monkey d\. luffy|son goku)\s+(jujutsu kaisen|one piece|dragon ?ball)\b/gi,
+    /\b(gojou satoru|ryoumen sukuna|itadori yuuji|roronoa zoro|dracule mihawk|monkey d\. luffy|son goku|uzumaki naruto|haruno sakura)\s+(jujutsu kaisen|one piece|dragon ?ball|naruto)\b/gi,
     '$1, $2')
   if (f.creator && !/(^|[,\s])@/.test(out)) {
     for (const [series, creator] of ANIMA_CREATORS) {
