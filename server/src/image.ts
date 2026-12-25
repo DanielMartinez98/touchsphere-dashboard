@@ -3453,6 +3453,15 @@ const ANIMA_PROMPT_GUIDE =
   'the scene calls for as its own plain tag and nothing more. Do not invent details of clothing.\n' +
   'STYLE CHANGES on a character ("as a cyberpunk"): character, series and creator tags first, the ' +
   'new style after them, so identity wins.\n' +
+  'TWO OR MORE CHARACTERS (a crossover above all — the Anima 3.8B card and the community guidebook both ' +
+  'say a bare list of names makes the model blend them into one person): FIRST the count tag that matches ' +
+  'the people asked for — 2girls, 2boys, or 1boy, 1girl — never 1girl, 1boy or solo for two people. Then ' +
+  'each character tag immediately followed by its own series tag. Then, after the tags, ONE SENTENCE PER ' +
+  'CHARACTER, left to right, naming them in full with their series ("On the left, Son Goku from Dragon ' +
+  'Ball grips the table with both hands."), with what that one wears and does. Never he, she or they when ' +
+  'there is more than one person: repeat the name. Each character\'s appearance and clothes go ONLY in that ' +
+  'character\'s own sentence, never in the shared tags, so nothing moves from one to the other. Then one ' +
+  'sentence for what they do together. No weight on one character above another.\n' +
   'NEVER: quality tags (masterpiece, best quality, absurdres — they are added for you), realism or ' +
   'photo tags (this is an illustration model and its card says so), text longer than one word.\n' +
   'IF A PICTURE MISSED: raise the weight on the character tag with the (tag:1.4) syntax, on the ' +
@@ -3523,26 +3532,26 @@ const CHARACTER_ALIASES: Array<[RegExp, string]> = [
   [/\battack on titan\b/i, 'shingeki no kyojin'],
   [/\bkrillin\b/i, 'kuririn'],
   [/\bbulma\b/i, 'bulma'],
-  [/\bzoro\b(?=[\s\S]*\bone piece\b)/i, 'roronoa zoro'],
-  [/\bluffy\b(?=[\s\S]*\bone piece\b)/i, 'monkey d. luffy'],
+  [/\b(?:roronoa\s+)?zoro(?:\s+roronoa)?\b(?=[\s\S]*\bone piece\b)/i, 'roronoa zoro'],
+  [/\b(?:monkey\s+d\.?\s+)?luffy(?:\s+monkey\s+d\.?)?\b(?=[\s\S]*\bone piece\b)/i, 'monkey d. luffy'],
   // Characters a small local model keeps getting wrong in fight prompts: the
   // Western name order, a dropped surname, or a garbled romanisation
   // ("roro nozoro"). Danbooru files Japanese names family-name first, with
   // long vowels written out (gojou, ryoumen, tanjirou).
-  [/\b(?:roro ?nozoro|roro rojin|zoro rojin|roronoa)\b/i, 'roronoa zoro'],
-  [/\bmihawk\b(?=[\s\S]*\bone piece\b)/i, 'dracule mihawk'],
-  [/\b(?:son )?goku\b(?=[\s\S]*\bdragon ?ball\b)/i, 'son goku'],
-  [/\bgojo(?: satoru)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'gojou satoru'],
-  [/\b(?:ryomen )?sukuna\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'ryoumen sukuna'],
-  [/\bitadori(?: yuji)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'itadori yuuji'],
+  [/\b(?:roro ?nozoro|roro rojin|zoro rojin|roronoa(?:\s+zoro)?)\b/i, 'roronoa zoro'],
+  [/\b(?:dracule\s+)?mihawk(?:\s+dracule)?\b(?=[\s\S]*\bone piece\b)/i, 'dracule mihawk'],
+  [/\b(?:son\s+)?gok(?:u|ū|uu)(?:\s+son)?\b(?=[\s\S]*\bdragon ?ball\b)/i, 'son goku'],
+  [/\b(?:satoru\s+)?goj(?:o|ou|ō)(?:\s+satoru)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'gojou satoru'],
+  [/\b(?:ryou?men\s+)?sukuna(?:\s+ryou?men)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'ryoumen sukuna'],
+  [/\b(?:yuu?ji\s+)?itadori(?:\s+yuu?ji)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'itadori yuuji'],
   [/\blevi(?: ackerman)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'levi (shingeki no kyojin)'],
-  [/\bmikasa\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'mikasa ackerman'],
+  [/\b(?:ackerman\s+)?mikasa(?:\s+ackerman)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'mikasa ackerman'],
   [/\beren(?: jaeger| yeager)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'eren yeager'],
-  [/\bsasuke(?: uchiha)?\b/i, 'uchiha sasuke'],
-  [/\bitachi(?: uchiha)?\b/i, 'uchiha itachi'],
-  [/\bkakashi(?: hatake)?\b/i, 'hatake kakashi'],
-  [/\btanjiro(?: kamado)?\b/i, 'kamado tanjirou'],
-  [/\bnezuko(?: kamado)?\b/i, 'kamado nezuko'],
+  [/\b(?:uchiha\s+)?sasuke(?:\s+uchiha)?\b/i, 'uchiha sasuke'],
+  [/\b(?:uchiha\s+)?itachi(?:\s+uchiha)?\b/i, 'uchiha itachi'],
+  [/\b(?:hatake\s+)?kakashi(?:\s+hatake)?\b/i, 'hatake kakashi'],
+  [/\b(?:kamado\s+)?tanjirou?(?:\s+kamado)?\b/i, 'kamado tanjirou'],
+  [/\b(?:kamado\s+)?nezuko(?:\s+kamado)?\b/i, 'kamado nezuko'],
 ]
 
 export function applyAnimaFidelity(prompt: string, original = ''): { prompt: string; added: string } {
@@ -3557,7 +3566,24 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
       .replace(/\s{2,}/g, ' ').replace(/\s+,/g, ',').replace(/,\s*,/g, ',').trim()
   }
   for (const [alias, tag] of CHARACTER_ALIASES) {
-    if (alias.test(out) && !out.toLowerCase().includes(tag)) { out = out.replace(alias, tag); added.push(tag) }
+    // Every spelling becomes the tag, in either name order, so "satoru gojo"
+    // cannot come out as "satoru gojou satoru" and "monkey d luffy" as
+    // "monkey d monkey d. luffy". Counted as added only when it was not there.
+    // A bracketed tag ("lunch (dragon ball)", "power (chainsaw man)") stands for
+    // an ordinary word, so only its first use is swapped, and only when the
+    // tag is not already there — "launch an attack" must stay a launch.
+    const had = out.toLowerCase().includes(tag)
+    if (tag.includes('(')) {
+      if (!had && alias.test(out)) { out = out.replace(alias, tag); added.push(tag) }
+      continue
+    }
+    // Once the series is named anywhere, every mention counts — the
+    // lookahead only says "this is the one from that series", and a later
+    // sentence about the same person comes after the series tag, not before.
+    if (!alias.test(out)) continue
+    const all = new RegExp(alias.source.replace(/\(\?=\[\\s\\S\]\*[^]*\)$/, ''), alias.flags.includes('g') ? alias.flags : alias.flags + 'g')
+    out = out.replace(all, tag)
+    if (!had) added.push(tag)
   }
   // "lunch (dragon ball) (dragon ball)": the model had already written the
   // bracketed series after the dub name the alias replaced.
@@ -3574,9 +3600,11 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
       // Insert after the tag the series name sits in — up to the next comma.
       const tagEnd = out.indexOf(',', m.index)
       const at = tagEnd === -1 ? out.length : tagEnd
+      if (out.toLowerCase().includes(creator)) continue
       out = `${out.slice(0, at)}, ${creator}${out.slice(at)}`
       added.push(creator)
-      break
+      // A crossover gets each series' own creator after that series' tag,
+      // so neither character is drawn in the other one's hand.
     }
   }
   // The user's own extra tags for named characters, when the prompt names one

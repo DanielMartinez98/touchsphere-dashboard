@@ -131,6 +131,7 @@ Rules:
 - Everything the user asked for stays, exactly: every character, series, object, colour, clothing, action, place, time and mood they typed. Never swap a character you do not know for one you do.
 - Fill in only what the user left open, and only in ways that support the request.
 - State how many people and animals there are. Do not add people, text, captions, signatures or watermarks the user did not ask for.
+- Two or more people (a crossover above all): say the number first ("Two people:"), then give each person their OWN sentence, left to right, that names them in full with their series and says what they look like, wear and do. Never write he, she or they when there is more than one person: repeat the name, so no detail can belong to the wrong one. Then one sentence for what they do together. A character keeps their own series' look even beside someone from another series.
 - Words the user wants written in the picture go in double quotes.
 - About 60 to 140 words.
 
