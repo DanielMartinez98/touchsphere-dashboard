@@ -7117,7 +7117,11 @@ async function awaitOutput(promptId: string, job: ImageJob, announce = true): Pr
       continue
     }
     if (entry.status?.status_str === 'error') {
-      const msg = JSON.stringify(entry.status.messages ?? []).slice(0, 400)
+      // The node's own exception first: the message list opens with
+      // execution_start and cache lines, which used to fill all 400 characters.
+      const failure = (entry.status.messages ?? []).find(m => Array.isArray(m) && m[0] === 'execution_error') as [string, { node_type?: string; exception_message?: string }] | undefined
+      const why = failure?.[1]?.exception_message ? `${failure[1].node_type ?? 'a node'}: ${failure[1].exception_message.trim()}` : ''
+      const msg = (why || JSON.stringify(entry.status.messages ?? [])).slice(0, 400)
       throw new Error(`ComfyUI errored while rendering: ${msg}`)
     }
     // Every saved file across every output node. SaveVideo reports its clip
