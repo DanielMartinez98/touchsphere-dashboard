@@ -148,6 +148,8 @@ export interface PrompterSettings {
   rewordFreely?:         boolean
   /** The improver thinks as long as it takes (true) or fast (false). */
   thinkLong?:            boolean
+  /** Put the request into the tests' brief format before the improver rewrites it. */
+  preEnabled?:           boolean
   /**
    * More ways of asking the improver, beside the original `template`. Created
    * and edited in Settings → Drawing; one is chosen in the Draw panel.

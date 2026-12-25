@@ -24,6 +24,7 @@ import {
   buildSystemPrompt, improverSystemPrompt, readPrompter, writePrompter, prompterModel, visionModel, visionUserMessage,
   editModel, editUserMessage, animateUserMessage, resolvePromptOption, ORIGINAL_OPTION,
   DEFAULT_TEMPLATE, DEFAULT_VISION_TEMPLATE, DEFAULT_EDIT_TEMPLATE, DEFAULT_ANIMATE_TEMPLATE,
+  DEFAULT_PRE_TEMPLATE, preUserMessage,
 } from '../image-prompt'
 import { readOverrides, writeOverride } from '../prompt-overrides'
 import { ASSISTANT_PROFILES, getSelectedProfile } from '../config/assistant'
@@ -115,6 +116,24 @@ async function view() {
         ],
         text: downloadTemplate(),
       },
+      {
+          id: 'prepare',
+          group: 'pictures',
+          label: 'Brief before the improver',
+          what: 'Runs first, when "Put my request in the brief format first" is on under Drawing: turns ' +
+                'what you typed into the brief format the model tests use (style, characters with their ' +
+                'series, look, outfit, action, place, light, shot). "Improve my prompt" then rewrites that ' +
+                'brief for the model.',
+          model: prompter.preModel || prompterModel(),
+          modelSetting: prompter.preModel,
+          modelPlaceholder: prompterModel(),
+          template: prompter.preTemplate,
+          defaultTemplate: DEFAULT_PRE_TEMPLATE,
+          overridden: prompter.preTemplate !== DEFAULT_PRE_TEMPLATE,
+          placeholders: [],
+          text: prompter.preTemplate,
+          followedBy: preUserMessage('<what you typed>'),
+        },
       {
           id: 'improver',
           group: 'pictures',
@@ -228,6 +247,12 @@ router.post('/:id', async (req: Request, res: Response) => {
       writeOverride('planner', text)
     } else if ((id === 'claude' || id === 'claudeDownload') && text !== undefined) {
       writeOverride(id, text)
+    } else if (id === 'prepare') {
+      const patch: Record<string, string> = {}
+      if (text !== undefined) patch['preTemplate'] = text ?? ''
+      if (model !== undefined) patch['preModel'] = model
+      writePrompter(patch)
+      broadcast('image-prompter', {})
     } else if (id === 'improver' || id === 'vision' || id === 'edit' || id === 'animate') {
       const field = id === 'improver' ? 'template' : id === 'vision' ? 'visionTemplate'
         : id === 'animate' ? 'animateTemplate' : 'editTemplate'

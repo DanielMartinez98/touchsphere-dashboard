@@ -1592,6 +1592,16 @@ function DrawingTab() {
           onChange={enabled => { void setPrompter({ enabled }) }}
         />
         <SwitchRow
+          title="Put my request in the brief format first"
+          description={<>Before the improver, a first step turns what you typed into the brief the model
+            tests are written in: the style and series, each character by full name and series, how they
+            look (only when certain), what they wear in this scene, the action, the place, the light and
+            the shot. The improver then rewrites that brief for the model, with your chosen way of asking
+            unchanged. Its instructions are under Prompts, "Brief before the improver".</>}
+          on={prompter.preEnabled !== false}
+          onChange={preEnabled => { void setPrompter({ preEnabled }) }}
+        />
+        <SwitchRow
           title="Let it reword freely"
           description={<>Off: every name and noun you typed has to survive the rewrite, or your own words are
             drawn instead (filler like "fully" or "really" doesn't count). That is what stops "launch from

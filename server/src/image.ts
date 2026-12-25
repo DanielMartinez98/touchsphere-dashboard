@@ -33,7 +33,7 @@ import { estimateRender, humanMs, recordRender } from './image-timing'
 import { serviceUrl, serviceUrlSettled, onAiServiceChange } from './ai-devices'
 import { freeLlama, setVramHooks } from './llm-backend'
 import type { AiExchange, PromptLength } from './image-prompt'
-import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
+import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, preparePrompt, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -1882,18 +1882,33 @@ async function run(job: ImageJob): Promise<void> {
       `Rewriting the prompt for ${styleLabel(job.model)}${withOption} before drawing it. This is a ` +
       `separate model (${prompterModel()}) on a brand new conversation, so nothing else ` +
       'you have asked for today can colour it.')
-    const better = await improvePrompt(job.prompt, {
+    // The pre-improver first (Settings → Drawing → "Put my request in the
+    // brief format first"): the request becomes the brief the model tests
+    // are written in, and the chosen way of asking specialises THAT. Never
+    // fails the render — a miss hands the improver the typed words as before.
+    const typed = job.prompt
+    let brief = typed
+    if (readPrompter().preEnabled) {
+      push(job, 'improving', 'Putting your request into the brief format first (who, what they look like and wear, ' +
+        'the action, the place, the light, the style, the shot), then rewriting it for ' + `${styleLabel(job.model)}.`)
+      const pre = await preparePrompt(typed)
+      job.improveMs += pre.ms
+      if (pre.conversation) job.conversation.push(pre.conversation)
+      if (pre.changed) brief = pre.prompt
+      else console.warn(`[image] ${job.id} pre-improver kept your words (${pre.ms}ms) — ${pre.why}`)
+    }
+    const better = await improvePrompt(brief, {
       label:    styleLabel(job.model),
       guidance: stylePromptGuide(job.model),
       bestPractices: styleImproverGuide(job.model),
       maxChars: promptLimit(job.model),
       length:   stylePromptLength(job.model),
       prose:    stylePromptStyle(job.model) === 'prose',
-    }, job.promptOption)
+    }, job.promptOption, brief !== typed ? typed : undefined)
     job.improveMs += better.ms
     if (better.conversation) job.conversation.push(better.conversation)
     if (better.changed) {
-      job.promptOriginal = better.original
+      job.promptOriginal = typed
       job.improvedBy = better.model
       job.improvedWith = better.option ?? ''
       job.improverNotes = better.notes ?? ''
@@ -1907,8 +1922,17 @@ async function run(job: ImageJob): Promise<void> {
       // never answered" must not look the same on the finished picture.
       const why = better.why || `${better.model} handed back your words unchanged`
       job.improveState = 'failed'
-      job.improveWhy = why
-      improveNote = ` The prompt was left exactly as you wrote it — ${why}.`
+      if (brief !== typed) {
+        // The brief alone is still the format the tests drew from: better
+        // than the bare request, so it is what gets drawn.
+        job.promptOriginal = typed
+        job.prompt = brief
+        job.improveWhy = `${why}; the brief it was given was drawn instead`
+        improveNote = ` The model-specific rewrite did not work (${why}), so the brief of your request was drawn.`
+      } else {
+        job.improveWhy = why
+        improveNote = ` The prompt was left exactly as you wrote it — ${why}.`
+      }
       console.warn(`[image] ${job.id} prompt not improved by ${better.model} (${better.ms}ms) — ${why}`)
     }
   }

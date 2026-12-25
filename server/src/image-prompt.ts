@@ -102,6 +102,46 @@ Rules:
 - Reply with the prompt itself and nothing else — no quotes, no preamble, no explanation, no markdown.`
 
 /**
+ * The PRE-IMPROVER: the step before the model-specific improver. It turns the
+ * user's request, however it was typed, into the one shape the model tests
+ * were written in (draw-models-2026-12's "prose" prompts): the medium and the
+ * series' official style first, then every named character as full name plus
+ * series, their look only when known for certain, what they wear in THIS
+ * scene, the action, the place, the light, the art style and the shot. It is
+ * deliberately model-neutral — no tags, no weights, no quality words — because
+ * specialising for the model that draws it is the improver's job, and the
+ * improver's instructions are the user's and are never touched by this.
+ * Asked for on request: "the prompts your test use look very different to
+ * mine". Structure only, no worked examples: an example scene in the Anima
+ * guide once had the improver copying its clothes into unrelated pictures.
+ */
+export const DEFAULT_PRE_TEMPLATE = `You turn a short picture request into a clear, complete picture brief. Another model will later rewrite your brief for the specific image model that draws it, so write plain, neutral English: no tag lists, no weights, no brackets, no quality words like "masterpiece", no model names.
+
+Write the brief as one paragraph of short, concrete sentences, in this order:
+1. The medium and the style, first: "An anime illustration in the official style of <series>:" when the request names a series or a character from one; otherwise what the picture is (an anime illustration, a photograph, a watercolour painting, a 3D render…). Then the subject in one line: who is doing what, where.
+2. Every named character by their full name followed by "from <series>" (Sakura Haruno from Naruto), the first time they appear. Keep the user's spelling of every name and series.
+3. Each character's appearance (hair, eyes, signature marks or accessories), ONLY when you are certain of it. If you are not completely sure what a character looks like, leave appearance out: the name and series are enough, and a wrong colour is far worse than none.
+4. What each person wears in THIS scene. Their usual outfit unless the scene calls for something else (a pool calls for swimwear, snow for a coat), or the user said what they wear.
+5. The action and the pose at one exact instant: what each person is doing, facing which way, with what expression. For two or more people, say who is on the left and who is on the right, and what each one does.
+6. The setting and what is in the background, the time of day and the lighting.
+7. The art style details (cel shading, clean lineart, soft painterly light, film photo… whatever fits the medium).
+8. The shot, last: close-up, upper body shot, medium full shot, full body shot, wide shot, plus a camera angle when it matters.
+
+Rules:
+- Everything the user asked for stays, exactly: every character, series, object, colour, clothing, action, place, time and mood they typed. Never swap a character you do not know for one you do.
+- Fill in only what the user left open, and only in ways that support the request.
+- State how many people and animals there are. Do not add people, text, captions, signatures or watermarks the user did not ask for.
+- Words the user wants written in the picture go in double quotes.
+- About 60 to 140 words.
+
+Think first in a few short notes, then write the brief between <prompt> and </prompt>. Only the text between those tags is kept.`
+
+/** The user turn the pre-improver is given. */
+export function preUserMessage(request: string): string {
+  return `Picture request: ${request}`
+}
+
+/**
  * The system prompt for composeRedrawPrompt(): what the vision model is told
  * before it is shown the picture and the change. Editable in Settings for the
  * same reason the improver's template is — it is prompting taste, and the user
@@ -194,6 +234,16 @@ export interface PrompterSettings {
   /** The system prompt for Animate's improver. Same rules again. */
   animateTemplate: string
   /**
+   * Run the pre-improver before the improver: the request is first put into
+   * the brief format the model tests use (DEFAULT_PRE_TEMPLATE), then the
+   * chosen way of asking specialises that brief for the model. On by default.
+   */
+  preEnabled:     boolean
+  /** The pre-improver's system prompt. Cleared means the default, as for `template`. */
+  preTemplate:    string
+  /** Overrides the pre-improver's model. '' follows the improver's model. */
+  preModel:       string
+  /**
    * Draw an edit again, with the instruction rewritten, when it changed less
    * than this fraction of the picture (the peak-cell measure, see
    * imageChange()). 0 means never: the measured change is shown and nothing
@@ -254,6 +304,9 @@ const DEFAULTS: PrompterSettings = {
   editTemplate:   DEFAULT_EDIT_TEMPLATE,
   editModel:      '',
   animateTemplate: DEFAULT_ANIMATE_TEMPLATE,
+  preEnabled:     true,
+  preTemplate:    DEFAULT_PRE_TEMPLATE,
+  preModel:       '',
   retryBelow:     0,
   rewordFreely:   false,
   thinkLong:      true,
@@ -293,6 +346,11 @@ export function readPrompter(): PrompterSettings {
         ? raw.animateTemplate.slice(0, 8000)
         : DEFAULTS.animateTemplate,
       editModel: typeof raw.editModel === 'string' ? raw.editModel.trim().slice(0, 120) : '',
+      preEnabled: raw.preEnabled !== false,
+      preTemplate: typeof raw.preTemplate === 'string' && raw.preTemplate.trim()
+        ? raw.preTemplate.slice(0, 8000)
+        : DEFAULTS.preTemplate,
+      preModel: typeof raw.preModel === 'string' ? raw.preModel.trim().slice(0, 120) : '',
       retryBelow: typeof raw.retryBelow === 'number' && Number.isFinite(raw.retryBelow)
         ? Math.min(0.5, Math.max(0, raw.retryBelow)) : 0,
       rewordFreely: raw.rewordFreely === true,
@@ -351,6 +409,11 @@ export function writePrompter(patch: Partial<PrompterSettings>): PrompterSetting
   if (typeof patch.animateTemplate === 'string') {
     next.animateTemplate = patch.animateTemplate.trim() ? patch.animateTemplate.slice(0, 8000) : DEFAULTS.animateTemplate
   }
+  if (typeof patch.preEnabled === 'boolean') next.preEnabled = patch.preEnabled
+  if (typeof patch.preTemplate === 'string') {
+    next.preTemplate = patch.preTemplate.trim() ? patch.preTemplate.slice(0, 8000) : DEFAULTS.preTemplate
+  }
+  if (typeof patch.preModel === 'string') next.preModel = patch.preModel.trim().slice(0, 120)
   if (typeof patch.retryBelow === 'number' && Number.isFinite(patch.retryBelow)) {
     next.retryBelow = Math.min(0.5, Math.max(0, patch.retryBelow))
   }
@@ -766,7 +829,11 @@ export function turn(role: AiTurn['role'], text: string, extra: Omit<AiTurn, 'ro
  * toggle actively dangerous to leave on. A dead Ollama box should cost you a
  * better prompt, not your picture.
  */
-export async function improvePrompt(prompt: string, style: StyleFacts, optionId?: string): Promise<Improvement> {
+export async function improvePrompt(prompt: string, style: StyleFacts, optionId?: string, typed?: string): Promise<Improvement> {
+  // `typed` is what the user typed, when `prompt` is the pre-improver's brief
+  // of it: the words that must survive are the USER's, not every word of the
+  // brief (a brief's "cel shading" is the improver's to reword).
+  const mustKeep = typed ?? prompt
   const started = Date.now()
   const settings = readPrompter()
   const model = settings.model || ENV_MODEL || OLLAMA_MODEL
@@ -908,7 +975,7 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
     if (!text.includes(',') && text.split(/\s+/).length > 8 && /\btags?\b/i.test(style.guidance)) {
       return give(false, prompt, 'the rewrite came back as one run of words with no commas, so your own words were kept')
     }
-    let lost = settings.rewordFreely ? [] : missingWords(prompt, text)
+    let lost = settings.rewordFreely ? [] : missingWords(mustKeep, text)
     if (lost.length > 0) {
       // One more go, colder and told what went wrong. On an 8B model the
       // first answer misspells a surname ("hiyuga") often enough that always
@@ -920,7 +987,7 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
           `Danbooru spells that name. Put the corrected prompt between <prompt> and </prompt>.`,
           0.3,
         )
-        if (again.prompt && !tooLong(again.prompt) && missingWords(prompt, again.prompt).length === 0) {
+        if (again.prompt && !tooLong(again.prompt) && missingWords(mustKeep, again.prompt).length === 0) {
           text = again.prompt
           if (again.notes) notes = again.notes
           lost = []
@@ -940,6 +1007,91 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
     const msg = err instanceof Error ? err.message : String(err)
     console.warn('[image-prompt] error:', msg)
     return give(false, prompt, describeCallError(err, model, url, timeoutMs))
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * The pre-improver: put the request into the brief format the model tests use
+ * (DEFAULT_PRE_TEMPLATE) before the improver specialises it. Same contract as
+ * improvePrompt — never throws, never returns nothing, and on any failure
+ * hands back the user's own words so the improver runs exactly as before.
+ * One call, no thinking budget of its own: the improver after it is the step
+ * that takes as long as it takes.
+ */
+export async function preparePrompt(prompt: string): Promise<Improvement> {
+  const started = Date.now()
+  const settings = readPrompter()
+  const model = settings.preModel || settings.model || ENV_MODEL || OLLAMA_MODEL
+  let notes = ''
+  const turns: AiTurn[] = []
+  const give = (changed: boolean, text: string, why: string): Improvement => ({
+    prompt: text, original: prompt, changed, model, ms: Date.now() - started, why, notes,
+    ...(turns.length ? { conversation: { purpose: 'Putting your request into the brief format first', model, turns } } : {}),
+  })
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS * 2)
+  let url = imageModelUrl()
+  try {
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
+    const user = preUserMessage(prompt)
+    const ask = async (extra: string): Promise<{ prompt: string; notes: string }> => {
+      url = (await ollamaUrlSettled('image')).replace(/\/$/, '')
+      const system = settings.preTemplate + extra
+      if (extra) turns.push(turn('system', extra.trim(), { note: 'Second try: the same instructions as above, with this added' }))
+      else turns.push(turn('system', system))
+      turns.push(turn('user', user))
+      const res = await fetch(`${url}/api/chat`, {
+        method: 'POST', headers, signal: ctrl.signal,
+        body: JSON.stringify({
+          model, stream: false, think: false, keep_alive: 0,
+          messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+          options: { num_ctx: 8192, temperature: extra ? 0.3 : 0.5, num_predict: 1500 },
+        }),
+      })
+      noteUse('improver', { model, backup: false, ok: res.ok, where: placeOf(url, boxNameFor) })
+      if (!res.ok) {
+        const body = await res.text().catch(() => '')
+        turns.push(turn('assistant', `(no answer: HTTP ${res.status}${body ? ` — ${body.slice(0, 300)}` : ''})`))
+        throw new Error(`${model} answered HTTP ${res.status}`)
+      }
+      const json = (await res.json()) as { message?: { content?: string }; response?: string }
+      const raw = json.message?.content ?? json.response ?? ''
+      turns.push(turn('assistant', raw))
+      return splitAnswer(raw)
+    }
+    let first: { prompt: string; notes: string }
+    try { first = await ask('') } catch (err) {
+      const msg = err instanceof Error && err.message.startsWith(`${model} answered HTTP`) ? err.message : describeCallError(err, model, url, TIMEOUT_MS * 2)
+      return give(false, prompt, msg)
+    }
+    let text = first.prompt
+    notes = first.notes
+    if (!text) return give(false, prompt, `${model} returned an empty brief`)
+    if (looksLikeRefusal(text)) return give(false, prompt, `${model} refused to write a brief for this request`)
+    if (text.length < Math.min(12, prompt.length)) return give(false, prompt, 'the brief came back too short')
+    if (text.length > 2400) text = fitLength(text, { unit: 'words', target: [60, 140], max: 300 }, 2400)
+    let lost = settings.rewordFreely ? [] : missingWords(prompt, text)
+    if (lost.length) {
+      try {
+        const again = await ask(
+          `\n\nYOUR PREVIOUS BRIEF DROPPED THE WORD(S) "${lost.join('", "')}" FROM THE REQUEST. This was it:\n${text}\n\n` +
+          'Every word of the request must appear in the brief, spelled as the user spelled it. ' +
+          'Put the corrected brief between <prompt> and </prompt>.',
+        )
+        if (again.prompt && missingWords(prompt, again.prompt).length === 0) {
+          text = again.prompt
+          if (again.notes) notes = again.notes
+          lost = []
+        }
+      } catch { /* fallback below */ }
+    }
+    if (lost.length) return give(false, prompt, `the brief dropped "${lost.join('", "')}" twice, so your own words went to the improver`)
+    return give(text !== prompt, text, '')
+  } catch (err) {
+    return give(false, prompt, describeCallError(err, model, url, TIMEOUT_MS * 2))
   } finally {
     clearTimeout(timer)
   }
