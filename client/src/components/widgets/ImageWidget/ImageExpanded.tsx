@@ -262,6 +262,7 @@ function shortMs(ms: number): string {
 
 // Mirrors QUALITY_STEPS in server/src/image.ts — only so the Steps control's
 // "Auto" can say which number it means. Duplicated for the same reason SIZES is.
+// 'best' is per model, so it comes from the style's defaults instead (bestSteps).
 const QUALITY_STEP_COUNT: Record<string, number> = { draft: 12, standard: 26, high: 44 }
 
 // Steps are the honest quality lever; the labels say what that costs, because
@@ -270,6 +271,8 @@ const QUALITIES: { id: string; label: string; hint: string }[] = [
   { id: 'draft',    label: 'Draft',    hint: 'fastest' },
   { id: 'standard', label: 'Standard', hint: 'balanced' },
   { id: 'high',     label: 'High',     hint: 'slowest' },
+  // Each model's own best steps and canvas, from its card. The default.
+  { id: 'best',     label: 'Best',     hint: 'this model at its best' },
 ]
 
 export default function ImageExpanded({
@@ -985,7 +988,8 @@ export default function ImageExpanded({
         loras={loras}
         autoLora={autoLora}
         inpaintPatchInfo={inpaintPatchInfo}
-        qualitySteps={QUALITY_STEP_COUNT[quality] ?? 26}
+        qualitySteps={quality === 'best' ? (defaults?.bestSteps ?? defaults?.steps ?? 26) : (QUALITY_STEP_COUNT[quality] ?? 26)}
+        bestPixels={quality === 'best' ? (defaults?.bestPixels ?? 0) : 0}
         orientation={orientation}
         onChange={onParams}
         onReset={onResetParams}

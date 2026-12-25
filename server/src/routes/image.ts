@@ -273,7 +273,7 @@ router.post('/model', async (req: Request, res: Response) => {
   res.json({ ok: true, selected: model })
 })
 
-// POST /api/image/quality  { quality: 'draft' | 'standard' | 'high' }
+// POST /api/image/quality  { quality: 'draft' | 'standard' | 'high' | 'best' }
 //
 // Sampling steps only — see QUALITY_STEPS. Shared with the assistant for the
 // same reason the style is: it's a preference about how pictures get drawn on

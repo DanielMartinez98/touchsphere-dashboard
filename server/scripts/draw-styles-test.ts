@@ -100,6 +100,10 @@ async function main(): Promise<void> {
   const image = await import('../src/image')
   const prompter = await import('../src/image-prompt')
   const src = image.addUploadedImage(png(640, 960), 'test picture')
+  // The checks below were written against the fixed sizes and the preset's
+  // step counts; the Best preset (the default) has a section of its own.
+  check('Best is the default quality', image.selectedQuality() === 'best')
+  image.setSelectedQuality('standard')
 
   const render = async (opts: Record<string, unknown>): Promise<Graph> => {
     const got = new Promise<Graph>((resolve, reject) => {
@@ -357,6 +361,36 @@ async function main(): Promise<void> {
     g = await render({ prompt: '2girls, x', model: 'wf:anima-3.8b-v1-1', width: 768, height: 768 })
     check('the switch off keeps the size', one(g, 'EmptySD3LatentImage')['width'] === 768)
     image.setFidelity({ groupWide: true })
+  }
+
+  console.log('Best quality')
+  {
+    const params = await import('../src/image-params')
+    const lat = (g: Graph) => Object.values(g).find(n => /^Empty.*Latent/.test(n.class_type))?.inputs ?? {}
+    image.setSelectedQuality('best')
+    g = await render({ prompt: '1girl, solo, makima', model: 'wf:wai-illustrious-v16', width: 768, height: 1152 })
+    const ks = of(g, 'KSampler')
+    check('WAI: 30 steps on the first pass', ks.some(k => k.inputs['steps'] === 30), JSON.stringify(ks.map(k => k.inputs['steps'])))
+    check('WAI: drawn at a megapixel, then a second pass (hires fix)', ks.length === 2 && of(g, 'LatentUpscale').length === 1)
+    const up = one(g, 'LatentUpscale')
+    check('WAI: enlarged to about 2.25 MP, portrait', Number(up['width']) * Number(up['height']) > 2.1e6 && Number(up['height']) > Number(up['width']), JSON.stringify(up))
+    g = await render({ prompt: 'a red fox in the snow', model: 'wf:qwen-image-2.1', width: 768, height: 1152 })
+    const ql = Object.values(g).find(n => /Latent/.test(n.class_type) && 'width' in n.inputs)!.inputs
+    check('Qwen-Image 2.1: 40 steps', of(g, 'KSampler').some(k => k.inputs['steps'] === 40))
+    check('Qwen-Image 2.1: about 2 MP in multiples of 64', Number(ql['width']) * Number(ql['height']) > 1.9e6 && Number(ql['width']) % 64 === 0, JSON.stringify(ql))
+    g = await render({ prompt: 'a red fox in the snow', model: 'wf:krea-2-turbo', width: 768, height: 1152 })
+    const kl = one(g, 'EmptyLatentImage')
+    check('Krea 2 Turbo: still 8 steps, about 2 MP', one(g, 'KSampler')['steps'] === 8 && Number(kl['width']) * Number(kl['height']) > 1.9e6, JSON.stringify(kl))
+    g = await render({ prompt: 'x', model: 'wf:anima-turbo-v1-2', width: 896, height: 896 })
+    check('Anima Turbo v1.2: its own 8 steps, 1024 square', lat(g)['width'] === 1024 && of(g, 'KSampler').some(k => k.inputs['steps'] === 8))
+    params.setParamsFor('wf:anima-turbo-v1-2', { megapixels: 0.5 })
+    g = await render({ prompt: 'x', model: 'wf:anima-turbo-v1-2', width: 896, height: 896 })
+    check('a megapixel set in Advanced still wins', Number(lat(g)['width']) < 800)
+    params.setParamsFor('wf:anima-turbo-v1-2', { megapixels: 0 })
+    check('defaults say what Best means', image.styleDefaults('wf:wai-illustrious-v16').bestSteps === 30 && image.styleDefaults('wf:wai-illustrious-v16').bestPixels === 2.25)
+    image.setSelectedQuality('standard')
+    g = await render({ prompt: 'x', model: 'wf:anima-turbo-v1-2', width: 896, height: 896 })
+    check('Standard keeps the fixed size', lat(g)['width'] === 896)
   }
 
   console.log(`\n${passed} passed, ${failed} failed`)
