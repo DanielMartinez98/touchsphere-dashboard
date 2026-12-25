@@ -1030,8 +1030,11 @@ export async function preparePrompt(prompt: string): Promise<Improvement> {
     prompt: text, original: prompt, changed, model, ms: Date.now() - started, why, notes,
     ...(turns.length ? { conversation: { purpose: 'Putting your request into the brief format first', model, turns } } : {}),
   })
+  // The same deadline as the improver: on a box whose card is full the
+  // model answers from system RAM, and a first brief took 167 s that way.
+  const timeoutMs = settings.thinkLong ? THINK_LONG_TIMEOUT_MS : TIMEOUT_MS * 2
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS * 2)
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
   let url = imageModelUrl()
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
@@ -1064,7 +1067,7 @@ export async function preparePrompt(prompt: string): Promise<Improvement> {
     }
     let first: { prompt: string; notes: string }
     try { first = await ask('') } catch (err) {
-      const msg = err instanceof Error && err.message.startsWith(`${model} answered HTTP`) ? err.message : describeCallError(err, model, url, TIMEOUT_MS * 2)
+      const msg = err instanceof Error && err.message.startsWith(`${model} answered HTTP`) ? err.message : describeCallError(err, model, url, timeoutMs)
       return give(false, prompt, msg)
     }
     let text = first.prompt
@@ -1091,7 +1094,7 @@ export async function preparePrompt(prompt: string): Promise<Improvement> {
     if (lost.length) return give(false, prompt, `the brief dropped "${lost.join('", "')}" twice, so your own words went to the improver`)
     return give(text !== prompt, text, '')
   } catch (err) {
-    return give(false, prompt, describeCallError(err, model, url, TIMEOUT_MS * 2))
+    return give(false, prompt, describeCallError(err, model, url, timeoutMs))
   } finally {
     clearTimeout(timer)
   }
