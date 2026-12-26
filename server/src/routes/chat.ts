@@ -28,6 +28,7 @@
 //   OLLAMA_WEB_SEARCH_URL   override the web-search endpoint
 //                           (default: https://ollama.com/api/web_search)
 
+import { chosenModel } from '../model-choices'
 import { Router, type Request, type Response } from 'express'
 import { DASHBOARD_TOOLS, MUTATING_TOOLS, TOOL_SLICE, runDashboardTool } from './dashboard-tools'
 import { BROWSE_TOOLS, runBrowseTool, type DisplayPayload } from './browse'
@@ -67,6 +68,12 @@ const OLLAMA_API_KEY = process.env['OLLAMA_API_KEY'] ?? ''
 //   OLLAMA_FALLBACK_MODEL=qwen3.5:9b   (picked the right tool 35/36 times where qwen3:8b got 30/36, 2026-11-17)
 const OLLAMA_FALLBACK_URL   = process.env['OLLAMA_FALLBACK_URL']   ?? ''
 const OLLAMA_FALLBACK_MODEL = process.env['OLLAMA_FALLBACK_MODEL'] ?? process.env['OLLAMA_MODEL'] ?? ''
+// The model chosen for the conversation in Settings → Prompts, else OLLAMA_MODEL.
+// Read per request (model-choices.ts) so a pick reaches the next turn.
+function chatModel(): string { return chosenModel('chat') || OLLAMA_MODEL }
+/** The end-of-conversation note: its own pick, else whatever holds the conversation. */
+export function summaryModel(): string { return chosenModel('summary') || chatModel() }
+export { chatModel }
 const TIMEOUT_MS     = Number(process.env['OLLAMA_TIMEOUT_MS'] ?? 30_000)
 
 // ── Thinking mode ─────────────────────────────────────────────────────────
@@ -727,7 +734,7 @@ async function endConversation(history: ChatMessage[], finalReply: string): Prom
       // Same thinking caveat as callOllama — a reasoning model would return an
       // empty summary here too, silently costing every session its memory note.
       body: JSON.stringify({
-        model: OLLAMA_MODEL,
+        model: summaryModel(),
         stream: false,
         messages: summarizerMessages,
         ...(OLLAMA_THINK !== null ? { think: OLLAMA_THINK } : {}),
@@ -736,7 +743,7 @@ async function endConversation(history: ChatMessage[], finalReply: string): Prom
         options: { num_ctx: NUM_CTX },
       }),
     }).finally(() => clearTimeout(timer))
-    noteUse('summary', { model: OLLAMA_MODEL, backup: false, ok: res.ok, where: placeOf(ollamaUrlFor('chat'), boxNameFor) })
+    noteUse('summary', { model: summaryModel(), backup: false, ok: res.ok, where: placeOf(ollamaUrlFor('chat'), boxNameFor) })
     if (!res.ok) {
       console.warn('[memory:auto] summarizer upstream', res.status)
       return
@@ -771,9 +778,9 @@ interface OllamaResponse {
 /** For the "which model does what" table: the chat model, its backup and where each runs. */
 export function chatModels(): { model: string; url: string; backup: string; backupUrl: string } {
   const canFallBack = !!(OLLAMA_FALLBACK_URL && OLLAMA_FALLBACK_MODEL
-    && (OLLAMA_FALLBACK_URL !== OLLAMA_URL || OLLAMA_FALLBACK_MODEL !== OLLAMA_MODEL))
+    && (OLLAMA_FALLBACK_URL !== OLLAMA_URL || OLLAMA_FALLBACK_MODEL !== chatModel()))
   return {
-    model: OLLAMA_MODEL, url: ollamaUrlFor('chat'),
+    model: chatModel(), url: ollamaUrlFor('chat'),
     backup: canFallBack ? OLLAMA_FALLBACK_MODEL : '', backupUrl: canFallBack ? boxUrl(OLLAMA_FALLBACK_URL) : '',
   }
 }
@@ -782,10 +789,10 @@ export function chatModels(): { model: string; url: string; backup: string; back
 let answeredBy = ''
 
 async function callOllama(messages: ChatMessage[]): Promise<OllamaResponse> {
-  const first = await callOllamaAt(await ollamaUrlSettled('chat'), OLLAMA_MODEL, messages)
+  const first = await callOllamaAt(await ollamaUrlSettled('chat'), chatModel(), messages)
   answeredBy = ''
   const canFallBack = OLLAMA_FALLBACK_URL && OLLAMA_FALLBACK_MODEL
-    && (OLLAMA_FALLBACK_URL !== OLLAMA_URL || OLLAMA_FALLBACK_MODEL !== OLLAMA_MODEL)
+    && (OLLAMA_FALLBACK_URL !== OLLAMA_URL || OLLAMA_FALLBACK_MODEL !== chatModel())
     // Its GPU box switched off (Settings → AI box): nothing to wait 120 s for.
     && !aiBoxDown(OLLAMA_FALLBACK_URL)
   // 429 is a quota, 5xx is the service; a network failure comes back as 0.
@@ -793,7 +800,7 @@ async function callOllama(messages: ChatMessage[]): Promise<OllamaResponse> {
   // get wrong too.
   const chatPlace = placeOf(ollamaUrlFor('chat'), boxNameFor)
   if (first.status === 200 || !canFallBack || (first.status !== 429 && first.status !== 0 && first.status < 500)) {
-    noteUse('chat', { model: OLLAMA_MODEL, backup: false, ok: first.status === 200, where: chatPlace, ...(first.status === 200 ? {} : { why: `answered ${first.status || 'nothing'}` }) })
+    noteUse('chat', { model: chatModel(), backup: false, ok: first.status === 200, where: chatPlace, ...(first.status === 200 ? {} : { why: `answered ${first.status || 'nothing'}` }) })
     return first
   }
   console.warn(
@@ -811,8 +818,8 @@ async function callOllama(messages: ChatMessage[]): Promise<OllamaResponse> {
   }
   if (second.status === 200) answeredBy = `${OLLAMA_FALLBACK_MODEL} (fallback)`
   noteUse('chat', {
-    model: second.status === 200 ? OLLAMA_FALLBACK_MODEL : OLLAMA_MODEL, backup: second.status === 200, ok: second.status === 200,
-    wanted: OLLAMA_MODEL, why: `${OLLAMA_MODEL} answered ${first.status || 'nothing'}${first.detail ? ` (${first.detail.slice(0, 100).replace(/\s+/g, ' ')})` : ''}`,
+    model: second.status === 200 ? OLLAMA_FALLBACK_MODEL : chatModel(), backup: second.status === 200, ok: second.status === 200,
+    wanted: chatModel(), why: `${chatModel()} answered ${first.status || 'nothing'}${first.detail ? ` (${first.detail.slice(0, 100).replace(/\s+/g, ' ')})` : ''}`,
     where: placeOf(second.status === 200 ? OLLAMA_FALLBACK_URL : ollamaUrlFor('chat'), boxNameFor),
   })
   return second.status === 200 ? second : first
@@ -948,7 +955,7 @@ router.post('/', async (req: Request, res: Response) => {
 
   const preview = last.content.slice(0, 80)
   console.log(
-    `[chat] → ${ollamaUrlFor('chat')} model=${OLLAMA_MODEL} as=${profile.id} turns=${history.length} ` +
+    `[chat] → ${ollamaUrlFor('chat')} model=${chatModel()} as=${profile.id} turns=${history.length} ` +
     `carry=${carry ? (carry.turns.length > 0 ? `${carry.turns.length}turns` : 'recap') : 'none'} ` +
     `tools=dashboard${WEB_SEARCH_ENABLED ? '+web' : ''} think=${JSON.stringify(OLLAMA_THINK)} ` +
     `prompt=\"${preview}${last.content.length > 80 ? '\u2026' : ''}\"`,
@@ -1089,7 +1096,7 @@ router.post('/', async (req: Request, res: Response) => {
           } else {
             console.warn(
               `[chat] upstream returned an EMPTY final message on round ${round + 1} — ` +
-              `no content, no thinking, no tool calls. Model=${OLLAMA_MODEL}, ` +
+              `no content, no thinking, no tool calls. Model=${chatModel()}, ` +
               `system prompt ${messages[0]?.content.length ?? 0} chars. ` +
               `raw=${JSON.stringify(msg ?? resp.response ?? null).slice(0, 400)}`,
             )
@@ -1124,7 +1131,7 @@ router.post('/', async (req: Request, res: Response) => {
                 : `Putting that on screen now.`
               console.log(`[chat] ← reply="${reply.slice(0, 80)}" (server-side ${fallback.tool}) keepListening=${keepListening}`)
               if (!keepListening) void endConversation(messages, reply)
-              return res.json({ reply, model: OLLAMA_MODEL, changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
+              return res.json({ reply, model: chatModel(), changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
             }
           }
         }
@@ -1142,7 +1149,7 @@ router.post('/', async (req: Request, res: Response) => {
               const reply = out.slice(0, 200)
               console.log(`[chat] ← reply="${reply.slice(0, 80)}" (server-side ${mem.tool}) keepListening=${keepListening}`)
               if (!keepListening) void endConversation(messages, reply)
-              return res.json({ reply, model: OLLAMA_MODEL, changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
+              return res.json({ reply, model: chatModel(), changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
             }
           }
         }
@@ -1187,14 +1194,14 @@ router.post('/', async (req: Request, res: Response) => {
         // kick off a background summary. Fire-and-forget so the user gets their
         // reply without waiting on either.
         if (!keepListening) void endConversation(messages, reply)
-        return res.json({ reply, model: OLLAMA_MODEL, changed: [...changed], keepListening, display, tools: toolsCalled, ...(endSilently ? { silent: true } : {}), ...(answeredBy ? { by: answeredBy } : {}) })
+        return res.json({ reply, model: chatModel(), changed: [...changed], keepListening, display, tools: toolsCalled, ...(endSilently ? { silent: true } : {}), ...(answeredBy ? { by: answeredBy } : {}) })
       }
 
       // Cap reached — bail with whatever text we have so the user hears something.
       if (round === MAX_TOOL_ROUNDS) {
         console.warn(`[chat] tool-call cap reached (${MAX_TOOL_ROUNDS}) — returning fallback`)
         const reply = text || "I tried to look that up but couldn't finish in time."
-        return res.json({ reply, model: OLLAMA_MODEL, changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
+        return res.json({ reply, model: chatModel(), changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
       }
 
       // Execute each tool call and append the results back into the conversation.

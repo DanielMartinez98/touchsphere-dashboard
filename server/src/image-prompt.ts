@@ -44,6 +44,7 @@ import path from 'path'
 import { ollamaUrlFor, ollamaUrlSettled } from './ai-devices'
 import { answeredBy, llmChat, llmTimeoutMs, modelFor, type Answered } from './llm-backend'
 import { noteUse, placeOf } from './ai-usage'
+import { chosenModel } from './model-choices'
 import { boxNameFor } from './ai-box'
 
 // Where the PICTURE-side models live — the improver, the vision composer, the
@@ -1055,7 +1056,7 @@ export async function preparePrompt(prompt: string): Promise<Improvement> {
           options: { num_ctx: 8192, temperature: extra ? 0.3 : 0.5, num_predict: 1500 },
         }),
       })
-      noteUse('improver', { model, backup: false, ok: res.ok, where: placeOf(url, boxNameFor) })
+      noteUse('prepare', { model, backup: false, ok: res.ok, where: placeOf(url, boxNameFor) })
       if (!res.ok) {
         const body = await res.text().catch(() => '')
         turns.push(turn('assistant', `(no answer: HTTP ${res.status}${body ? ` — ${body.slice(0, 300)}` : ''})`))
@@ -1208,7 +1209,17 @@ function stripInventedProse(text: string, saidLook: boolean): string {
 
 /** The model composeRedrawPrompt() will use. */
 export function visionModel(): string {
-  return modelFor('vision', ollamaVisionModel())
+  return chosenModel('vision') || modelFor('vision', ollamaVisionModel())
+}
+
+/** The model that writes an animation's motion: its own pick in Settings → Prompts, else the picture reader. */
+export function animateModel(): string {
+  return chosenModel('animate') || visionModel()
+}
+
+/** The model that plans an edit ("Plan it for me"): its own pick, else the picture reader. */
+export function plannerModel(): string {
+  return chosenModel('planner') || visionModel()
 }
 
 /** The Ollama model that looks at pictures: what visionModel() is when llama-server is not in use, and its fallback when it is. */
@@ -1421,7 +1432,7 @@ export async function composeKontextInstruction(
  */
 export async function composeAnimatePrompt(image: Buffer, motion: string, style: StyleFacts): Promise<Improvement> {
   const started = Date.now()
-  let model = visionModel()
+  let model = animateModel()
   let used: Answered | undefined
   const system = buildSystemPrompt(readPrompter().animateTemplate, style) + ANSWER_FORMAT_MOTION
   const user = animateUserMessage(motion)
@@ -1453,7 +1464,7 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
         keep_alive: 0,
         options: { num_ctx: 8192, temperature: 0.4, num_predict: 900 },
       }),
-    }, ollamaVisionModel())
+    }, ollamaVisionModel(), 'animate')
     used = answeredBy(res)
     if (used) model = used.model
     if (!res.ok) {
