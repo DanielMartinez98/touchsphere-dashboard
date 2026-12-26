@@ -1545,7 +1545,7 @@ export function startImage(req: ImageRequest): ImageJob {
     ? upscales
       ? { width: source.width * 4, height: source.height * 4 }
       : animates
-      ? animateSize(source.width, source.height, p.videoRes)
+      ? animateSize(source.width, source.height, p.videoRes, styleIsH3(style) ? 32 : 16)
       : edits
       ? editSize(style, source.width, source.height)
       : sizeForMegapixels(source.width, source.height, p.megapixels > 0 ? p.megapixels : 1, p.multipleOf)
@@ -1698,7 +1698,7 @@ export function startImage(req: ImageRequest): ImageJob {
     ...(req.compare ? { compare: req.compare } : {}),
     // Animate's improver is its own (composeAnimatePrompt) and runs only when
     // asked for explicitly: the Animate sheet sends it, the voice tool does not.
-    ...(animates ? { seconds: clampSeconds(req.seconds), improve: req.improve === true, anim: animSettings(style, p) } : {}),
+    ...(animates ? { seconds: clampSeconds(req.seconds, style), improve: req.improve === true, anim: animSettings(style, p) } : {}),
   }
   job.plannedSteps = job.steps > 0 ? job.steps : styleDefaults(style).steps
   refreshEstimate(job)
@@ -2670,9 +2670,45 @@ const MAX_SECONDS = Number(process.env['ANIMATE_MAX_SECONDS'] ?? 20)
  * (each extra segment's frames add ~0.25 GB), and because the character drifts
  * a little more with every segment, since each one only sees the last frame.
  */
-function clampSeconds(n: unknown): number {
+function clampSeconds(n: unknown, style = ''): number {
   const v = typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : DEFAULT_SECONDS
-  return Math.max(1, Math.min(MAX_SECONDS, v))
+  const max = isH3Graph(style.startsWith(WORKFLOW_PREFIX) ? workflowGraph(style.slice(WORKFLOW_PREFIX.length)) : null)
+    ? H3_MAX_SECONDS : MAX_SECONDS
+  return Math.max(1, Math.min(max, v))
+}
+
+// ── MiniMax H3: one pass, picture in, clip WITH SOUND out ────────────────────
+
+/** H3 is trained at 24 fps and draws a whole clip in one pass (no shot chain). */
+const H3_FPS = 24
+/**
+ * H3's time on loklo_pc's 4090 (2026-12-26, 5 s at 768×1120, models loaded
+ * fresh each clip): 615 s at 20 steps, 335 s at 8 with the turbo LoRA, so
+ * about 2.5 minutes of loading and decoding plus 0.39 minutes a step.
+ */
+const H3_FIXED_MINUTES = 2.5
+const H3_MINUTES_PER_STEP = 0.39
+/** The model's floor is 4 s; its ceiling 15 s, held at 10 for the 4090's 24 GB. */
+const H3_MIN_SECONDS = 4
+const H3_MAX_SECONDS = Number(process.env['ANIMATE_H3_MAX_SECONDS'] ?? 10)
+
+/** True for a MiniMax H3 graph (its own image-to-video node), as opposed to Wan's. */
+function isH3Graph(graph: ComfyGraph | null): boolean {
+  return !!graph && Object.values(graph).some(n => n.class_type === 'MiniMaxH3ImageToVideo')
+}
+
+/** True for an animating style drawn with MiniMax H3. */
+export function styleIsH3(style: string): boolean {
+  return styleAnimates(style) && isH3Graph(workflowGraph(style.slice(WORKFLOW_PREFIX.length)))
+}
+
+/**
+ * H3's frame count for `sec` seconds: its latent holds 17 frames per step plus
+ * 5, so the count snaps UP to 17k + 5 (the template's own math: 5 s → 124).
+ */
+function h3Frames(sec: number): number {
+  const f = Math.max(5, Math.round(Math.max(H3_MIN_SECONDS, sec) * H3_FPS))
+  return f + ((5 - (f % 17)) % 17 + 17) % 17
 }
 
 /** The short side of a 2:3 clip at the default size: 768×1152, measured to fit a 5 s shot. */
@@ -2707,6 +2743,20 @@ export function animDefaults(style: string): AnimSettings {
   const high = samplers.find(n => n.inputs['add_noise'] === 'enable') ?? samplers[0]
   const shiftNode = nodes.find(n => n.class_type === 'ModelSamplingSD3')
   const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
+  const sched = nodes.find(n => n.class_type === 'BasicScheduler')
+  if (isH3Graph(graph) && sched) {
+    const pick = nodes.find(n => n.class_type === 'KSamplerSelect')
+    return {
+      steps:       num(sched.inputs['steps'], 20),
+      highSteps:   0,
+      cfg:         1,
+      shift:       0,
+      sampler:     typeof pick?.inputs['sampler_name'] === 'string' ? String(pick.inputs['sampler_name']) : 'res_multistep',
+      scheduler:   typeof sched.inputs['scheduler'] === 'string' ? String(sched.inputs['scheduler']) : 'simple',
+      res:         DEFAULT_VIDEO_RES,
+      shotSeconds: H3_MAX_SECONDS,
+    }
+  }
   const steps = num(high?.inputs['steps'], 8)
   return {
     steps,
@@ -2746,6 +2796,9 @@ function animSettings(style: string, p: ImageParams): AnimSettings {
 /** Write a clip's settings into the two-expert Wan graph. */
 function applyAnimSettings(graph: ComfyGraph, a: AnimSettings): void {
   for (const node of Object.values(graph)) {
+    // H3: one scheduler, one sampler pick, no cfg (BasicGuider) and no shift.
+    if (node.class_type === 'BasicScheduler') { node.inputs['steps'] = a.steps; node.inputs['scheduler'] = a.scheduler }
+    if (node.class_type === 'KSamplerSelect') node.inputs['sampler_name'] = a.sampler
     if (node.class_type === 'ModelSamplingSD3') node.inputs['shift'] = a.shift
     if (node.class_type !== 'KSamplerAdvanced') continue
     node.inputs['steps'] = a.steps
@@ -2773,7 +2826,9 @@ function animCost(job: ImageJob): number {
 
 /** "about 10 minutes per 5 seconds", scaled by animCost and said for this shot. */
 function animEtaText(job: ImageJob, seconds: number): string {
-  const min = Math.max(1, Math.round(10 * animCost(job) * seconds / 5))
+  const min = styleIsH3(job.model)
+    ? Math.max(1, Math.round(H3_FIXED_MINUTES + H3_MINUTES_PER_STEP * (job.anim?.steps ?? 20) * (job.width * job.height) / (768 * 1120) * Math.max(H3_MIN_SECONDS, seconds) / 5))
+    : Math.max(1, Math.round(10 * animCost(job) * seconds / 5))
   return `about ${min} minute${min === 1 ? '' : 's'} for this ${Math.round(seconds * 10) / 10}-second shot`
 }
 
@@ -2869,6 +2924,16 @@ async function carryOver(refs: OutputRef[], ext: RegExp, name: string): Promise<
  * against 594 s split in two, with identical output.
  */
 async function renderClip(job: ImageJob, base: ComfyGraph): Promise<OutputRef[]> {
+  if (isH3Graph(base)) {
+    // One prompt draws the whole clip with its sound; /free around it because
+    // H3's 21 GB transformer and 16 GB encoder fill the box's RAM on their own.
+    const sec = job.seconds ?? DEFAULT_SECONDS
+    await freeComfy()
+    push(job, 'animating', `Animating with sound at ${job.width}×${job.height}${job.anim ? `, ${job.anim.steps} steps` : ''}: ${animEtaText(job, sec)}.`)
+    const out = await runPass(job, base, 'clip')
+    await freeComfy()
+    return out
+  }
   const byClass = (c: string) => Object.keys(base).filter(id => base[id]!.class_type === c)
   const loadId = byClass('LoadImage')[0]
   const i2v = byClass('WanImageToVideo')[0]
@@ -2940,11 +3005,12 @@ async function renderClip(job: ImageJob, base: ComfyGraph): Promise<OutputRef[]>
  * 16 (the Wan VAE's 8 × its 2×2 patch). 480p rather than 720p because 720p is
  * about twice the time on a 4090 and the model card's own example runs at 480.
  */
-export function animateSize(w: number, h: number, res = 0): { width: number; height: number } {
+export function animateSize(w: number, h: number, res = 0, step = 16): { width: number; height: number } {
   const short = res > 0 ? res : DEFAULT_VIDEO_RES
   const area = short * short * 1.5
   const aspect = w > 0 && h > 0 ? w / h : 832 / 480
-  const snap = (n: number) => Math.max(256, Math.round(n / 16) * 16)
+  // H3 wants multiples of 32 (its node's step); Wan, 16.
+  const snap = (n: number) => Math.max(256, Math.round(n / step) * step)
   return { width: snap(Math.sqrt(area * aspect)), height: snap(Math.sqrt(area / aspect)) }
 }
 
@@ -3002,6 +3068,78 @@ function aniSoraGraph(): ComfyGraph {
     '17': { class_type: 'SaveVideo', inputs: { video: ['16', 0], filename_prefix: 'touchsphere/clip', format: 'mp4', codec: 'h264' } },
     '18': { class_type: 'ImageFromBatch', inputs: { image: ['15', 0], batch_index: 0, length: 1 } },
     '19': { class_type: 'SaveImage', inputs: { images: ['18', 0], filename_prefix: 'touchsphere/clip-poster' } },
+  }
+}
+
+const H3_GUIDE =
+  'This animates a picture WITH SOUND: MiniMax H3 reads the first frame and a structured prompt in ' +
+  'English. Write it in four short parts, each on its own line: a look line ("2D anime look, clean ' +
+  'cel shading, keep the character and art style exactly as in the first frame"), then "Scene:" with ' +
+  'the motion as concrete actions in order, then "Camera:" (static, slow push-in, pan), then ' +
+  '"Audio:" naming the sounds. Name something clearly audible, a voice, music or a loud effect, and ' +
+  'say it is close and present: ambience alone (wind, distant traffic) comes out nearly silent. ' +
+  'Dialogue works and lip-syncs: give the exact line in double quotes and its language, e.g. she ' +
+  'says softly in English: "Want to stay a little longer?". ' +
+  'Bigger moves and camera moves work. Do not describe what the picture already shows. End with ' +
+  '"No text, subtitles, logos or watermarks."'
+
+function h3Style(turbo: boolean) {
+  return {
+    label: turbo ? 'MiniMax H3 Turbo (sound)' : 'MiniMax H3 (sound)',
+    graph: minimaxH3Graph(turbo),
+    animates: true,
+    ignoresQuality: true,
+    promptStyle: 'prose' as const,
+    promptGuide: H3_GUIDE,
+    negative: '',
+    // Comfy-Org/MiniMax-H3 (the 24 GB build); the turbo LoRA is lightx2v's,
+    // mirrored there. MiniMax H3 Community License: see minimaxH3Graph.
+    needs: [
+      'diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors',
+      'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
+      'vae/minimax_h3_video_vae_int8_convrot.safetensors',
+      'vae/minimax_h3_audio_vae_fp32.safetensors',
+      ...(turbo ? ['loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors'] : []),
+    ],
+  }
+}
+
+/**
+ * MiniMax H3 FL2VA (MiniMax, 33B, the MiniMax H3 Community License: not to be
+ * used, or its clips shown, in the US, EU, UK or South Korea; see the repo's
+ * LICENSE), first frame to video WITH SOUND, transcribed from ComfyUI's own
+ * `video_minimax_h3_t2v` template with the first frame wired in and the
+ * context-window and latent-upscale branches dropped (the template ships both
+ * off). Comfy-Org's 24 GB build: the pruned int8 transformer (21 GB), the
+ * nvfp4 Qwen3-VL 32B encoder (16 GB) and the int8 video VAE. 20 steps of
+ * res_multistep through a BasicGuider (no cfg), as the template runs; `turbo`
+ * adds lightx2v's 8-step LoRA and samples 8.
+ */
+function minimaxH3Graph(turbo: boolean): ComfyGraph {
+  const model: [string, number] = turbo ? ['20', 0] : ['2', 0]
+  return {
+    '1':  { class_type: 'LoadImage', inputs: { image: '' } },
+    '2':  { class_type: 'UNETLoader', inputs: { unet_name: 'minimax_h3_fl2va_pruned_int8_convrot.safetensors', weight_dtype: 'default' } },
+    '3':  { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', type: 'minimax', device: 'default' } },
+    '4':  { class_type: 'VAELoader', inputs: { vae_name: 'minimax_h3_video_vae_int8_convrot.safetensors' } },
+    '5':  { class_type: 'VAELoader', inputs: { vae_name: 'minimax_h3_audio_vae_fp32.safetensors' } },
+    '6':  { class_type: 'MiniMaxH3ImageToVideo', inputs: {
+      clip: ['3', 0], vae: ['4', 0], prompt: '', width: 768, height: 1152, length: 124, first_frame: ['1', 0],
+    } },
+    '7':  { class_type: 'RandomNoise', inputs: { noise_seed: 0 } },
+    '8':  { class_type: 'KSamplerSelect', inputs: { sampler_name: 'res_multistep' } },
+    '9':  { class_type: 'BasicScheduler', inputs: { model, scheduler: 'simple', steps: turbo ? 8 : 20, denoise: 1 } },
+    '10': { class_type: 'BasicGuider', inputs: { model, conditioning: ['6', 0] } },
+    '11': { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['7', 0], guider: ['10', 0], sampler: ['8', 0], sigmas: ['9', 0], latent_image: ['6', 1] } },
+    '12': { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['4', 0] } },
+    '13': { class_type: 'VAEDecodeAudio', inputs: { samples: ['11', 0], vae: ['5', 0] } },
+    '14': { class_type: 'CreateVideo', inputs: { images: ['12', 0], audio: ['13', 0], fps: 24 } },
+    '15': { class_type: 'SaveVideo', inputs: { video: ['14', 0], filename_prefix: 'touchsphere/clip', format: 'mp4', codec: 'h264' } },
+    '16': { class_type: 'ImageFromBatch', inputs: { image: ['12', 0], batch_index: 0, length: 1 } },
+    '17': { class_type: 'SaveImage', inputs: { images: ['16', 0], filename_prefix: 'touchsphere/clip-poster' } },
+    ...(turbo ? { '20': { class_type: 'LoraLoaderModelOnly', inputs: {
+      model: ['2', 0], lora_name: 'minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors', strength_model: 1,
+    } } } : {}),
   }
 }
 
@@ -4470,6 +4608,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
       'vae/wan_2.1_vae.safetensors',
     ],
   },
+  'minimax-h3': h3Style(false),
+  'minimax-h3-turbo': h3Style(true),
   'ultrasharp-v2': {
     label: 'UltraSharp V2 (sharpen ×4)',
     graph: upscaleGraph('4x-UltraSharpV2.safetensors'),
@@ -5438,6 +5578,23 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   if (styleAnimates(job.model)) {
     if (!sourceName) throw new Error('animating needs a picture to start from')
     const loadId = findNode(graph, ['LoadImage'])
+    const h3 = findNode(graph, ['MiniMaxH3ImageToVideo'])
+    if (h3) {
+      // H3: the prompt lives in its own node (it encodes the text with the
+      // first frame), the seed in RandomNoise, the length in frames at 24 fps.
+      if (!loadId) throw new Error("this animating style's workflow has no LoadImage node")
+      graph[loadId]!.inputs['image'] = sourceName
+      const n = graph[h3]!.inputs
+      n['width'] = job.width
+      n['height'] = job.height
+      n['prompt'] = joinPrefix(job.prefix, joinPrompt(job.prompt || 'gentle natural motion', job.optimizations))
+      n['length'] = h3Frames(job.seconds ?? DEFAULT_SECONDS)
+      for (const node of Object.values(graph)) {
+        if (node.class_type === 'RandomNoise') node.inputs['noise_seed'] = job.seed
+      }
+      if (job.anim) applyAnimSettings(graph, job.anim)
+      return graph
+    }
     const i2v = findNode(graph, ['WanImageToVideo'])
     if (!loadId || !i2v) throw new Error("this animating style's workflow has no LoadImage or WanImageToVideo node")
     graph[loadId]!.inputs['image'] = sourceName
