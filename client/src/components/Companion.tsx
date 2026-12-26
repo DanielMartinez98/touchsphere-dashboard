@@ -17,7 +17,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Fragment } from 'react'
-import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, Smartphone, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail, Asterisk, ChevronRight } from 'lucide-react'
+import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail, Asterisk, ChevronRight } from 'lucide-react'
 import { TouchInput } from './TouchInput'
 import { TodayCard } from './widgets/TimeWidget/TodayCard'
 import type { AppMode } from '../hooks/useAppMode'
@@ -31,6 +31,27 @@ import {
 import { useAssistant } from '../config/assistant'
 
 type OpenWidget = 'time' | 'plex' | 'media' | 'notion' | 'images' | 'mail' | 'apps' | 'agents' | null
+
+/** One of the wall's corners, as a tile on the phone's home screen. */
+export interface CornerTile {
+  id: Exclude<OpenWidget, null>
+  title: string
+  icon: React.ReactNode
+  accent: string
+  /** The corner pill's own body (MailCollapsed and so on), so both say the same thing. */
+  body: React.ReactNode
+  badge?: React.ReactNode
+}
+
+/** The one section heading on the home screen: 14px caps, in the section's colour. */
+function SectionHead({ children, colour, aside }: { children: React.ReactNode; colour?: string; aside?: React.ReactNode }) {
+  return (
+    <h3 className="text-[14px] uppercase tracking-widest font-semibold mb-2 flex items-baseline gap-3" style={{ color: colour ?? 'rgba(255,255,255,0.55)' }}>
+      {children}
+      {aside && <span className="ml-auto normal-case tracking-normal font-normal text-white/50 text-[14px]">{aside}</span>}
+    </h3>
+  )
+}
 
 export interface NowPlaying {
   key: string
@@ -85,13 +106,17 @@ function nextLine(i: PlexItem): string {
   return i.title
 }
 
-export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, agents, agent, setAgent, voice, mode, setMode }: {
+export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, tiles = [], timersRunning = 0, agents, agent, setAgent, voice, mode, setMode }: {
   open: OpenWidget
   setOpen: (w: OpenWidget) => void
   plexStatus: PlexStatus | null
   plexSummary: PlexSummary | null
   /** Primary-inbox unread across the Gmail accounts, for the Mail tab's badge. */
   mailUnread?: number
+  /** The wall's other corners for this mode (Mail, Tasks, Apps; or Plex, Up next, Draw). */
+  tiles?: CornerTile[]
+  /** Timers, alarms and a stopwatch running, for the Today card. */
+  timersRunning?: number
   /** Claude Code sessions, for the Agents tab and the home screen's card. */
   agents: AgentsState
   /** The Agent tab: App renders the avatar/sphere and the voice UI behind this layout while it is on. */
@@ -175,15 +200,14 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
          style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
       {/* Header */}
       <div className="flex items-center gap-3 px-5 pt-4 pb-3 pointer-events-auto">
-        <Smartphone size={18} className={rest ? 'text-violet-300' : 'text-cyan-300'} />
         <div className="min-w-0">
           <span className="text-base font-semibold block leading-tight">TouchSphere</span>
-          <span className="flex items-center gap-1.5 text-[11px] text-white/45 leading-tight">
+          <span className="flex items-center gap-1.5 text-[13px] text-white/50 leading-tight">
             {!online
-              ? <><WifiOff size={11} className="text-amber-300" /><span className="text-amber-200/80">Offline · last fetched</span></>
+              ? <><WifiOff size={13} className="text-amber-300" /><span className="text-amber-200/80">Offline · last fetched</span></>
               : kiosks > 0
-                ? <><Radio size={11} className="text-emerald-300" />kiosk connected</>
-                : <><Radio size={11} className="text-white/30" />no kiosk online</>}
+                ? <><Radio size={13} className="text-emerald-300" />kiosk connected</>
+                : <><Radio size={13} className="text-white/30" />no kiosk online</>}
           </span>
         </div>
         {/* The kiosk's mode. Work and Rest are one shared setting, so this
@@ -249,7 +273,7 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
       ) : (
       <div className="flex-1 min-h-0 overflow-y-auto px-5 pb-4 flex flex-col gap-4">
         {/* Today: the way into the Time panel, which has no tab here. */}
-        <TodayCard onOpen={() => setOpen('time')} />
+        <TodayCard onOpen={() => setOpen('time')} timersRunning={timersRunning} />
 
         {/* Claude: what wants you, in its own words; the chats whose outcome
             you have not read; then what is open, by title. Absent until a
@@ -257,12 +281,7 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
             on a phone at a glance, like the wall. */}
         {agents.view && (agents.view.seen || agents.view.machines.length > 0) && (
           <section>
-            <h3 className="text-[14px] uppercase tracking-widest font-semibold mb-2 flex items-baseline gap-3" style={{ color: AGENTS_ACCENT }}>
-              Claude
-              <span className="ml-auto normal-case tracking-normal font-normal text-white/50 text-[14px]">
-                {summary(agents.view, agents.offline).head}
-              </span>
-            </h3>
+            <SectionHead colour={AGENTS_ACCENT} aside={summary(agents.view, agents.offline).head}>Claude</SectionHead>
             <button type="button" onClick={() => setOpen('agents')}
               className="w-full text-left rounded-2xl border p-4 flex flex-col gap-3 active:scale-[0.99] transition"
               style={waiting.length && !agents.offline
@@ -273,15 +292,15 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
                 <p className="text-[15px] text-white/60 leading-snug">The dashboard is not answering.</p>
               ) : (
                 <>
-                  {waiting.slice(0, 2).map(s => (
+                  {waiting.slice(0, 1).map(s => (
                     <div key={s.key} className="min-w-0">
                       <p className="text-[14px] uppercase tracking-widest font-semibold" style={{ color: AGENTS_ACCENT }}>Needs you</p>
                       <p className="text-[17px] font-semibold leading-snug line-clamp-2 [overflow-wrap:anywhere]">{sessionTitle(s, agents.now)}</p>
                       <p className="text-[15px] text-white/70 leading-snug line-clamp-3 [overflow-wrap:anywhere]">{stateLine(s, agents.now)} · {placeName(s)}</p>
                     </div>
                   ))}
-                  {waiting.length > 2 && <p className="text-[14px] font-semibold" style={{ color: AGENTS_ACCENT }}>+{waiting.length - 2} more need you</p>}
-                  {unread.slice(0, 2).map(u => (
+                  {waiting.length > 1 && <p className="text-[14px] font-semibold" style={{ color: AGENTS_ACCENT }}>+{waiting.length - 1} more need you</p>}
+                  {unread.slice(0, 1).map(u => (
                     <div key={u.id} className="min-w-0">
                       <p className="text-[14px] uppercase tracking-widest font-semibold" style={{ color: u.state === 'done' ? YOUR_TURN : FAILED }}>
                         {u.state === 'done' ? 'Claude answered' : 'A chat failed'}
@@ -290,8 +309,8 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
                       {u.line ? <p className="text-[15px] text-white/65 leading-snug line-clamp-2 [overflow-wrap:anywhere]">{u.line}</p> : null}
                     </div>
                   ))}
-                  {unread.length > 2 && <p className="text-[14px] text-white/55">+{unread.length - 2} more chats to read</p>}
-                  {activeSessions(agents.view).slice(0, 4).map(s => (
+                  {unread.length > 1 && <p className="text-[14px] text-white/55">+{unread.length - 1} more chats to read</p>}
+                  {activeSessions(agents.view).slice(0, 2).map(s => (
                     <div key={s.key} className={`flex items-start gap-2.5 min-w-0 ${s.quiet ? 'opacity-55' : ''}`}>
                       <span className="mt-[7px] w-2.5 h-2.5 rounded-full shrink-0" style={{ background: s.known ? STATE_DOT[s.state] : STATE_DOT.ended }} />
                       <span className="min-w-0 flex-1">
@@ -310,9 +329,34 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
           </section>
         )}
 
-        {/* Now on the kiosk */}
+        {/* The wall's other corners, in the wall's own words: one tile each,
+            a tap opens the same panel. They were only badges on the tab bar,
+            so "how did the apps do" or "anything overdue" took a tap each. */}
+        {tiles.length > 0 && (
+          <section>
+            <SectionHead>{mode === 'work' ? 'At work' : 'At rest'}</SectionHead>
+            <div className="grid grid-cols-2 gap-3">
+              {tiles.map((t, i) => (
+                <button key={t.id} type="button" onClick={() => setOpen(t.id)}
+                  className={`${tiles.length % 2 === 1 && i === tiles.length - 1 ? 'col-span-2' : ''} min-w-0 text-left rounded-2xl border p-3.5 flex flex-col items-start gap-1.5 active:scale-[0.98] transition`}
+                  style={{ borderColor: `${t.accent}40`, background: `${t.accent}0d` }}>
+                  <span className="flex items-center gap-2 w-full min-h-[24px]">
+                    <span className="shrink-0 flex" style={{ color: t.accent }} aria-hidden>{t.icon}</span>
+                    <span className="text-[14px] font-semibold uppercase tracking-[0.12em] leading-none" style={{ color: `${t.accent}e6` }}>{t.title}</span>
+                    {t.badge && <span className="ml-auto flex items-center gap-2">{t.badge}</span>}
+                  </span>
+                  {t.body}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Now on the kiosk. With no kiosk online the header already says so,
+            so the section only appears when there is a wall to talk to. */}
+        {(live || kiosks > 0) && (
         <section>
-          <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2">On the kiosk</h3>
+          <SectionHead>On the kiosk</SectionHead>
           <div className="rounded-2xl bg-white/5 border border-hairline p-4">
             {live ? (
               <>
@@ -321,8 +365,8 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
                     {live.thumb && <img src={plexImg(live.thumb, 96) ?? ''} alt="" className="w-full h-full object-cover" />}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold leading-snug line-clamp-2">{live.title}</p>
-                    <p className="text-[12px] text-white/50 mt-1 tabular-nums">
+                    <p className="text-[16px] font-semibold leading-snug line-clamp-2">{live.title}</p>
+                    <p className="text-[14px] text-white/55 mt-1 tabular-nums">
                       {live.state === 'paused' ? 'Paused' : 'Playing'} · {fmtClock(live.timeMs)}{live.durationMs ? ` / ${fmtClock(live.durationMs)}` : ''}
                     </p>
                     {live.durationMs > 0 && (
@@ -345,33 +389,32 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
                 </div>
               </>
             ) : (
-              <p className="text-white/40 text-sm">
-                {kiosks > 0 ? 'Nothing playing on the kiosk.' : 'The kiosk isn’t connected right now.'}
-              </p>
+              <p className="text-white/50 text-[15px]">Nothing playing on the kiosk.</p>
             )}
           </div>
         </section>
+        )}
 
         {/* Up next */}
-        {plexOk && next && (
+        {rest && plexOk && next && (
           <section>
-            <h3 className="text-[11px] uppercase tracking-widest text-white/40 font-semibold mb-2">Up next</h3>
+            <SectionHead colour="#e5a00d">Continue watching</SectionHead>
             <div className="rounded-2xl bg-white/5 border border-hairline p-3 flex items-center gap-3">
               <div className="w-12 h-[72px] rounded-lg overflow-hidden bg-white/5 shrink-0">
                 {plexImg(next.thumb ?? next.grandparentThumb, 96) && <img src={plexImg(next.thumb ?? next.grandparentThumb, 96) ?? ''} alt="" className="w-full h-full object-cover" />}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold leading-snug line-clamp-2">{nextLine(next)}</p>
-                {next.viewOffset && next.duration ? <p className="text-[12px] text-white/50 mt-0.5">{Math.round((next.duration - next.viewOffset) / 60000)} min left</p> : null}
+                <p className="text-[16px] font-semibold leading-snug line-clamp-2">{nextLine(next)}</p>
+                {next.viewOffset && next.duration ? <p className="text-[14px] text-white/55 mt-0.5">{Math.round((next.duration - next.viewOffset) / 60000)} min left</p> : null}
                 <div className="flex gap-2 mt-2">
                   <button type="button" disabled={busy !== null || kiosks === 0}
                     onClick={() => void remote('play', next.key, nextLine(next))}
-                    className="h-10 px-3 rounded-xl bg-[#e5a00d] text-black text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 disabled:opacity-40">
+                    className="h-11 px-3 rounded-xl bg-[#e5a00d] text-black text-[14px] font-semibold flex items-center gap-1.5 active:scale-95 disabled:opacity-40">
                     <Tv size={15} />On the kiosk
                   </button>
                   <button type="button"
                     onClick={() => openPlexPlayer({ key: next.key, title: nextLine(next) })}
-                    className="h-10 px-3 rounded-xl bg-white/10 border border-hairline text-[13px] font-semibold flex items-center gap-1.5 active:scale-95">
+                    className="h-11 px-3 rounded-xl bg-white/10 border border-hairline text-[14px] font-semibold flex items-center gap-1.5 active:scale-95">
                     <Play size={15} fill="currentColor" />Here
                   </button>
                 </div>
@@ -380,10 +423,11 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
           </section>
         )}
 
-        <p className="text-white/25 text-xs leading-relaxed">
-          Open a film in the Plex tab and pick “TouchSphere kiosk” under Play on… to send it to the wall.
-          Drawings queued here are drawn there. Add this page to your home screen to keep it working offline.
-        </p>
+        {rest && (
+          <p className="text-white/40 text-[14px] leading-relaxed">
+            To put a film on the wall, open it in Plex and pick “TouchSphere kiosk” under Play on…
+          </p>
+        )}
       </div>
       )}
 
@@ -404,12 +448,12 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
                   </span>
                 </button>
                 {/* Named after the assistant: with an Agents tab beside it, "Agent" meant two things. */}
-                <span className={`text-[11px] font-medium mt-1 ${agent ? (rest ? 'text-violet-200' : 'text-cyan-200') : 'text-white/60'}`}>{assistant.name}</span>
+                <span className={`text-[12px] font-medium mt-1 ${agent ? (rest ? 'text-violet-200' : 'text-cyan-200') : 'text-white/60'}`}>{assistant.name}</span>
               </div>
             )}
             <button type="button"
               onClick={() => setOpen(t.id)}
-              className={`flex-1 h-14 rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium relative active:bg-white/10 ${
+              className={`flex-1 h-14 rounded-xl flex flex-col items-center justify-center gap-1 text-[12px] font-medium relative active:bg-white/10 ${
                 activeTab === t.id ? (rest ? 'text-violet-200' : 'text-cyan-200') : 'text-white/60'}`}>
               {t.icon}{t.label}
               {t.badge ? <span className="absolute top-1 right-3 min-w-[18px] h-[18px] px-1 rounded-full text-black text-[10px] font-bold flex items-center justify-center" style={{ background: t.badgeColor ?? '#e5a00d' }}>{t.badge}</span> : null}

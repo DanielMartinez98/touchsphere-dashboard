@@ -498,7 +498,8 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
   return (
     <>
       {/* Settings gear button — bottom center, enlarged. Offset half a slot left
-          so the gear + mic-mute pair reads as centered (see MicMuteButton). */}
+          so the gear + mic-mute pair reads as centered. The home screen opens
+          Settings from its dock (HomeDock) instead, and always passes hideButton. */}
       {!hideButton && <button
         onClick={() => setOpen(true)}
         onPointerDown={gearPointerDown}

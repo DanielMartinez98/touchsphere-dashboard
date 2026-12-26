@@ -25,7 +25,10 @@ const MODE_LABEL: Record<AppMode, string> = {
 
 const MODE_COLORS: Record<AppMode, string> = {
   work:   'bg-cyan-500/20 border-cyan-500/50 text-cyan-300',
-  rest:   'bg-emerald-500/20 border-emerald-500/50 text-emerald-300',
+  // Violet, the colour the whole screen turns in rest mode. It was emerald,
+  // which is also the colour of a work timer's rest break: a green Rest
+  // badge on a purple wall said two different things.
+  rest:   'bg-violet-500/20 border-violet-400/50 text-violet-200',
   locked: 'bg-amber-500/20 border-amber-500/50 text-amber-300',
 }
 
@@ -124,8 +127,42 @@ export function StatusBar({ mode, hasCred, setMode, createPassword, embedded = f
   const padKeyClass =
     'w-16 h-16 rounded-full bg-white/10 hover:bg-white/15 active:bg-white/25 text-white text-2xl font-light flex items-center justify-center transition-colors'
 
+  // Inside the hub: Work and Rest side by side, one tap each, with Lock as a
+  // small button of its own. The dropdown it replaces took two taps for the
+  // one switch made several times a day, and hid which modes exist.
+  const segmented = embedded && mode !== 'locked'
+
   return (
     <>
+      {segmented ? (
+        <div role="radiogroup" aria-label="Mode" className="flex items-center gap-1.5">
+          <div className="flex p-1 rounded-full bg-white/5 border border-hairline">
+            {(['work', 'rest'] as const).map(m => (
+              <button
+                key={m}
+                type="button"
+                role="radio"
+                aria-checked={mode === m}
+                onClick={() => { if (mode !== m) void handleModeSelect(m) }}
+                className={`h-10 px-3 rounded-full flex items-center gap-1.5 text-[15px] font-semibold border transition-colors ${
+                  mode === m ? MODE_COLORS[m] : 'border-transparent text-white/55'}`}
+              >
+                <span className="[&>svg]:w-[18px] [&>svg]:h-[18px] flex">{MODE_ICON[m]}</span>
+                {MODE_LABEL[m]}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleModeSelect('locked')}
+            aria-label="Lock the screen"
+            className="w-11 h-11 rounded-full bg-white/5 border border-hairline text-white/60 flex items-center justify-center active:scale-90 transition"
+          >
+            <span className="[&>svg]:w-[18px] [&>svg]:h-[18px] flex"><LockIcon /></span>
+          </button>
+        </div>
+      ) : (
+      <>
       {/* Pill — large, prominent top-center status badge */}
       <button
         onClick={() => setStep(s => s === 'idle' ? 'picker' : 'idle')}
@@ -165,6 +202,8 @@ export function StatusBar({ mode, hasCred, setMode, createPassword, embedded = f
             ))}
           </div>
         </>
+      )}
+      </>
       )}
 
       {/* Password creation modal — portalled to body so it sits above widgets (z-9000) */}

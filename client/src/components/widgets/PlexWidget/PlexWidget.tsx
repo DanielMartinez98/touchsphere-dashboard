@@ -7,7 +7,7 @@
 // here so the tap doesn't open a panel that can't work.
 
 import { useEffect, useState } from 'react'
-import { Clapperboard, Download, Play } from 'lucide-react'
+import { Download, Play } from 'lucide-react'
 import { openPlexPlayer, plexApi, type PlexItem, type PlexStatus } from '../../../hooks/usePlex'
 
 export interface PlexSummary {
@@ -59,7 +59,8 @@ function itemLine(i: PlexItem): string {
   return i.title
 }
 
-export function PlexCollapsed({ status, summary }: { status: PlexStatus | null; summary: PlexSummary | null }) {
+/** The Plex corner's header badge: downloads in flight, and Play for up next. */
+export function PlexBadge({ summary }: { summary: PlexSummary | null }) {
   const next = summary?.onDeck ?? null
   const playNext = (e: React.SyntheticEvent) => {
     // The pill itself is the button that opens the corner; this one is
@@ -74,51 +75,51 @@ export function PlexCollapsed({ status, summary }: { status: PlexStatus | null; 
   }
   return (
     <>
-      <div className="flex items-center gap-2 w-full">
-        <Clapperboard size={22} className="text-[#e5a00d]/90 shrink-0" />
-        <span className="text-sm font-semibold text-white">Plex</span>
-        <span className="ml-auto flex items-center gap-2">
-          {summary && summary.downloading > 0 && (
-            <span className="flex items-center gap-1 text-[13px] text-[#e5a00d] tabular-nums">
-              <Download size={14} className="animate-pulse" />{summary.downloading}
-            </span>
-          )}
-          {/* Up next, one tap from the couch: where they left off starts
-              playing without opening the corner, finding the row and tapping
-              Play. A span with a role rather than a nested button — the pill
-              is already a button, and a button inside a button is invalid. */}
-          {next && (
-            <span
-              role="button"
-              tabIndex={0}
-              aria-label={`Play ${itemLine(next)}`}
-              onClick={playNext}
-              onPointerDown={e => e.stopPropagation()}
-              onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') playNext(e) }}
-              className="w-9 h-9 -my-1 rounded-full bg-[#e5a00d] text-black flex items-center justify-center active:scale-90 shadow-lg"
-            >
-              <Play size={16} fill="currentColor" className="ml-0.5" />
-            </span>
-          )}
+      {summary && summary.downloading > 0 && (
+        <span className="flex items-center gap-1 text-[14px] text-[#e5a00d] tabular-nums">
+          <Download size={15} className="animate-pulse" />{summary.downloading}
         </span>
-      </div>
+      )}
+      {/* Up next, one tap from the couch: where they left off starts
+          playing without opening the corner, finding the row and tapping
+          Play. A span with a role rather than a nested button — the pill
+          is already a button, and a button inside a button is invalid. */}
+      {next && (
+        <span
+          role="button"
+          tabIndex={0}
+          aria-label={`Play ${itemLine(next)}`}
+          onClick={playNext}
+          onPointerDown={e => e.stopPropagation()}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') playNext(e) }}
+          className="w-10 h-10 -my-2 rounded-full bg-[#e5a00d] text-black flex items-center justify-center active:scale-90 shadow-lg"
+        >
+          <Play size={17} fill="currentColor" className="ml-0.5" />
+        </span>
+      )}
+    </>
+  )
+}
 
+export function PlexCollapsed({ status, summary }: { status: PlexStatus | null; summary: PlexSummary | null }) {
+  return (
+    <>
       {status === null ? (
-        <span className="text-[13px] text-ink-dim">…</span>
+        <span className="text-[15px] text-ink-dim">…</span>
       ) : !status.enabled ? (
-        <span className="text-[13px] text-ink-dim">Not set up</span>
+        <span className="text-[15px] text-ink-dim">Not set up</span>
       ) : !status.services.plex.ok ? (
-        <span className="text-[13px] text-ink-dim">Plex offline</span>
+        <span className="text-[15px] text-ink-dim">Plex offline</span>
       ) : summary?.onDeck ? (
-        <span className="text-[13px] text-ink-dim leading-tight line-clamp-2 text-left">
+        <span className="text-[15px] text-ink-dim leading-tight line-clamp-2">
           <span className="text-white/60">Continue · </span>{itemLine(summary.onDeck)}
         </span>
       ) : summary?.recent ? (
-        <span className="text-[13px] text-ink-dim leading-tight line-clamp-2 text-left">
+        <span className="text-[15px] text-ink-dim leading-tight line-clamp-2">
           <span className="text-white/60">New · </span>{itemLine(summary.recent)}
         </span>
       ) : (
-        <span className="text-[13px] text-ink-dim">Tap to browse</span>
+        <span className="text-[15px] text-ink-dim">Tap to browse</span>
       )}
     </>
   )
