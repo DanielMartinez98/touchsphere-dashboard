@@ -29,6 +29,12 @@ import {
 import { readOverrides, writeOverride } from '../prompt-overrides'
 import { ASSISTANT_PROFILES, getSelectedProfile } from '../config/assistant'
 import { broadcast } from './system'
+import { catalog, chosenModel, isStoredTask, optionsFor, writeChoice, type CatalogServer, type ModelTask, TASKS } from '../model-choices'
+import { lastUse } from '../ai-usage'
+import { llamaFor, llamaModel, modelFor } from '../llm-backend'
+import { chatModel, summaryModel } from './chat'
+import { guideModels } from '../guide-generator'
+import { animateModel, plannerModel } from '../image-prompt'
 import { claudeModel, claudeSystemPrompt, claudeTemplate, DEFAULT_CLAUDE_TEMPLATE, downloadTemplate, DEFAULT_DOWNLOAD_TEMPLATE } from '../claude-jobs'
 
 const router = Router()
@@ -38,7 +44,99 @@ const STYLE_PLACEHOLDERS = [
   { name: 'guidance', means: 'that model’s own published advice on how to prompt it' },
 ]
 
-async function view() {
+
+// ── The model picker every job's card carries ──────────────────────────────────
+//
+// One shape for every job, so the screen draws one control: the model in use,
+// what was picked by hand ('' = the default), the default and where it comes
+// from, and the models that job can actually be given — the ones installed on
+// its own server, plus llama-server's for the jobs that go there first.
+
+const env = (k: string) => (process.env[k] ?? '').trim()
+const OLLAMA_DEFAULT = () => env('OLLAMA_MODEL') || 'gemma3'
+
+interface ModelDefault { model: string; from: string }
+
+function defaultFor(task: ModelTask): ModelDefault {
+  const viaLlama = (job: 'vision' | 'guide' | 'writeup', fallback: ModelDefault): ModelDefault =>
+    llamaFor(job) ? { model: llamaModel(), from: 'LLAMA_MODEL (llama-server)' } : fallback
+  switch (task) {
+    case 'chat':     return { model: OLLAMA_DEFAULT(), from: 'OLLAMA_MODEL' }
+    case 'summary':  return { model: chatModel(), from: 'the assistant\'s model' }
+    case 'writeup':  return viaLlama('writeup', { model: OLLAMA_DEFAULT(), from: 'OLLAMA_MODEL' })
+    case 'guide':    return viaLlama('guide', { model: env('OLLAMA_GUIDE_MODEL') || OLLAMA_DEFAULT(), from: env('OLLAMA_GUIDE_MODEL') ? 'OLLAMA_GUIDE_MODEL' : 'OLLAMA_MODEL' })
+    case 'improver': return { model: env('OLLAMA_IMAGE_MODEL') || OLLAMA_DEFAULT(), from: env('OLLAMA_IMAGE_MODEL') ? 'OLLAMA_IMAGE_MODEL' : 'OLLAMA_MODEL' }
+    case 'prepare':  return { model: prompterModel(), from: 'the improver\'s model' }
+    case 'vision':   return viaLlama('vision', {
+      model: env('OLLAMA_VISION_MODEL') || prompterModel(), from: env('OLLAMA_VISION_MODEL') ? 'OLLAMA_VISION_MODEL' : 'the improver\'s model',
+    })
+    case 'edit':
+    case 'animate':
+    case 'planner':  return { model: visionModel(), from: 'the picture reader\'s model' }
+  }
+}
+
+/** What was picked by hand for a job, '' when it follows its default. */
+function settingFor(task: ModelTask): string {
+  const p = readPrompter()
+  if (task === 'improver') return p.model
+  if (task === 'prepare')  return p.preModel
+  if (task === 'edit')     return p.editModel
+  return chosenModel(task)
+}
+
+/** The model a job uses right now. */
+function effectiveFor(task: ModelTask): string {
+  switch (task) {
+    case 'chat':     return chatModel()
+    case 'summary':  return summaryModel()
+    case 'writeup':  return claudeModel()
+    case 'guide':    return guideModels().model
+    case 'improver': return prompterModel()
+    case 'prepare':  return readPrompter().preModel || prompterModel()
+    case 'vision':   return visionModel()
+    case 'edit':     return editModel()
+    case 'animate':  return animateModel()
+    case 'planner':  return plannerModel()
+  }
+}
+
+export async function modelChoice(task: ModelTask, servers: CatalogServer[]) {
+  const d = defaultFor(task)
+  const { options, error } = await optionsFor(task, servers)
+  const model = effectiveFor(task)
+  const backup = task === 'chat'
+    ? (env('OLLAMA_FALLBACK_URL') && (env('OLLAMA_FALLBACK_MODEL') || OLLAMA_DEFAULT())) || ''
+    : TASKS[task].llama && llamaFor(TASKS[task].llama!) && model === llamaModel() ? 'its Ollama model' : ''
+  return {
+    task,
+    model,
+    setting: settingFor(task),
+    defaultModel: d.model,
+    defaultFrom: d.from,
+    vision: !!TASKS[task].vision,
+    backup,
+    options,
+    ...(error ? { optionsError: error } : {}),
+    last: lastUse(task) ?? null,
+  }
+}
+
+/** The prompt card id for each job, and the job behind each card. */
+const TASK_OF: Record<string, ModelTask> = {
+  assistant: 'chat', claude: 'writeup', summary: 'summary', guide: 'guide',
+  prepare: 'prepare', improver: 'improver', vision: 'vision', edit: 'edit', animate: 'animate', planner: 'planner',
+}
+
+export function saveModel(task: ModelTask, model: string): void {
+  if (task === 'improver') writePrompter({ model })
+  else if (task === 'prepare') writePrompter({ preModel: model })
+  else if (task === 'edit') writePrompter({ editModel: model })
+  else if (isStoredTask(task)) writeChoice(task, model)
+  broadcast('image-prompter', {})
+}
+
+async function view(fresh = false) {
   const style = selectedModel()
   const facts = { label: styleLabel(style), guidance: stylePromptGuide(style), bestPractices: styleImproverGuide(style), length: stylePromptLength(style) }
   const prompter = readPrompter()
@@ -48,6 +146,8 @@ async function view() {
   const selected = getSelectedProfile()
 
   const images = imagesEnabled()
+  const servers = await catalog(fresh)
+  const pick = (task: ModelTask) => modelChoice(task, servers)
   const [planner, plannerDefault] = images
     ? await Promise.all([
         plannerSystemPrompt().catch(err => `(could not be composed: ${err instanceof Error ? err.message : String(err)})`),
@@ -63,8 +163,7 @@ async function view() {
         label: 'The assistant',
         what: 'Sent before every spoken or typed conversation: its personality, then how it should ' +
               'answer and which tools it has. Your memories and the desk sensor are added after.',
-        model: process.env['OLLAMA_MODEL'] ?? '',
-        modelFrom: 'OLLAMA_MODEL',
+        modelChoice: await pick('chat'),
         template: overrides.assistant ?? DEFAULT_ASSISTANT_TEMPLATE,
         defaultTemplate: DEFAULT_ASSISTANT_TEMPLATE,
         overridden: overrides.assistant !== null,
@@ -90,8 +189,7 @@ async function view() {
         label: 'Writing a prompt for Claude',
         what: 'Ask Claude (the Claude corner, or asking the assistant to send Claude something): turns ' +
               'what you typed or said into the prompt Claude Code is sent on your computer.',
-        model: claudeModel(),
-        modelFrom: 'OLLAMA_MODEL',
+        modelChoice: await pick('writeup'),
         template: claudeTemplate(),
         defaultTemplate: DEFAULT_CLAUDE_TEMPLATE,
         overridden: overrides.claude !== null,
@@ -117,6 +215,24 @@ async function view() {
         text: downloadTemplate(),
       },
       {
+        id: 'summary',
+        group: 'conversation',
+        label: 'Remembering conversations',
+        what: 'At the end of a conversation, writes the one-line note the assistant keeps for the next 24 hours.',
+        modelChoice: await pick('summary'),
+        modelOnly: true,
+        template: '', defaultTemplate: '', overridden: false, placeholders: [], text: '',
+      },
+      {
+        id: 'guide',
+        group: 'other',
+        label: 'Writing game guides',
+        what: 'Turns walkthrough research into a guide\'s chapters, steps and notes, in the background.',
+        modelChoice: await pick('guide'),
+        modelOnly: true,
+        template: '', defaultTemplate: '', overridden: false, placeholders: [], text: '',
+      },
+      {
           id: 'prepare',
           group: 'pictures',
           label: 'Brief before the improver',
@@ -124,9 +240,7 @@ async function view() {
                 'what you typed into the brief format the model tests use (style, characters with their ' +
                 'series, look, outfit, action, place, light, shot). "Improve my prompt" then rewrites that ' +
                 'brief for the model.',
-          model: prompter.preModel || prompterModel(),
-          modelSetting: prompter.preModel,
-          modelPlaceholder: prompterModel(),
+          modelChoice: await pick('prepare'),
           template: prompter.preTemplate,
           defaultTemplate: DEFAULT_PRE_TEMPLATE,
           overridden: prompter.preTemplate !== DEFAULT_PRE_TEMPLATE,
@@ -140,9 +254,7 @@ async function view() {
           label: 'Improve my prompt',
           what: 'Rewrites what you type in the Draw panel into a prompt for the picture model about ' +
                 'to draw it, on a brand new conversation every time.',
-          model: prompterModel(),
-          modelSetting: prompter.model,
-          modelFrom: 'OLLAMA_IMAGE_MODEL',
+          modelChoice: await pick('improver'),
           template: prompter.template,
           defaultTemplate: DEFAULT_TEMPLATE,
           overridden: prompter.template !== DEFAULT_TEMPLATE,
@@ -157,8 +269,7 @@ async function view() {
           what: 'Before a redraw, shown the original with what you asked to change, and writes the ' +
                 'description of the whole result. Runs when Improve is on, and always for a picture ' +
                 'you uploaded.',
-          model: visionModel(),
-          modelFrom: 'OLLAMA_VISION_MODEL',
+          modelChoice: await pick('vision'),
           template: prompter.visionTemplate,
           defaultTemplate: DEFAULT_VISION_TEMPLATE,
           overridden: prompter.visionTemplate !== DEFAULT_VISION_TEMPLATE,
@@ -173,9 +284,7 @@ async function view() {
           what: 'When an instruction edit comes back almost unchanged, this is shown the picture and ' +
                 'says the same change the way the editor can act on it. Only runs with the retry ' +
                 'floor set under Drawing.',
-          model: editModel(),
-          modelSetting: prompter.editModel,
-          modelPlaceholder: visionModel(),
+          modelChoice: await pick('edit'),
           template: prompter.editTemplate,
           defaultTemplate: DEFAULT_EDIT_TEMPLATE,
           overridden: prompter.editTemplate !== DEFAULT_EDIT_TEMPLATE,
@@ -190,8 +299,7 @@ async function view() {
           what: 'Shown the picture you are animating with the motion you typed, and rewrites the ' +
                 'motion the way the animator follows best. Runs when "Improve my prompt" is on in ' +
                 'the Animate sheet.',
-          model: visionModel(),
-          modelFrom: 'OLLAMA_VISION_MODEL',
+          modelChoice: await pick('animate'),
           template: prompter.animateTemplate,
           defaultTemplate: DEFAULT_ANIMATE_TEMPLATE,
           overridden: prompter.animateTemplate !== DEFAULT_ANIMATE_TEMPLATE,
@@ -207,8 +315,7 @@ async function view() {
           label: 'Planning an edit',
           what: 'Shown a picture and a request, and splits it into steps, choosing a tool and a ' +
                 'style for each ("Plan it for me" in the Draw panel, and the assistant\'s edits).',
-          model: visionModel(),
-          modelFrom: 'OLLAMA_VISION_MODEL',
+          modelChoice: await pick('planner'),
           template: overrides.planner ?? plannerDefault,
           defaultTemplate: plannerDefault,
           overridden: overrides.planner !== null,
@@ -226,9 +333,10 @@ async function view() {
   }
 }
 
-router.get('/', async (_req: Request, res: Response) => {
+router.get('/', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store')
-  res.json(await view())
+  // ?fresh=1 asks each server again for what it has, past the minute's cache.
+  res.json(await view(req.query['fresh'] === '1'))
 })
 
 // POST /api/prompts/:id { text?: string|null, profile?: string, model?: string }
@@ -240,7 +348,15 @@ router.post('/:id', async (req: Request, res: Response) => {
   const text = typeof body.text === 'string' ? body.text : body.text === null ? null : undefined
   const model = typeof body.model === 'string' ? body.model : undefined
   try {
-    if (id === 'assistant' && text !== undefined) {
+    // The model, the same way for every job.
+    const task = TASK_OF[id]
+    if (model !== undefined) {
+      if (!task) { res.status(400).json({ error: 'this one has no model to choose' }); return }
+      saveModel(task, model)
+    }
+    if (text === undefined && model !== undefined) {
+      // only the model changed
+    } else if (id === 'assistant' && text !== undefined) {
       if (typeof body.profile === 'string') writeOverride('persona', text, body.profile)
       else writeOverride('assistant', text)
     } else if (id === 'planner' && text !== undefined) {
@@ -250,7 +366,6 @@ router.post('/:id', async (req: Request, res: Response) => {
     } else if (id === 'prepare') {
       const patch: Record<string, string> = {}
       if (text !== undefined) patch['preTemplate'] = text ?? ''
-      if (model !== undefined) patch['preModel'] = model
       writePrompter(patch)
       broadcast('image-prompter', {})
     } else if (id === 'improver' || id === 'vision' || id === 'edit' || id === 'animate') {
@@ -259,7 +374,6 @@ router.post('/:id', async (req: Request, res: Response) => {
       const patch: Record<string, string> = {}
       // '' is "reset" in the prompter store too.
       if (text !== undefined) patch[field] = text ?? ''
-      if (model !== undefined && id !== 'vision' && id !== 'animate') patch[id === 'improver' ? 'model' : 'editModel'] = model
       writePrompter(patch)
       broadcast('image-prompter', {})
     } else {

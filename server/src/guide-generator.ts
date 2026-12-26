@@ -71,7 +71,8 @@ import { note } from './guide-activity'
 import { cacheGuideImage } from './guide-media'
 import { searchYouTube } from './routes/browse'
 import { ollamaUrlSettled } from './ai-devices'
-import { llmChat, llmTimeoutMs, modelFor } from './llm-backend'
+import { llamaFor, llamaModel, llmChat, llmTimeoutMs, modelFor } from './llm-backend'
+import { chosenModel } from './model-choices'
 
 // Where the guide model lives. Its own setting for the same reason the picture
 // models have one: a guide is a dozen calls nobody is waiting on, and the cloud
@@ -94,11 +95,13 @@ const OLLAMA_API_KEY = process.env['OLLAMA_API_KEY'] ?? ''
  */
 /** The Ollama model that writes guides; also the fallback when llama-server writes them (LLAMA_JOBS). */
 const OLLAMA_GUIDE_MODEL = process.env['OLLAMA_GUIDE_MODEL'] ?? OLLAMA_MODEL
-const guideModel = (): string => modelFor('guide', OLLAMA_GUIDE_MODEL)
+// The model picked in Settings → Prompts, else llama-server's when it writes guides, else OLLAMA_GUIDE_MODEL.
+const guideModel = (): string => chosenModel('guide') || modelFor('guide', OLLAMA_GUIDE_MODEL)
 /** For the "which model does what" table: the guide writer and its backup. */
 export function guideModels(): { model: string; backup: string } {
   const model = guideModel()
-  return { model, backup: model !== OLLAMA_GUIDE_MODEL ? OLLAMA_GUIDE_MODEL : '' }
+  const viaLlama = llamaFor('guide') && model === llamaModel()
+  return { model, backup: viaLlama && model !== OLLAMA_GUIDE_MODEL ? OLLAMA_GUIDE_MODEL : '' }
 }
 
 // Generous compared to the 30 s the conversation gets: nobody is waiting on a

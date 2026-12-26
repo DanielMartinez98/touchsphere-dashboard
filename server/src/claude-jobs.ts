@@ -29,7 +29,8 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { ollamaUrlSettled } from './ai-devices'
-import { llmChatDetailed, llmTimeoutMs, modelFor } from './llm-backend'
+import { llamaFor, llamaModel, llmChatDetailed, llmTimeoutMs, modelFor } from './llm-backend'
+import { chosenModel } from './model-choices'
 import { readOverrides, fillTemplate } from './prompt-overrides'
 import { broadcast } from './routes/system'
 import { boardChanged, linkJobSession, machineInfo, machineInfos, noteClaim, noteRunner, registerJobs, releaseRunner, type MachineInfo } from './agents'
@@ -364,11 +365,14 @@ export function claudeSystemPrompt(project?: string): string {
 }
 
 const ollamaClaudeModel = (): string => process.env['OLLAMA_MODEL'] ?? 'gemma3'
-export function claudeModel(): string { return modelFor('writeup', ollamaClaudeModel()) }
+/** The model picked in Settings → Prompts, else llama-server's when it takes write-ups, else OLLAMA_MODEL. */
+export function claudeModel(): string { return chosenModel('writeup') || modelFor('writeup', ollamaClaudeModel()) }
 /** For the "which model does what" table: the write-up model and its backup. */
 export function claudeModels(): { model: string; backup: string } {
   const model = claudeModel()
-  return { model, backup: model !== ollamaClaudeModel() ? ollamaClaudeModel() : '' }
+  // Only llama-server has a backup: a call naming its model falls back to Ollama.
+  const viaLlama = llamaFor('writeup') && model === llamaModel()
+  return { model, backup: viaLlama && model !== ollamaClaudeModel() ? ollamaClaudeModel() : '' }
 }
 
 function tidy(text: string): string {
@@ -404,7 +408,7 @@ export async function writeUp(request: string, project?: string): Promise<{ prom
     const text = tidy(json.message?.content ?? json.response ?? '')
     if (!text) return { prompt: request, why: `${model} returned nothing, so Claude got your words as they were` }
     if (text.length < Math.min(request.length, 20)) return { prompt: request, why: `${model}'s version was shorter than your request, so Claude got your words as they were` }
-    return { prompt: text.slice(0, MAX_PROMPT), by: via === 'llama' ? model : ollamaClaudeModel() }
+    return { prompt: text.slice(0, MAX_PROMPT), by: via === 'llama' || model !== llamaModel() ? model : ollamaClaudeModel() }
   } catch (err) {
     const why = ctrl.signal.aborted ? `${model} took over ${Math.round(budget / 1000)} s`
       : `the language model could not be reached (${err instanceof Error ? err.message : String(err)})`

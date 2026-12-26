@@ -33,7 +33,7 @@ import { estimateRender, humanMs, recordRender } from './image-timing'
 import { serviceUrl, serviceUrlSettled, onAiServiceChange } from './ai-devices'
 import { freeLlama, setVramHooks } from './llm-backend'
 import type { AiExchange, PromptLength } from './image-prompt'
-import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, preparePrompt, peopleIn, splitPeople, REGION_MAX_PEOPLE, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
+import { animateModel, composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, preparePrompt, peopleIn, splitPeople, REGION_MAX_PEOPLE, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -1862,7 +1862,7 @@ async function run(job: ImageJob): Promise<void> {
     // Animate: the first frame is SHOWN to the vision model with the motion
     // typed, and it writes the motion the way the animator follows best.
     push(job, 'improving',
-      `Showing the first frame to ${visionModel()} so it can write your motion the way ` +
+      `Showing the first frame to ${animateModel()} so it can write your motion the way ` +
       `${styleLabel(job.model)} follows best: one clear action, step by step, that fits what is in the picture.`)
     let bytes: Buffer | null = null
     try { bytes = fs.readFileSync(path.join(imagesDir(), job.sourceFile)) } catch { bytes = null }
