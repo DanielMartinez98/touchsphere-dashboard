@@ -4026,7 +4026,7 @@ function DebugTab() {
       // probe the model and how long the round trip took. Those are the
       // numbers you want when something fails, so keep them rather than a
       // bare "ok".
-      if ((ep.id === 'comfy' || ep.id === 'whisper') && result.state === 'ok' && typeof json?.detail === 'string') {
+      if ((ep.id === 'comfy' || ep.id === 'whisper' || ep.id === 'eleven') && result.state === 'ok' && typeof json?.detail === 'string') {
         setChecks(prev => ({ ...prev, [ep.id]: { ...result, detail: json.detail } }))
         return
       }
