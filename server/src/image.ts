@@ -2681,8 +2681,13 @@ function clampSeconds(n: unknown, style = ''): number {
 
 /** H3 is trained at 24 fps and draws a whole clip in one pass (no shot chain). */
 const H3_FPS = 24
-/** Measured minutes for a 5 s H3 clip at 20 steps, 768×1152, on the 4090 box (scaled by steps and pixels). */
-const H3_MINUTES_PER_5S = 10
+/**
+ * H3's time on loklo_pc's 4090 (2026-12-26, 5 s at 768×1120, models loaded
+ * fresh each clip): 615 s at 20 steps, 335 s at 8 with the turbo LoRA, so
+ * about 2.5 minutes of loading and decoding plus 0.39 minutes a step.
+ */
+const H3_FIXED_MINUTES = 2.5
+const H3_MINUTES_PER_STEP = 0.39
 /** The model's floor is 4 s; its ceiling 15 s, held at 10 for the 4090's 24 GB. */
 const H3_MIN_SECONDS = 4
 const H3_MAX_SECONDS = Number(process.env['ANIMATE_H3_MAX_SECONDS'] ?? 10)
@@ -2821,8 +2826,9 @@ function animCost(job: ImageJob): number {
 
 /** "about 10 minutes per 5 seconds", scaled by animCost and said for this shot. */
 function animEtaText(job: ImageJob, seconds: number): string {
-  const per5 = styleIsH3(job.model) ? H3_MINUTES_PER_5S * (job.anim?.steps ?? 20) / 20 * (job.width * job.height) / (768 * 1152) : 10 * animCost(job)
-  const min = Math.max(1, Math.round(per5 * seconds / 5))
+  const min = styleIsH3(job.model)
+    ? Math.max(1, Math.round(H3_FIXED_MINUTES + H3_MINUTES_PER_STEP * (job.anim?.steps ?? 20) * (job.width * job.height) / (768 * 1120) * Math.max(H3_MIN_SECONDS, seconds) / 5))
+    : Math.max(1, Math.round(10 * animCost(job) * seconds / 5))
   return `about ${min} minute${min === 1 ? '' : 's'} for this ${Math.round(seconds * 10) / 10}-second shot`
 }
 
@@ -3070,7 +3076,10 @@ const H3_GUIDE =
   'English. Write it in four short parts, each on its own line: a look line ("2D anime look, clean ' +
   'cel shading, keep the character and art style exactly as in the first frame"), then "Scene:" with ' +
   'the motion as concrete actions in order, then "Camera:" (static, slow push-in, pan), then ' +
-  '"Audio:" naming the sounds (ambience, footsteps, wind, a line of speech in quotes if wanted). ' +
+  '"Audio:" naming the sounds. Name something clearly audible, a voice, music or a loud effect, and ' +
+  'say it is close and present: ambience alone (wind, distant traffic) comes out nearly silent. ' +
+  'Dialogue works and lip-syncs: give the exact line in double quotes and its language, e.g. she ' +
+  'says softly in English: "Want to stay a little longer?". ' +
   'Bigger moves and camera moves work. Do not describe what the picture already shows. End with ' +
   '"No text, subtitles, logos or watermarks."'
 
