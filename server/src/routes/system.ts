@@ -277,11 +277,31 @@ router.get('/check/elevenlabs', async (_req: Request, res: Response) => {
       const body = await upstream.text().catch(() => '')
       // ElevenLabs nests the useful bit; surface it rather than a bare status.
       let reason = `HTTP ${upstream.status}`
+      let status: string | undefined
+      let msg: string | undefined
       try {
-        const j = JSON.parse(body) as { detail?: { message?: string } | string }
-        const msg = typeof j.detail === 'string' ? j.detail : j.detail?.message
+        const j = JSON.parse(body) as { detail?: { message?: string; status?: string } | string }
+        msg = typeof j.detail === 'string' ? j.detail : j.detail?.message
+        status = typeof j.detail === 'string' ? undefined : j.detail?.status
         if (msg) reason += ` — ${msg}`
       } catch { /* non-JSON body */ }
+      // A restricted key (ElevenLabs lets each key be limited to chosen
+      // permissions) that was not given "User: Read" is refused here with
+      // missing_permissions, while a wrong or revoked key is refused as
+      // invalid. The first is an authentic key that may well speak and hear
+      // fine, so it is a pass with a note, not a red row: reading the quota
+      // is the only thing it cannot do.
+      if (upstream.status === 401 && (status === 'missing_permissions' || /missing the permission/i.test(msg ?? ''))) {
+        return res.json({
+          ok: true,
+          restricted: true,
+          tier: null,
+          charactersUsed: null,
+          characterLimit: null,
+          quotaExhausted: false,
+          detail: 'key accepted (restricted key without User: Read, so the quota cannot be shown)',
+        })
+      }
       console.warn(`[system] elevenlabs check failed: ${reason}`)
       return res.status(502).json({ error: reason })
     }
