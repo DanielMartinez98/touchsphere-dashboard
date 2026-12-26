@@ -12,13 +12,22 @@ import { useState } from 'react'
 import { Clapperboard, Loader2, Wand2, X } from 'lucide-react'
 import { TouchInput } from '../../TouchInput'
 import { animateImage } from '../../../hooks/useImages'
-import { animMinutes, effectiveAnim, useAnimParams } from '../../../hooks/useAnimParams'
+import { animMinutes, effectiveAnim, isH3, useAnimParams } from '../../../hooks/useAnimParams'
 import AnimateSettings from './AnimateSettings'
 import { Choices, StepHead, SwitchRow } from './parts'
 
 // Motions the model does well: gestures and expressions, never big moves.
 const IDEAS = ['waves at the camera', 'smiles and blinks', 'hair moves in the wind', 'looks to the side']
 const LENGTHS = [3, 5, 10, 15, 20]
+// MiniMax H3 draws 4 to 10 s in one pass (its floor is 4 s; 10 s is what fits on the 4090).
+const H3_LENGTHS = [4, 5, 8, 10]
+
+function animatorLabel(id: string): string {
+  if (id === 'wf:anisora-v3.2') return 'AniSora'
+  if (id === 'wf:minimax-h3') return 'MiniMax H3'
+  if (id === 'wf:minimax-h3-turbo') return 'H3 Turbo'
+  return id.replace(/^wf:/, '')
+}
 
 export default function AnimateSheet({ open, sourceId, animators, onClose, onStarted }: {
   open: boolean
@@ -43,16 +52,20 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
   const anim = useAnimParams(open ? animator : '')
   if (!open || !animator) return null
 
+  const h3 = isH3(animator)
+  const lengths = h3 ? H3_LENGTHS : LENGTHS
+  // A length the other model offered snaps to the nearest this one has.
+  const secs = lengths.includes(seconds) ? seconds : lengths.reduce((a, b) => (Math.abs(b - seconds) < Math.abs(a - seconds) ? b : a))
   const e = effectiveAnim(anim.p, anim.d)
-  const minutes = animMinutes(e, seconds)
-  const heavy = e.cfg > 1 || e.res > 768 || e.steps > 12
+  const minutes = animMinutes(e, secs, animator)
+  const heavy = e.cfg > 1 || e.res > 768 || e.steps > (h3 ? 20 : 12)
 
   const go = async () => {
     if (busy) return
     setBusy(true)
     setError('')
     try {
-      const id = await animateImage(sourceId, motion, animator, seconds, improve)
+      const id = await animateImage(sourceId, motion, animator, secs, improve)
       const said = motion.trim() || 'gentle natural motion'
       setMotion('')
       onStarted(id, said)
@@ -95,21 +108,23 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
             </div>
           )}
           <span className="text-[13px] text-white/55 leading-snug">
-            Gestures and expressions work best. Jumping, walking and camera moves come out weak.
+            {h3
+              ? 'Bigger moves and camera moves work, and it makes the sound too: say what should be heard.'
+              : 'Gestures and expressions work best. Jumping, walking and camera moves come out weak.'}
           </span>
         </div>
 
         <div className="flex flex-col gap-2">
           <StepHead n={2}>How long?</StepHead>
-          <Choices label="Clip length" value={seconds} onChange={setSeconds}
-            options={LENGTHS.map(n => ({ id: n, label: `${n} s` }))} />
+          <Choices label="Clip length" value={secs} onChange={setSeconds}
+            options={lengths.map(n => ({ id: n, label: `${n} s` }))} />
         </div>
 
         {animators.length > 1 && (
           <div className="flex flex-col gap-2">
             <StepHead>Model</StepHead>
             <Choices label="Animator" value={animator} onChange={setPicked}
-              options={animators.map(id => ({ id, label: id === 'wf:anisora-v3.2' ? 'AniSora' : id.replace(/^wf:/, '') }))} />
+              options={animators.map(id => ({ id, label: animatorLabel(id) }))} />
           </div>
         )}
 
@@ -128,7 +143,7 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
           />
         </div>
 
-        <AnimateSettings anim={anim} />
+        <AnimateSettings anim={anim} h3={h3} />
       </div>
 
       <div className="shrink-0 px-4 pt-2 pb-4 flex flex-col gap-2">
@@ -145,7 +160,7 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
             {busy ? 'Adding it…' : 'Animate it'}
           </span>
           <span className={`text-[13px] mt-0.5 ${heavy ? 'text-amber-300' : 'text-white/65'}`}>
-            {seconds} seconds, no sound · takes about {minutes} min
+            {secs} seconds, {h3 ? 'with sound' : 'no sound'} · takes about {minutes} min
           </span>
         </button>
       </div>
