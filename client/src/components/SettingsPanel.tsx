@@ -8,7 +8,7 @@ import { playSound, playRecordChime } from '../utils/sound'
 import { useVolume, setVolume, getEffectiveGain, type VolumeCategory } from '../hooks/useVolume'
 import { useWakeWordEnabled, setWakeWordEnabled, useWakeWordTranscript, useWakeWordStatus } from '../hooks/useWakeWord'
 import { ASSISTANT_PROFILES, ASSISTANT_ORDER, AVATAR_MODELS, getAvatarModel, setAssistantId, useAssistant, type AssistantId, type AvatarSpec } from '../config/assistant'
-import { useAvatarEnabled, setAvatarEnabled, useAvatarRuntime, useAvatarFps, useAvatarFraming, setAvatarFraming, resetAvatarFraming, useAvatarModelOverride, setAvatarModelId, ZOOM_MIN, ZOOM_MAX, OFFSET_MIN, OFFSET_MAX, type AvatarStatus } from '../hooks/useAvatar'
+import { useAvatarEnabled, setAvatarEnabled, useAvatarRuntime, useAvatarFps, useAvatarFraming, setAvatarFraming, resetAvatarFraming, useAvatarModelOverride, setAvatarModelId, useAvatarQualityChoice, useAvatarQuality, getAvatarQuality, setAvatarQualityChoice, type AvatarQualityChoice, ZOOM_MIN, ZOOM_MAX, OFFSET_MIN, OFFSET_MAX, type AvatarStatus } from '../hooks/useAvatar'
 import { GESTURE_CUES, FACE_CUES, dispatchCue } from '../utils/avatarCues'
 import { useVoicePitch, setVoicePitch, PITCH_MIN, PITCH_MAX } from '../hooks/useVoicePitch'
 import { playVoicePreview } from '../utils/voicePreview'
@@ -426,6 +426,8 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
   // assistants wearing the same face share the same good framing.
   const avatarFraming   = useAvatarFraming(avatarModel.id)
   const avatarFps       = useAvatarFps()
+  const avatarQualityChoice = useAvatarQualityChoice()
+  const avatarQuality       = useAvatarQuality()
   const [previewingId, setPreviewingId] = useState<AssistantId | null>(null)
 
   // Select an assistant AND play a short in-character clip so the user hears the
@@ -1095,6 +1097,39 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
                         Zooming in crops toward the middle of the model, so a full-body
                         character needs a positive vertical position to bring her face
                         back into frame. Try 2.4× and +28%.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Render quality, per device: only a slow screen should pay
+                      for being slow. */}
+                  {avatarEnabled && !avatarIsSphere && avatarSpec.kind === 'vrm' && (
+                    <div className="space-y-2 pt-1">
+                      <span className="text-white/40 text-xs">Quality on this screen</span>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(['auto', 'full', 'light'] as AvatarQualityChoice[]).map(q => (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => setAvatarQualityChoice(q)}
+                            className={`rounded-xl px-3 py-3 text-sm border ${
+                              avatarQualityChoice === q
+                                ? 'bg-cyan-500/20 border-cyan-400/50 text-white'
+                                : 'bg-white/5 border-white/10 text-white/60'
+                            }`}
+                          >
+                            {q === 'auto' ? 'Auto' : q === 'full' ? 'Full' : 'Light'}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-white/40 text-xs leading-relaxed">
+                        {avatarQualityChoice === 'auto'
+                          ? avatarQuality === 'light'
+                            ? 'Auto chose Light here, because this screen has a slow graphics chip.'
+                            : 'Auto chose Full here. It switches to Light only on a slow graphics chip, such as the kiosk’s Raspberry Pi.'
+                          : avatarQualityChoice === 'light'
+                            ? 'Light: no ink outline, smaller textures, 30 frames a second. Saved for this screen only.'
+                            : 'Full: everything on, on this screen only.'}
                       </p>
                     </div>
                   )}
@@ -4472,6 +4507,7 @@ function VTuberPreview({ spec, enabled, zoom, offsetY }: VTuberPreviewProps) {
           ) : spec.kind === 'vrm' ? (
             <AvatarRenderer
               key={spec.model}
+              quality={getAvatarQuality()}
               mode="work"
               voiceListening={false}
               voiceSpeaking={false}

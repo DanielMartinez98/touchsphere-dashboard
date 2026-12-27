@@ -136,6 +136,7 @@ async function openLab(browser) {
   u.searchParams.set('w', W); u.searchParams.set('h', H)
   u.searchParams.set('seed', opt('seed', '1')); u.searchParams.set('zoom', opt('zoom', '0.8'))
   u.searchParams.set('offset', opt('offset', '0'))
+  if (opt('quality', 'full') === 'light') u.searchParams.set('quality', 'light')
   await page.goto(u.href)
   // Polled from here: the page's own timers are stopped.
   const deadline = Date.now() + 120_000
