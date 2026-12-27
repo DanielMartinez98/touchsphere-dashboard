@@ -116,7 +116,7 @@ function buildShots(durations) {
   }
   const seq = list('sequence').map(known)
   if (seq.length) {
-    shots.push({ name: `sequence-${seq.join('-')}`, start: 'idle', seconds: (seq.length - 1) * 0.8 + durations[seq.at(-1)] + 1, events: seq.map((g, i) => ({ t: i * 0.8, gesture: g })) })
+    shots.push({ name: `sequence-${seq.join('-')}`, start: 'idle', seconds: (seq.length - 1) * 0.8 + durations[base(seq.at(-1))] + 1, events: seq.map((g, i) => ({ t: i * 0.8, gesture: g })) })
   }
   return shots
 }
