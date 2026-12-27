@@ -11,7 +11,7 @@ import { Rig } from './rig'
 import { addMissingSprings, weighLongHair } from './springBones'
 import {
   Animator, Gaze, Life, Repertoire, STANCE_IDLE,
-  gestureDuration, gestureNamed, type GazeMode, type LifeClock, type Pose,
+  gestureDuration, gestureNamed, type GazeMode, type LifeClock, type Pose, type Shot,
 } from './motions'
 
 // 3D "VTuber" avatar — the alternative centre visual to the particle sphere.
@@ -66,6 +66,9 @@ interface Props {
   /** Orbit the camera around her, in radians (0 = front). Only the dev lab
    *  (avatar-lab.html) sets it, to film a gesture from the side. */
   viewYaw?: number
+  /** Let the camera move: a framing per state, a shot per gesture, a slight
+   *  drift. Default on; off holds the frame exactly where the sliders put it. */
+  cameraMoves?: boolean
   /** Reports load progress so the caller can fall back to the sphere on error. */
   onStatus?: (status: AvatarStatus, detail?: string) => void
   /** Measured framerate, emitted ~1×/s. Surfaced in Settings to check the Pi. */
@@ -128,6 +131,11 @@ type MorphIndex = Map<string, Array<{ mesh: THREE.Mesh; index: number }>>
 // model kept them through export — the artist's authored morph expressions,
 // which look far more like *her*.
 const FACE_HOLD_S = 4.5
+/** How fast the camera eases (rad/s of a critically damped spring): to a
+ *  gesture's shot in about 0.8 s, home again in about 1.5 s. */
+const CAMERA_SPRING_SHOT = 5.5
+const CAMERA_SPRING_HOME = 3
+const CAMERA_CHANNELS = ['push', 'x', 'y', 'orbit', 'roll'] as const
 const VOWELS = ['aa', 'ih', 'ou', 'ee', 'oh'] as const
 const WINK_HOLD_S = 1.4
 /** How long a face that shuts her eyes may keep them shut. A closed-eye smile
@@ -312,13 +320,14 @@ function eyeClosers(vrm: VRM): Set<string> {
   return out
 }
 
-export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolume, modelUrl, animUrl, motions, zoom, offsetY, trackPointer = true, viewYaw = 0, onStatus, onFps }: Props) {
+export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolume, modelUrl, animUrl, motions, zoom, offsetY, trackPointer = true, viewYaw = 0, cameraMoves = true, onStatus, onFps }: Props) {
   const mountRef       = useRef<HTMLDivElement>(null)
   const modeRef        = useRef(mode)
   const voiceListenRef = useRef(voiceListening)
   const voiceSpeakRef  = useRef(voiceSpeaking)
   const voiceVolRef    = useRef(voiceVolume)
   const zoomRef        = useRef(zoom)
+  const cameraMovesRef = useRef(cameraMoves)
   const offsetYRef     = useRef(offsetY)
   // Callbacks live in refs so a caller passing an inline arrow doesn't tear
   // down and rebuild the whole scene on every render.
@@ -336,6 +345,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
   useEffect(() => { voiceSpeakRef.current  = voiceSpeaking  }, [voiceSpeaking])
   useEffect(() => { voiceVolRef.current    = voiceVolume    }, [voiceVolume])
   useEffect(() => { zoomRef.current        = zoom           }, [zoom])
+  useEffect(() => { cameraMovesRef.current = cameraMoves    }, [cameraMoves])
   useEffect(() => { offsetYRef.current     = offsetY        }, [offsetY])
   useEffect(() => { onStatusRef.current    = onStatus       }, [onStatus])
   useEffect(() => { onFpsRef.current       = onFps          }, [onFps])
@@ -389,6 +399,11 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
 
     // Measured from the loaded model. Until then there's nothing to draw anyway.
     let eyeY = 1.35      // world Y of the eyes
+    // The camera's own motion: where each channel is, how fast it is going,
+    // and where it is headed (see the framing block in the frame loop).
+    const camAt: Required<Shot> = { push: 0, x: 0, y: 0, orbit: 0, roll: 0 }
+    const camVel: Required<Shot> = { push: 0, x: 0, y: 0, orbit: 0, roll: 0 }
+    const camGoal: Required<Shot> = { push: 0, x: 0, y: 0, orbit: 0, roll: 0 }
     let centreY = 1.0    // world Y the camera frames on at zoom 1
     let baseDist = 2.0   // camera distance that fits the whole model at zoom 1
 
@@ -987,12 +1002,38 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       // along Z; offsetY slides the framing up/down. offsetY is a fraction of the
       // visible frame, so it means the same thing here as it does for Live2D even
       // though this camera works in metres.
-      const dist      = baseDist / zoomRef.current
+      //
+      // On top of that the camera has a little life of its own: each state has
+      // a framing (closer while she listens, back at rest), a gesture may ask
+      // for a shot (Gesture.camera), and it breathes very slightly so the frame
+      // is never dead. Each channel eases on a critically damped spring, so a
+      // move starts and stops softly and a cut-in keeps the camera's speed.
+      const want = cameraMovesRef.current ? animator.active?.def.camera?.(animator.active.clock) ?? null : null
+      const statePush = !cameraMovesRef.current ? 0 : listening ? 0.05 : speaking ? 0.025 : isRest ? -0.04 : 0
+      const drift = cameraMovesRef.current ? 1 : 0
+      camGoal.push  = want ? want.push ?? 0 : statePush
+      camGoal.x     = (want?.x ?? 0) + Math.sin(time * 0.11 + 1.3) * 0.004 * drift
+      camGoal.y     = (want?.y ?? 0) + Math.sin(time * 0.17) * 0.003 * drift
+      camGoal.orbit = (want?.orbit ?? 0) + Math.sin(time * 0.07 + 0.6) * 0.012 * drift
+      camGoal.roll  = want?.roll ?? 0
+      {
+        // Exact critically damped step: stable at any frame time.
+        const w = want ? CAMERA_SPRING_SHOT : CAMERA_SPRING_HOME, e = Math.exp(-w * delta)
+        for (const ch of CAMERA_CHANNELS) {
+          const d0 = camAt[ch] - camGoal[ch], v0 = camVel[ch]
+          const c2 = v0 + w * d0
+          camAt[ch]  = camGoal[ch] + (d0 + c2 * delta) * e
+          camVel[ch] = (v0 - c2 * w * delta) * e
+        }
+      }
+      const dist      = (baseDist / zoomRef.current) * (1 - camAt.push)
       const visibleH  = 2 * dist * Math.tan((camera.fov * Math.PI) / 360)
-      const shift     = offsetYRef.current * visibleH
-      const yaw       = viewYawRef.current   // 0 on the dashboard: sin 0, cos 1
-      camera.position.set(Math.sin(yaw) * dist, centreY + shift, Math.cos(yaw) * dist)
-      camera.lookAt(0, centreY + shift, 0)
+      const shift     = (offsetYRef.current + camAt.y) * visibleH
+      const yaw       = viewYawRef.current + camAt.orbit   // 0 on the dashboard: sin 0, cos 1
+      const slide     = camAt.x * visibleH
+      camera.position.set(Math.sin(yaw) * dist + Math.cos(yaw) * slide, centreY + shift, Math.cos(yaw) * dist - Math.sin(yaw) * slide)
+      camera.lookAt(Math.cos(yaw) * slide, centreY + shift, -Math.sin(yaw) * slide)
+      if (camAt.roll) camera.rotateZ(camAt.roll)
 
       // The rim carries the same state colours as the sphere, and pulses with
       // the mic level so a quiet room looks quiet.

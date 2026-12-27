@@ -462,6 +462,21 @@ export interface Gesture {
   leek?: (c: GestureClock) => number
   /** Which hand holds it. Default her right; mirrored() swaps it. */
   leekHand?: 'l' | 'r'
+  /** Where the camera wants to be while this plays (see Shot); null hands it
+   *  back to the state's own framing. The avatar eases toward it on a spring,
+   *  so return the destination, not a path. Keep moves small: the camera
+   *  supports the gesture, it does not perform one. */
+  camera?: (c: GestureClock) => Shot | null
+}
+/** A camera placement, as offsets from the framing the user chose. `push` is
+ *  the share of the distance closed (0.1 = a tenth closer, negative pulls
+ *  back); `x` and `y` slide the frame, in frame heights (+x toward her left,
+ *  screen right; +y up); `orbit` swings the camera round her and `roll` tips
+ *  the horizon, in radians. */
+export interface Shot { push?: number; x?: number; y?: number; orbit?: number; roll?: number }
+/** A shot held while the gesture is on stage and let go as it retracts. */
+export function during(shot: Shot): (c: GestureClock) => Shot | null {
+  return (c) => (c.w > 0.35 ? shot : null)
 }
 export type Vowel = 'aa' | 'ih' | 'ou' | 'ee' | 'oh'
 
@@ -500,8 +515,9 @@ const mirrors = new WeakMap<Gesture, Gesture>()
 export function mirrored(g: Gesture): Gesture {
   let m = mirrors.get(g)
   if (!m) {
-    const { gaze, eyes } = g
+    const { gaze, eyes, camera } = g
     const look: [number, number] = [0, 0], lids: [number, number] = [0, 0]
+    const shot: Shot = {}
     m = {
       ...g,
       antic: typeof g.antic === 'object' && g.antic.pose ? { ...g.antic, pose: mirrorPose(g.antic.pose) } : g.antic,
@@ -510,6 +526,12 @@ export function mirrored(g: Gesture): Gesture {
       add: mirrorFn(g.add),
       direct: mirrorFn(g.direct),
       leekHand: g.leek ? (g.leekHand === 'l' ? 'r' : 'l') : undefined,
+      camera: camera && ((c) => {
+        const at = camera(c); if (!at) return null
+        shot.push = at.push; shot.y = at.y; shot.x = at.x === undefined ? undefined : -at.x
+        shot.orbit = at.orbit === undefined ? undefined : -at.orbit; shot.roll = at.roll === undefined ? undefined : -at.roll
+        return shot
+      }),
       gaze: gaze && ((c) => { const at = gaze(c); if (!at) return null; look[0] = -at[0]; look[1] = at[1]; return look }),
       eyes: eyes && ((c) => { const e = eyes(c); if (typeof e === 'number') return e; lids[0] = e[1]; lids[1] = e[0]; return lids }),
     }

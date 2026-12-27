@@ -19,7 +19,7 @@ export function gestureNamed(name: string): Gesture | undefined {
   return base && mirrored(base)
 }
 
-export { Animator, gestureDuration, pick, type Gesture, type Pose } from './engine'
+export { Animator, gestureDuration, pick, type Gesture, type Pose, type Shot } from './engine'
 export { Gaze, type GazeMode } from './gaze'
 export { Life, STANCE_IDLE, STANCE_LISTEN, STANCE_REST, STANCE_SPEAK, type LifeClock, type LifeMode } from './stances'
 export { IDLE_ACTIONS, REST_ACTIONS, TALK_ACTIONS, Repertoire } from './flourishes'

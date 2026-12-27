@@ -14,7 +14,9 @@ import { join } from 'node:path'
 
 const FPS = 30
 const SETTLE_S = 1.5
-const VIEWS = { front: 0, three: 0.6, side: 1.5708, back: Math.PI }
+// cam is the dashboard's own camera, left where the avatar put it: the view
+// that shows a gesture's camera move.
+const VIEWS = { front: 0, three: 0.6, side: 1.5708, back: Math.PI, cam: null }
 
 // ── Arguments ────────────────────────────────────────────────────────────────
 const argv = process.argv.slice(2)
