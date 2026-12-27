@@ -96,12 +96,14 @@ const STATES = {
 // filmed frame; the settle before it is not filmed.
 function buildShots(durations) {
   const shots = []
-  const known = (g) => { if (!(g in durations)) { console.error(`No gesture "${g}". Have: ${Object.keys(durations).join(', ')}`); process.exit(1) } return g }
+  // A name plus L is the same gesture on the other hand (gestureNamed()).
+  const base = (g) => (g in durations || !g.endsWith('L') ? g : g.slice(0, -1))
+  const known = (g) => { if (!(base(g) in durations)) { console.error(`No gesture "${g}". Have: ${Object.keys(durations).join(', ')}`); process.exit(1) } return g }
   const gestures = flag('all-gestures') ? Object.keys(durations) : list('gesture').map(known)
   for (const g of gestures) {
     const start = opt('in', 'idle')
     if (!STATES[start]) { console.error(`No state "${start}".`); process.exit(1) }
-    shots.push({ name: `gesture-${g}`, start, seconds: durations[g] + 1, events: [{ t: 0, gesture: g }] })
+    shots.push({ name: `gesture-${g}`, start, seconds: durations[base(g)] + 1, events: [{ t: 0, gesture: g }] })
   }
   for (const s of list('state')) {
     if (!STATES[s]) { console.error(`No state "${s}". Use ${Object.keys(STATES).join(', ')}.`); process.exit(1) }

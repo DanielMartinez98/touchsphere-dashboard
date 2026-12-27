@@ -728,7 +728,10 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
           else if (gestureQueue.length < 2) gestureQueue.push(cue.name)
         }
       } else if (PRESET_FOR[cue.name] || ARTIST_FOR[cue.name]) {
-        cueFace = { name: cue.name, until: time + (cue.name === 'wink' ? WINK_HOLD_S : FACE_HOLD_S), closedUntil: time + CLOSED_FACE_S }
+        // A smirk is half-lidded by design (Smile2 lowers the lids, so it
+        // measures as an eye closer): it keeps its lids for the whole hold.
+        const until = time + (cue.name === 'wink' ? WINK_HOLD_S : FACE_HOLD_S)
+        cueFace = { name: cue.name, until, closedUntil: cue.name === 'smug' ? until : time + CLOSED_FACE_S }
         facePinned = true
       }
     })
