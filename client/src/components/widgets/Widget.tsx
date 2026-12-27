@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { useRipple } from '../../hooks/useRipple'
 import type { WidgetPosition } from '../../types'
+import { GLASS, glassStyle } from './glass'
 
 interface WidgetProps {
   position: WidgetPosition
@@ -30,14 +31,22 @@ interface WidgetProps {
   badge?: React.ReactNode
 }
 
-// Corners are offset by the safe-area insets so a notched phone doesn't put the
-// top pills under the notch or the bottom pills under the home indicator.
-// env() resolves to 0 everywhere else, so the 720x1280 kiosk is untouched.
+// Where each card floats (2026-12-27, the modern layout). Phones keep the
+// safe-area offsets (their corners are drawn by the companion layout, so these
+// rarely show). From `sm` the cards float 12px in from the edges, 20px on a
+// computer, instead of sitting flush against them.
+//
+// A portrait screen (the 720x1280 kiosk, an iPad held upright) is laid out as
+// rows rather than corners: the hub is a full-width header, the two top cards
+// are a row under it (170px = 12 + the 148px header + 10), and the two bottom
+// cards are a row over the dock (96px = 12 + the 74px dock + 10). Each card is
+// half the width less the gutters, so the kiosk's cards are 343px wide where
+// the corners were 230, and an answer gets a line it used to wrap onto three.
 const positionClasses: Record<WidgetPosition, string> = {
-  'top-left':     'top-[env(safe-area-inset-top)] left-[env(safe-area-inset-left)]',
-  'top-right':    'top-[env(safe-area-inset-top)] right-[env(safe-area-inset-right)]',
-  'bottom-left':  'bottom-[env(safe-area-inset-bottom)] left-[env(safe-area-inset-left)]',
-  'bottom-right': 'bottom-[env(safe-area-inset-bottom)] right-[env(safe-area-inset-right)]',
+  'top-left':     'top-[env(safe-area-inset-top)] left-[env(safe-area-inset-left)] sm:top-3 sm:left-3 sm:portrait:top-[170px] xl:landscape:top-5 xl:landscape:left-5',
+  'top-right':    'top-[env(safe-area-inset-top)] right-[env(safe-area-inset-right)] sm:top-3 sm:right-3 sm:portrait:top-[170px] xl:landscape:top-5 xl:landscape:right-5',
+  'bottom-left':  'bottom-[env(safe-area-inset-bottom)] left-[env(safe-area-inset-left)] sm:bottom-3 sm:left-3 sm:portrait:bottom-[96px] xl:landscape:bottom-5 xl:landscape:left-5',
+  'bottom-right': 'bottom-[env(safe-area-inset-bottom)] right-[env(safe-area-inset-right)] sm:bottom-3 sm:right-3 sm:portrait:bottom-[96px] xl:landscape:bottom-5 xl:landscape:right-5',
   'top-center':   'top-[env(safe-area-inset-top)] left-1/2 -translate-x-1/2',
 }
 
@@ -50,7 +59,6 @@ const expandOrigin: Record<WidgetPosition, string> = {
 }
 
 export default function Widget({ position, collapsed, expanded, isOpen, onToggle, accent, pill = true, title, icon, badge }: WidgetProps) {
-  const right = position === 'top-right' || position === 'bottom-right'
   const top = position.startsWith('top')
   // Swipe-down-to-close: the drag is initiated only from the grab handle at the
   // top of the overlay so it never fights with scrolling content below.
@@ -93,34 +101,30 @@ export default function Widget({ position, collapsed, expanded, isOpen, onToggle
         onClick={onToggle}
         onPointerDown={onPointerDown}
         className={`
-          relative flex flex-col gap-1.5 p-3.5 sm:p-4 xl:p-5
+          relative overflow-hidden flex flex-col items-start text-left gap-2 p-3.5 sm:p-4 xl:p-5
           min-w-[30vw] max-w-[34vw]
+          sm:min-w-0 sm:max-w-none
           ${top
-            ? 'sm:min-w-0 sm:max-w-none sm:w-[230px] sm:min-h-[112px] xl:w-[300px] xl:min-h-[124px]'
-            : 'sm:min-w-0 sm:max-w-none sm:w-[250px] sm:min-h-[128px] xl:w-[320px] xl:min-h-[140px]'}
-          bg-black/60 backdrop-blur-md border border-hairline
-          rounded-3xl cursor-pointer active:scale-95
-          transition-colors hover:bg-white/10
-          ${right ? 'items-end text-right' : 'items-start text-left'}
-          ${top ? 'rounded-t-none' : 'rounded-b-none'}
-          ${position.endsWith('right') ? 'rounded-r-none' : position.endsWith('left') ? 'rounded-l-none' : ''}
+            ? 'sm:w-[240px] sm:min-h-[120px] xl:landscape:w-[320px] xl:landscape:min-h-[132px]'
+            : 'sm:w-[260px] sm:min-h-[132px] xl:landscape:w-[340px] xl:landscape:min-h-[144px]'}
+          sm:portrait:w-[calc(50vw-17px)] ${top ? 'sm:portrait:min-h-[160px]' : 'sm:portrait:min-h-[168px]'}
+          ${GLASS} rounded-[28px] cursor-pointer
+          transition-colors hover:brightness-125
         `}
-        style={{
-          // Hairline accent edge + one soft halo — calmer than a full neon bloom
-          // but keeps each corner's colour identity.
-          borderColor: accent ? `${accent}59` : undefined,
-          boxShadow: accent
-            ? `0 0 24px 0 ${accent}40, inset 0 0 16px ${accent}14`
-            : undefined,
-        }}
-        whileTap={{ scale: 0.95 }}
+        style={glassStyle(accent)}
+        whileTap={{ scale: 0.96 }}
       >
         {rippleLayer}
         {title && (
-          <span className={`flex items-center gap-2 w-full min-h-[24px] ${right ? 'flex-row-reverse' : ''}`}>
-            {icon && <span className="shrink-0 flex" style={{ color: accent }} aria-hidden>{icon}</span>}
-            <span className="text-[14px] font-semibold uppercase tracking-[0.12em] leading-none" style={{ color: accent ? `${accent}e6` : undefined }}>{title}</span>
-            {badge && <span className={`${right ? 'mr-auto' : 'ml-auto'} flex items-center gap-2`}>{badge}</span>}
+          <span className="flex items-center gap-2.5 w-full min-h-[32px]">
+            {icon && (
+              <span className="shrink-0 w-8 h-8 rounded-xl flex items-center justify-center"
+                    style={{ color: accent, background: accent ? `${accent}26` : undefined }} aria-hidden>
+                {icon}
+              </span>
+            )}
+            <span className="text-[16px] font-semibold leading-none text-white/90">{title}</span>
+            {badge && <span className="ml-auto flex items-center gap-2">{badge}</span>}
           </span>
         )}
         {collapsed}

@@ -20,6 +20,8 @@ import { Fragment } from 'react'
 import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail, Asterisk, ChevronRight } from 'lucide-react'
 import { TouchInput } from './TouchInput'
 import { TodayCard } from './widgets/TimeWidget/TodayCard'
+import { glassStyle } from './widgets/glass'
+import { useClock } from '../hooks/useClock'
 import type { AppMode } from '../hooks/useAppMode'
 import { openPlexPlayer, plexApi, plexImg, type PlexItem, type PlexStatus } from '../hooks/usePlex'
 import { onServerEvent } from '../hooks/useServerEvents'
@@ -43,12 +45,13 @@ export interface CornerTile {
   badge?: React.ReactNode
 }
 
-/** The one section heading on the home screen: 14px caps, in the section's colour. */
+/** The one section heading on the home screen: 18px, white, a dot in the section's colour. */
 function SectionHead({ children, colour, aside }: { children: React.ReactNode; colour?: string; aside?: React.ReactNode }) {
   return (
-    <h3 className="text-[14px] uppercase tracking-widest font-semibold mb-2 flex items-baseline gap-3" style={{ color: colour ?? 'rgba(255,255,255,0.55)' }}>
+    <h3 className="text-[18px] font-bold text-white mb-2.5 flex items-center gap-2.5">
+      <span aria-hidden className="w-2 h-2 rounded-full shrink-0" style={{ background: colour ?? 'rgba(255,255,255,0.4)' }} />
       {children}
-      {aside && <span className="ml-auto normal-case tracking-normal font-normal text-white/50 text-[14px]">{aside}</span>}
+      {aside && <span className="ml-auto font-normal text-white/50 text-[14px]">{aside}</span>}
     </h3>
   )
 }
@@ -61,6 +64,11 @@ export interface NowPlaying {
   durationMs: number
   at: number
   thumb?: string
+}
+
+function greeting(d: Date): string {
+  const h = d.getHours()
+  return h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'
 }
 
 function useOnline(): boolean {
@@ -129,6 +137,7 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
 }) {
   const [typed, setTyped] = useState('')
   const online = useOnline()
+  const clock = useClock()
   const { now, kiosks, refresh } = useKioskNow()
   const [queued, setQueued] = useState<number>(0)
   const [busy, setBusy] = useState<string | null>(null)
@@ -198,43 +207,50 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
     // the sphere behind it; only the header and the tab bar stay solid.
     <div className={`absolute inset-0 flex flex-col text-white ${agent ? 'bg-transparent pointer-events-none' : 'bg-black'}`}
          style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}>
-      {/* Header */}
-      <div className="flex items-center gap-3 px-5 pt-4 pb-3 pointer-events-auto">
-        <div className="min-w-0">
-          <span className="text-base font-semibold block leading-tight">TouchSphere</span>
-          <span className="flex items-center gap-1.5 text-[13px] text-white/50 leading-tight">
+      {/* Header: two rows. The greeting with Settings beside it, then whether
+          the wall is there with the kiosk's mode switch. One row held all four
+          and the greeting broke onto two lines on a 390px phone. */}
+      <div className="flex flex-col gap-2 px-5 pt-4 pb-3 pointer-events-auto">
+        <div className="flex items-center gap-3">
+          {/* A greeting rather than the product's name: the name is on the
+              icon that opened this, and the greeting says the screen is about
+              today. */}
+          <span className="min-w-0 truncate text-[28px] font-bold leading-tight tracking-tight">{greeting(clock)}</span>
+          {/* Settings moved here from the tab bar when Agents took a tab. */}
+          <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('ts:open-settings'))} aria-label="Settings"
+            className="ml-auto shrink-0 w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center text-white/70 active:scale-90">
+            <Settings size={18} />
+          </button>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="min-w-0 flex items-center gap-1.5 text-[13px] text-white/50 leading-tight">
             {!online
               ? <><WifiOff size={13} className="text-amber-300" /><span className="text-amber-200/80">Offline · last fetched</span></>
               : kiosks > 0
-                ? <><Radio size={13} className="text-emerald-300" />kiosk connected</>
-                : <><Radio size={13} className="text-white/30" />no kiosk online</>}
+                ? <><Radio size={13} className="text-emerald-300" />Kiosk connected</>
+                : <><Radio size={13} className="text-white/30" />No kiosk online</>}
           </span>
-        </div>
-        {/* The kiosk's mode. Work and Rest are one shared setting, so this
-            switches the wall as well as this screen's colours. Locked is not
-            offered from here: unlocking wants the PIN, on the kiosk. */}
-        <div className="ml-auto shrink-0 flex items-center gap-2">
-          {/* Settings moved here from the tab bar when Agents took a tab. */}
-          <button type="button" onClick={() => window.dispatchEvent(new CustomEvent('ts:open-settings'))} aria-label="Settings"
-            className="w-10 h-10 rounded-full bg-white/5 border border-hairline flex items-center justify-center text-white/70 active:scale-90">
-            <Settings size={18} />
-          </button>
-          {mode === 'locked' ? (
-            <span className="h-10 px-3 rounded-full bg-white/5 border border-hairline flex items-center gap-1.5 text-[12px] text-white/50">
-              <Lock size={13} />Kiosk locked
-            </span>
-          ) : (
-            <div role="radiogroup" aria-label="Mode" className="h-10 p-1 rounded-full bg-white/5 border border-hairline flex">
-              <button type="button" role="radio" aria-checked={mode === 'work'} onClick={() => { if (mode !== 'work') setMode('work') }}
-                className={`h-8 px-3 rounded-full text-[12px] font-semibold flex items-center gap-1.5 transition ${mode === 'work' ? 'bg-cyan-500/30 text-cyan-100' : 'text-white/45'}`}>
-                <Briefcase size={13} />Work
-              </button>
-              <button type="button" role="radio" aria-checked={mode === 'rest'} onClick={() => { if (mode !== 'rest') setMode('rest') }}
-                className={`h-8 px-3 rounded-full text-[12px] font-semibold flex items-center gap-1.5 transition ${mode === 'rest' ? 'bg-violet-500/30 text-violet-100' : 'text-white/45'}`}>
-                <Moon size={13} />Rest
-              </button>
-            </div>
-          )}
+          {/* The kiosk's mode. Work and Rest are one shared setting, so this
+              switches the wall as well as this screen's colours. Locked is not
+              offered from here: unlocking wants the PIN, on the kiosk. */}
+          <div className="ml-auto shrink-0">
+            {mode === 'locked' ? (
+              <span className="h-10 px-3 rounded-full bg-white/5 border border-white/10 flex items-center gap-1.5 text-[13px] text-white/50">
+                <Lock size={14} />Kiosk locked
+              </span>
+            ) : (
+              <div role="radiogroup" aria-label="Mode" className="h-10 p-1 rounded-full bg-white/5 border border-white/10 flex">
+                <button type="button" role="radio" aria-checked={mode === 'work'} onClick={() => { if (mode !== 'work') setMode('work') }}
+                  className={`h-8 px-3.5 rounded-full text-[13px] font-semibold flex items-center gap-1.5 transition ${mode === 'work' ? 'bg-cyan-500/30 text-cyan-100' : 'text-white/45'}`}>
+                  <Briefcase size={14} />Work
+                </button>
+                <button type="button" role="radio" aria-checked={mode === 'rest'} onClick={() => { if (mode !== 'rest') setMode('rest') }}
+                  className={`h-8 px-3.5 rounded-full text-[13px] font-semibold flex items-center gap-1.5 transition ${mode === 'rest' ? 'bg-violet-500/30 text-violet-100' : 'text-white/45'}`}>
+                  <Moon size={14} />Rest
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -283,9 +299,9 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
           <section>
             <SectionHead colour={AGENTS_ACCENT} aside={summary(agents.view, agents.offline).head}>Claude</SectionHead>
             <button type="button" onClick={() => setOpen('agents')}
-              className="w-full text-left rounded-2xl border p-4 flex flex-col gap-3 active:scale-[0.99] transition"
+              className="w-full text-left rounded-[24px] border p-4 flex flex-col gap-3 active:scale-[0.99] transition"
               style={waiting.length && !agents.offline
-                ? { borderColor: `${AGENTS_ACCENT}99`, background: `${AGENTS_ACCENT}14`, boxShadow: `0 0 20px ${AGENTS_ACCENT}26` }
+                ? glassStyle(AGENTS_ACCENT)
                 : { borderColor: 'rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.05)' }}>
               {agents.offline ? (
                 // What it last said is not what is true now, so none of it is shown.
@@ -338,11 +354,11 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
             <div className="grid grid-cols-2 gap-3">
               {tiles.map((t, i) => (
                 <button key={t.id} type="button" onClick={() => setOpen(t.id)}
-                  className={`${tiles.length % 2 === 1 && i === tiles.length - 1 ? 'col-span-2' : ''} min-w-0 text-left rounded-2xl border p-3.5 flex flex-col items-start gap-1.5 active:scale-[0.98] transition`}
-                  style={{ borderColor: `${t.accent}40`, background: `${t.accent}0d` }}>
-                  <span className="flex items-center gap-2 w-full min-h-[24px]">
-                    <span className="shrink-0 flex" style={{ color: t.accent }} aria-hidden>{t.icon}</span>
-                    <span className="text-[14px] font-semibold uppercase tracking-[0.12em] leading-none" style={{ color: `${t.accent}e6` }}>{t.title}</span>
+                  className={`${tiles.length % 2 === 1 && i === tiles.length - 1 ? 'col-span-2' : ''} min-w-0 text-left rounded-[24px] border p-3.5 flex flex-col items-start gap-2 active:scale-[0.98] transition`}
+                  style={glassStyle(t.accent)}>
+                  <span className="flex items-center gap-2.5 w-full min-h-[32px]">
+                    <span className="shrink-0 w-8 h-8 rounded-xl flex items-center justify-center" style={{ color: t.accent, background: `${t.accent}26` }} aria-hidden>{t.icon}</span>
+                    <span className="text-[16px] font-semibold leading-none text-white/90">{t.title}</span>
                     {t.badge && <span className="ml-auto flex items-center gap-2">{t.badge}</span>}
                   </span>
                   {t.body}
@@ -357,7 +373,7 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
         {(live || kiosks > 0) && (
         <section>
           <SectionHead>On the kiosk</SectionHead>
-          <div className="rounded-2xl bg-white/5 border border-hairline p-4">
+          <div className="rounded-[24px] bg-white/5 border border-white/10 p-4">
             {live ? (
               <>
                 <div className="flex items-center gap-3">
@@ -399,7 +415,7 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
         {rest && plexOk && next && (
           <section>
             <SectionHead colour="#e5a00d">Continue watching</SectionHead>
-            <div className="rounded-2xl bg-white/5 border border-hairline p-3 flex items-center gap-3">
+            <div className="rounded-[24px] bg-white/5 border border-white/10 p-3 flex items-center gap-3">
               <div className="w-12 h-[72px] rounded-lg overflow-hidden bg-white/5 shrink-0">
                 {plexImg(next.thumb ?? next.grandparentThumb, 96) && <img src={plexImg(next.thumb ?? next.grandparentThumb, 96) ?? ''} alt="" className="w-full h-full object-cover" />}
               </div>
@@ -432,7 +448,7 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
       )}
 
       {/* Tab bar: Agents and Mail/Plex, the assistant, Apps/Draw and Tasks/List. */}
-      <div className="shrink-0 border-t border-hairline bg-black/90 px-2 pt-2 pb-1 flex items-end pointer-events-auto">
+      <div className="shrink-0 border-t border-white/10 bg-black/70 backdrop-blur-xl px-2 pt-2 pb-1 flex items-end pointer-events-auto">
         {TABS.map((t, i) => (
           <Fragment key={t.id}>
             {i === 2 && (

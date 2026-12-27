@@ -12,6 +12,7 @@ import { useClock } from '../../../hooks/useClock'
 import { useCalendar } from '../../../hooks/useCalendar'
 import { useWeather } from '../../../hooks/useWeather'
 import { TIME_ACCENT } from './prefs'
+import { glassStyle } from '../glass'
 
 export function TodayCard({ onOpen, timersRunning = 0 }: { onOpen: () => void; timersRunning?: number }) {
   const now = useClock()
@@ -20,20 +21,13 @@ export function TodayCard({ onOpen, timersRunning = 0 }: { onOpen: () => void; t
   const next = events.find(e => new Date(e.end) > now)
 
   return (
+    // No "Today" heading: the greeting above it already says what this is.
     <section>
-      <h3 className="text-[14px] uppercase tracking-widest font-semibold mb-2" style={{ color: TIME_ACCENT }}>Today</h3>
       <button type="button" onClick={onOpen}
-        className="w-full text-left rounded-2xl border p-4 flex items-center gap-3 active:scale-[0.99] transition"
-        style={{ borderColor: `${TIME_ACCENT}40`, background: `${TIME_ACCENT}0d` }}>
-        <span className="min-w-0 flex-1 flex flex-col gap-1">
-          <span className="flex items-baseline gap-2 flex-wrap">
-            <span className="text-[17px] font-semibold">{now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</span>
-            {weather && (
-              <span className="text-[15px] text-white/70">
-                {Math.round(weather.temp)}° <span className="capitalize">{weather.description}</span>
-              </span>
-            )}
-          </span>
+        className="w-full text-left rounded-[24px] border p-4 flex items-center gap-4 active:scale-[0.99] transition"
+        style={glassStyle(TIME_ACCENT)}>
+        <span className="min-w-0 flex-1 flex flex-col gap-1.5">
+          <span className="text-[19px] font-semibold leading-tight">{now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}</span>
           <span className="flex items-center gap-1.5 text-[15px] min-w-0">
             <CalendarDays size={15} className="text-yellow-300/80 shrink-0" />
             {error ? (
@@ -52,7 +46,16 @@ export function TodayCard({ onOpen, timersRunning = 0 }: { onOpen: () => void; t
             </span>
           )}
         </span>
-        <ChevronRight size={20} className="text-white/40 shrink-0" />
+        {/* The temperature as the card's one big number, the way a phone's
+            own weather widget shows it, with the sky under it. */}
+        {weather ? (
+          <span className="shrink-0 flex flex-col items-end">
+            <span className="text-[34px] font-bold font-display leading-none tabular-nums">{Math.round(weather.temp)}°</span>
+            <span className="text-[13px] text-white/60 capitalize max-w-[110px] truncate">{weather.description}</span>
+          </span>
+        ) : (
+          <ChevronRight size={20} className="text-white/40 shrink-0" />
+        )}
       </button>
     </section>
   )

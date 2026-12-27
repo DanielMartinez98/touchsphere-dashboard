@@ -99,7 +99,7 @@ export function VoiceInterface({ voice, typing = false }: Props) {
 
       {/* ── Error toast (mic blocked / not secure) ── */}
       {error && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 sm:portrait:bottom-[184px] z-40 w-[min(88vw,500px)] pointer-events-none">
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 sm:portrait:bottom-[276px] z-40 w-[min(88vw,500px)] pointer-events-none">
           <div className="bg-red-500/20 backdrop-blur-md rounded-2xl px-5 py-3 border border-red-500/40 w-full flex items-center gap-3">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-red-300 flex-shrink-0">
               <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
@@ -113,7 +113,7 @@ export function VoiceInterface({ voice, typing = false }: Props) {
 
       {/* ── Text overlay (transcript + reply) ── */}
       {(transcript || reply || isTranscribing || isThinking) && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 sm:portrait:bottom-[184px] z-30 w-[min(88vw,500px)] flex flex-col items-center gap-3 pointer-events-none">
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 sm:portrait:bottom-[276px] z-30 w-[min(88vw,500px)] flex flex-col items-center gap-3 pointer-events-none">
           {/* Transcript from /api/stt (the local Whisper, or ElevenLabs Scribe
               behind it) — distinct violet color so it reads as "what you said"
               vs. the amber AI reply below. */}
@@ -177,7 +177,7 @@ export function VoiceInterface({ voice, typing = false }: Props) {
              it. Sits in the same slot as the speaking "Stop" button, which is
              never on screen at the same time. ── */}
       {isListening && (
-        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 sm:portrait:bottom-[184px] z-30 flex justify-center">
+        <div className="absolute left-1/2 -translate-x-1/2 bottom-28 sm:portrait:bottom-[276px] z-30 flex justify-center">
           <button
             type="button"
             onClick={cancelListening}

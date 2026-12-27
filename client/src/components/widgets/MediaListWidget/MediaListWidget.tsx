@@ -18,9 +18,11 @@ export function MediaCollapsed({ nextItem, guide }: Props) {
         <div className="flex items-center gap-2.5 w-full text-left">
           <MediaCover item={nextItem} className="w-[42px] h-[63px] rounded-lg" />
           <div className="flex-1 min-w-0 flex flex-col gap-1">
-            <MediaTypeIcon type={nextItem.type} className="text-lg text-white/80" />
-            <span className="block text-[15px] font-semibold text-white leading-tight truncate w-full">
-              {nextItem.title}
+            <span className="flex items-center gap-1.5 w-full min-w-0">
+              <MediaTypeIcon type={nextItem.type} className="shrink-0 text-base text-white/70" />
+              <span className="text-[16px] font-semibold text-white leading-tight truncate">
+                {nextItem.title}
+              </span>
             </span>
             {/* Guide progress on the pill: for a game you're partway through,
                 "how far am I" is the one number worth surfacing uncollapsed. */}

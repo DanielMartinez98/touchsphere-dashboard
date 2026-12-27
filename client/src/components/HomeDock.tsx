@@ -18,7 +18,7 @@ export const OPEN_TYPING = 'ts:open-typing'
 export function HomeDock() {
   const muted = useMuted()
   return (
-    <div className="absolute bottom-[calc(0.5rem+env(safe-area-inset-bottom))] sm:bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-end gap-1 p-1 rounded-[28px] bg-black/55 backdrop-blur-md border border-hairline shadow-lg">
+    <div className="absolute bottom-[calc(0.5rem+env(safe-area-inset-bottom))] sm:bottom-3 xl:landscape:bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-end gap-1 p-1 rounded-[28px] bg-black/55 backdrop-blur-xl border border-white/10 shadow-[0_18px_40px_-18px_rgba(0,0,0,0.9)]">
       <DockButton label="Settings" onClick={() => window.dispatchEvent(new CustomEvent('ts:open-settings'))}>
         <Settings size={24} />
       </DockButton>
@@ -52,7 +52,7 @@ function DockButton({ label, aria, onClick, pressed, danger, children }: {
       aria-label={aria ?? label}
       aria-pressed={pressed}
       className={`relative overflow-hidden w-[54px] sm:w-[60px] h-[58px] sm:h-[64px] rounded-[24px] flex flex-col items-center justify-center gap-0.5 active:scale-90 transition ${
-        danger ? 'bg-red-500/25 text-red-200 border border-red-400/60' : 'text-white/75 border border-transparent'}`}
+        danger ? 'bg-red-500/25 text-red-200 border border-red-400/60' : 'text-white/80 border border-transparent active:bg-white/10'}`}
     >
       {rippleLayer}
       {children}
