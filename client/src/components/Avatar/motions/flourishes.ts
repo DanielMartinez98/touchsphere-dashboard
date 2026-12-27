@@ -30,6 +30,11 @@ const PALM_UP = { th: 0.05, ix: 0.04, md: 0.1, rg: 0.18, lt: 0.26, sp: 0.55, vee
 
 const HUM: [Vowel, number] = ['ou', 0], YAWN: [Vowel, number] = ['aa', 0]
 
+/** The leek flourish's clock, seconds after the hand is behind her back: how
+ *  long it stays there, when the leek is up, when it starts down, when it is
+ *  hidden again. */
+const LEEK_HIDE = 0.18, LEEK_UP = 0.75, LEEK_DOWN = 2.85, LEEK_AWAY = 3.45
+
 export const FLOURISHES: Record<string, Gesture> = {
   // ══ Idle ══════════════════════════════════════════════════════════════════
 
@@ -246,6 +251,36 @@ export const FLOURISHES: Record<string, Gesture> = {
     },
   },
 
+  // The leek. It comes out from behind her back (it appears rather than being
+  // picked up, so it appears where the hand is hidden), goes up beside her
+  // head and she beats time with it from the elbow, the wrist trailing; then
+  // back behind her and away. Only on a model that has the prop.
+  leek: {
+    antic: 0.14, retract: 0.7, handSpeed: 4.5, lag: { head: 0.1 },
+    face: (c) => (c.hold > LEEK_UP - 0.2 && c.hold < LEEK_DOWN ? 'happy' : null),
+    keys: [
+      { t: 0.5, hold: LEEK_HIDE, via: { r: SIDE_VIA.r }, pose: {
+        ...R({ hx: -0.07, hy: -0.8, hz: -0.27, px: 0.6, py: -0.3, pz: 0.3, fx: 0.15, tw: 0.4, ...HAND.HOLD, touch: 1 }),
+        chY: -0.05, hdY: 0.06 } },
+      { t: LEEK_UP - LEEK_HIDE, hold: LEEK_DOWN - LEEK_UP, ease: 'out', via: { r: SIDE_VIA.r }, pose: {
+        ...R({ hx: 0.52, hy: 0.16, hz: 0.3, px: 0.9, py: -0.6, pz: -0.1, tw: -0.5, ...HAND.HOLD }),
+        hdR: -0.1, nkR: -0.03, chR: 0.04, chY: 0.05, rsh: 0.03, wt: -0.35, hpR: -0.02 } },
+      { t: LEEK_AWAY - LEEK_DOWN, hold: 0.12, via: { r: SIDE_VIA.r }, pose: {
+        ...R({ hx: -0.07, hy: -0.8, hz: -0.27, px: 0.6, py: -0.3, pz: 0.3, fx: 0.15, tw: 0.4, ...HAND.HOLD, touch: 1 }) } },
+    ],
+    retractVia: { r: SIDE_VIA.r },
+    leek: (c) => smooth(clamp01(c.hold / 0.1)) * (1 - smooth(clamp01((c.hold - LEEK_AWAY) / 0.1))),
+    gaze: (c) => (c.hold > LEEK_UP - 0.35 && c.hold < LEEK_UP + 0.5 ? [-0.3, 0.12] : null),
+    add(c, o) {
+      // The beat: down on the count, the forearm leading and the wrist a
+      // quarter cycle behind, her weight bobbing with it.
+      const k = env(c.hold - LEEK_UP - 0.1, 0.2, LEEK_DOWN - LEEK_UP - 0.65, 0.3) * c.w
+      const ph = (c.hold - LEEK_UP) * Math.PI * 2 * 2
+      add(o, 'rhy', Math.sin(ph) * 0.11 * k); add(o, 'rfx', Math.sin(ph - 1.4) * 0.28 * k)
+      add(o, 'hpH', -Math.abs(Math.sin(ph / 2)) * 0.006 * k); add(o, 'hdR', Math.sin(ph / 2) * 0.03 * k)
+    },
+  },
+
   // ══ While she talks ═══════════════════════════════════════════════════════
   // Each starts from the speaking stance, prepares, lands its stroke on a
   // stressed syllable, holds through the phrase and returns.
@@ -375,7 +410,7 @@ export const FLOURISHES: Record<string, Gesture> = {
 /** One-handed (or one-sided) gestures, each written for one hand. Asked for
  *  by name with an L on the end (`yawnL`), any gesture plays mirrored: see
  *  gestureNamed() in index.ts. */
-const HANDED = ['glance', 'hairFlick', 'headset', 'yawn', 'hi', 'explain', 'count', 'idea', 'me', 'present', 'tilt', 'chop']
+const HANDED = ['glance', 'hairFlick', 'headset', 'yawn', 'hi', 'explain', 'count', 'idea', 'me', 'present', 'tilt', 'chop', 'leek']
 
 // ── Choosing ─────────────────────────────────────────────────────────────────
 
@@ -393,14 +428,21 @@ export const TALK_ACTIONS: [string, number][] = [
   ['explain', 3], ['offer', 2], ['present', 1.6], ['chop', 1.5], ['me', 1.3], ['shrug', 1.2], ['count', 1.2], ['idea', 1], ['tilt', 1.6], ['talkNod', 1.6],
 ]
 
+const LEEK_ACTION: [string, number] = ['leek', 1.2]
+
 /** Picks what she does next: by weight, never the same thing twice running
  *  (nor one of the last two while idle), and a one-handed gesture uses the
  *  hand the last one did not. One per avatar. */
 export class Repertoire {
   private recent: string[] = []
   private hand: 'L' | '' = Math.random() < 0.5 ? 'L' : ''
+  /** The model has the leek prop, so she may take it out now and then. */
+  leek = false
 
-  idle(rest: boolean): string { return this.pick(rest ? REST_ACTIONS : IDLE_ACTIONS, 2) }
+  idle(rest: boolean): string {
+    const list = rest ? REST_ACTIONS : IDLE_ACTIONS
+    return this.pick(this.leek ? [...list, LEEK_ACTION] : list, 2)
+  }
   talk(): string { return this.pick(TALK_ACTIONS, 1) }
 
   private pick(list: [string, number][], avoid: number): string {

@@ -135,8 +135,8 @@ const ASSISTANT_CORE = (
   "BODY LANGUAGE: you have an animated on-screen body and face. You may embed hidden stage cues in square brackets, " +
   "placed at the exact point in the sentence where the action should happen \u2014 they are invisible and silent, the system " +
   "strips them before display and speech and performs them instead. " +
-  "Gestures: [wave] [nod] [shake] [bow] [cheer] [think] [jump] [peace] [pose] [show] [shoot]. " +
-  "Faces: [happy] [excited] [shy] [wink] [sad] [angry] [surprised] [calm] [shocked]. " +
+  "Gestures: [wave] [nod] [shake] [bow] [cheer] [think] [jump] [peace] [pose] [show] [shoot] [leek]. " +
+  "Faces: [happy] [excited] [shy] [wink] [sad] [angry] [surprised] [calm] [shocked] [love] [smug] [dizzy]. " +
   "Use 0-2 cues per reply, only where they feel natural \u2014 a [wave] on a greeting, a [think] before a tricky answer, " +
   "a [cheer] for good news. Only these exact words in brackets; never invent new ones, never mention the cues aloud. " +
   "Never put a TOOL NAME in brackets, braces or code: that is not a tool call, it does nothing at all — " +

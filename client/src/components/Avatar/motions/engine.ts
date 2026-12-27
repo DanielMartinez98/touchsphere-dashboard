@@ -66,6 +66,7 @@ import type { BodyMetrics, Pose } from '../rig'
 //     eyes: (c) => [bump, 0],   // optional lids, 0 open to 1 shut: one number for
 //                               //   both, or [her left, her right] for a wink
 //     mouth: (c) => ['aa', 0.6],// optional mouth shape; lip-sync wins while she speaks
+//     leek: (c) => 1,           // optional: the leek in her hand, 0..1 (see FLOURISHES.leek)
 //     retractVia: { r: [0.5, 0, 0.3] },  // optional: a point the hand passes going home
 //     add(c, o) {               // optional: extra motion on top, through the springs.
 //       if (c.hold > 0) add(o, 'rdv', Math.sin(c.hold * 9) * 0.1 * c.w)   // c.w fades it in and out
@@ -146,6 +147,8 @@ export const HAND = {
   PEACE:   { th: 0.85, ix: -0.04, md: -0.04, rg: 1.05, lt: 1.05, sp: 0, vee: 0.42 },
   POINT:   { th: 0.75, ix: -0.04, md: 1.0, rg: 1.05, lt: 1.05, sp: 0, vee: 0 },
   GUN:     { th: -0.08, ix: -0.04, md: 1.0, rg: 1.05, lt: 1.05, sp: 0, vee: 0 },
+  /** Closed round a handle (the leek): the artist's own 'Hold Negi' hand. */
+  HOLD:    { th: 0.55, ix: 0.78, md: 0.8, rg: 0.86, lt: 0.9, sp: 0, vee: 0 },
 } as const
 /** Hand on the hip: knuckles in, elbow out. It rests on the body, so `touch`. */
 export const HAND_ON_HIP = { hx: 0.1, hy: -0.52, hz: -0.02, px: 1, py: -0.1, pz: -0.2, fx: -0.55, tw: 0.4, ...HAND.FIST, th: 0.4, touch: 1 }
@@ -452,6 +455,13 @@ export interface Gesture {
   /** A mouth shape of her own (a yawn, a hum): the vowel and how far, 0..1.
    *  Words win: it is ignored while she is speaking. */
   mouth?: (c: GestureClock) => [shape: Vowel, amount: number] | null
+  /** The leek in her hand, 0 away .. 1 there. Only a model that has the prop
+   *  shows it (this one's is a shape key per hand); the avatar plays something
+   *  else when a gesture needs a leek the model lacks. Bring it out where the
+   *  hand is hidden, since it appears rather than being picked up. */
+  leek?: (c: GestureClock) => number
+  /** Which hand holds it. Default her right; mirrored() swaps it. */
+  leekHand?: 'l' | 'r'
 }
 export type Vowel = 'aa' | 'ih' | 'ou' | 'ee' | 'oh'
 
@@ -499,6 +509,7 @@ export function mirrored(g: Gesture): Gesture {
       retractVia: mirrorVia(g.retractVia),
       add: mirrorFn(g.add),
       direct: mirrorFn(g.direct),
+      leekHand: g.leek ? (g.leekHand === 'l' ? 'r' : 'l') : undefined,
       gaze: gaze && ((c) => { const at = gaze(c); if (!at) return null; look[0] = -at[0]; look[1] = at[1]; return look }),
       eyes: eyes && ((c) => { const e = eyes(c); if (typeof e === 'number') return e; lids[0] = e[1]; lids[1] = e[0]; return lids }),
     }
