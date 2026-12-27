@@ -21,12 +21,19 @@ export interface CompareCell {
   status: CellStatus
   jobId?: string
   imageId?: string
+  /** A clip's video file, on a video board. */
+  video?: string
   drawn?: string
   error?: string
   ms?: number
 }
 export interface Comparison {
   id: string
+  /** 'video' compares animators on one picture. Absent means pictures. */
+  kind?: 'picture' | 'video'
+  /** A video board's first frame (a gallery id) and clip length. */
+  source?: string
+  seconds?: number
   name: string
   createdAt: number
   updatedAt: number
@@ -47,6 +54,9 @@ export interface Comparison {
 }
 
 export interface CompareRequest {
+  kind?: 'picture' | 'video'
+  source?: string
+  seconds?: number
   prompts: string[]
   styles: string[]
   seeds: number
@@ -71,6 +81,9 @@ async function call<T>(path: string, method = 'POST', body?: unknown): Promise<T
 }
 
 export const cellUrl = (c: CompareCell): string | null => c.imageId ? `/api/image/file/${c.imageId}.png` : null
+/** A clip cell's video; its `cellUrl` is then the poster (the first frame). */
+export const cellVideoUrl = (c: CompareCell): string | null => c.video ? `/api/image/file/${c.video}` : null
+export const isVideoBoard = (b: Comparison): boolean => b.kind === 'video'
 
 /** Wins per style across the rows that have a pick, most first. */
 export function tally(b: Comparison): { style: CompareStyle; wins: number }[] {

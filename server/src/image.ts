@@ -3083,23 +3083,44 @@ const H3_GUIDE =
   'Bigger moves and camera moves work. Do not describe what the picture already shows. End with ' +
   '"No text, subtitles, logos or watermarks."'
 
-function h3Style(turbo: boolean) {
+type H3Variant = 'base' | 'turbo' | 'fast' | 'dasiwa'
+
+const H3_UNET: Record<H3Variant, string> = {
+  base:   'minimax_h3_fl2va_pruned_int8_convrot.safetensors',
+  turbo:  'minimax_h3_fl2va_pruned_int8_convrot.safetensors',
+  fast:   'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors',
+  dasiwa: 'dasiwa_minimax_h3_ref2va_v5xs_pruned_graviton_turbo_int8_row-wise_convrot_runtime_mixed.safetensors',
+}
+const H3_TURBO_LORA = 'minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors'
+
+const H3_LABEL: Record<H3Variant, string> = {
+  base:   'MiniMax H3 (sound)',
+  turbo:  'MiniMax H3 Turbo (sound)',
+  fast:   'FastH3 V2 (sound)',
+  dasiwa: 'DaSiWa H3 v5 Turbo (sound)',
+}
+
+function h3Style(variant: H3Variant) {
   return {
-    label: turbo ? 'MiniMax H3 Turbo (sound)' : 'MiniMax H3 (sound)',
-    graph: minimaxH3Graph(turbo),
+    label: H3_LABEL[variant],
+    graph: minimaxH3Graph(variant),
     animates: true,
     ignoresQuality: true,
     promptStyle: 'prose' as const,
     promptGuide: H3_GUIDE,
     negative: '',
-    // Comfy-Org/MiniMax-H3 (the 24 GB build); the turbo LoRA is lightx2v's,
-    // mirrored there. MiniMax H3 Community License: see minimaxH3Graph.
+    // Base and Turbo: Comfy-Org/MiniMax-H3 (the 24 GB build); the turbo LoRA is
+    // lightx2v's, mirrored there. FastH3: FastVideo/FastVideo-FastH3-Comfy.
+    // DaSiWa: the community merge (Civitai 2877206, the GXS v5 Turbo file, also
+    // mirrored byte for byte at brurpo/DaSiWa-MiniMax-H3-Hybrid). All of them
+    // share H3's encoder and VAEs, and all are under the MiniMax H3 Community
+    // License: see minimaxH3Graph.
     needs: [
-      'diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors',
+      `diffusion_models/${H3_UNET[variant]}`,
       'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
       'vae/minimax_h3_video_vae_int8_convrot.safetensors',
       'vae/minimax_h3_audio_vae_fp32.safetensors',
-      ...(turbo ? ['loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors'] : []),
+      ...(variant === 'turbo' ? [`loras/${H3_TURBO_LORA}`] : []),
     ],
   }
 }
@@ -3112,14 +3133,27 @@ function h3Style(turbo: boolean) {
  * context-window and latent-upscale branches dropped (the template ships both
  * off). Comfy-Org's 24 GB build: the pruned int8 transformer (21 GB), the
  * nvfp4 Qwen3-VL 32B encoder (16 GB) and the int8 video VAE. 20 steps of
- * res_multistep through a BasicGuider (no cfg), as the template runs; `turbo`
- * adds lightx2v's 8-step LoRA and samples 8.
+ * res_multistep through a BasicGuider (no cfg), as the template runs.
+ *
+ * The other three are the same graph with another transformer and 8 steps:
+ *  - `turbo` adds lightx2v's 8-step LoRA to the base transformer.
+ *  - `fast` is FastVideo's FastH3 8-Step V2, a DMD2-distilled H3 trained with
+ *    Video Sparse Attention. Wired as ComfyUI's own `video_fastvideo_fasth3_i2v`
+ *    template: video shift 10 (not 12), the int8 "comfy kitchen" attention,
+ *    and VSA keeping 10% of the tiles from 20% of the schedule on. Measured on
+ *    loklo_pc (2026-12-27): ~4.7 min for 5 s at 768x1120, the line of a
+ *    dialogue prompt exact.
+ *  - `dasiwa` is DaSiWa GXS v5 Turbo, a community merge of H3 with a turbo
+ *    built in (its card: euler, 4 or 8 steps, shifts 6-12 / 3-5, so the
+ *    model's own 12 / 3 stand). Same timing; louder ambience than the rest.
  */
-function minimaxH3Graph(turbo: boolean): ComfyGraph {
-  const model: [string, number] = turbo ? ['20', 0] : ['2', 0]
+function minimaxH3Graph(variant: H3Variant): ComfyGraph {
+  const turbo = variant === 'turbo'
+  const fast = variant === 'fast'
+  const model: [string, number] = turbo ? ['20', 0] : fast ? ['23', 0] : ['2', 0]
   return {
     '1':  { class_type: 'LoadImage', inputs: { image: '' } },
-    '2':  { class_type: 'UNETLoader', inputs: { unet_name: 'minimax_h3_fl2va_pruned_int8_convrot.safetensors', weight_dtype: 'default' } },
+    '2':  { class_type: 'UNETLoader', inputs: { unet_name: H3_UNET[variant], weight_dtype: 'default' } },
     '3':  { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', type: 'minimax', device: 'default' } },
     '4':  { class_type: 'VAELoader', inputs: { vae_name: 'minimax_h3_video_vae_int8_convrot.safetensors' } },
     '5':  { class_type: 'VAELoader', inputs: { vae_name: 'minimax_h3_audio_vae_fp32.safetensors' } },
@@ -3127,8 +3161,8 @@ function minimaxH3Graph(turbo: boolean): ComfyGraph {
       clip: ['3', 0], vae: ['4', 0], prompt: '', width: 768, height: 1152, length: 124, first_frame: ['1', 0],
     } },
     '7':  { class_type: 'RandomNoise', inputs: { noise_seed: 0 } },
-    '8':  { class_type: 'KSamplerSelect', inputs: { sampler_name: 'res_multistep' } },
-    '9':  { class_type: 'BasicScheduler', inputs: { model, scheduler: 'simple', steps: turbo ? 8 : 20, denoise: 1 } },
+    '8':  { class_type: 'KSamplerSelect', inputs: { sampler_name: variant === 'dasiwa' ? 'euler' : 'res_multistep' } },
+    '9':  { class_type: 'BasicScheduler', inputs: { model, scheduler: 'simple', steps: variant === 'base' ? 20 : 8, denoise: 1 } },
     '10': { class_type: 'BasicGuider', inputs: { model, conditioning: ['6', 0] } },
     '11': { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['7', 0], guider: ['10', 0], sampler: ['8', 0], sigmas: ['9', 0], latent_image: ['6', 1] } },
     '12': { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['4', 0] } },
@@ -3138,8 +3172,16 @@ function minimaxH3Graph(turbo: boolean): ComfyGraph {
     '16': { class_type: 'ImageFromBatch', inputs: { image: ['12', 0], batch_index: 0, length: 1 } },
     '17': { class_type: 'SaveImage', inputs: { images: ['16', 0], filename_prefix: 'touchsphere/clip-poster' } },
     ...(turbo ? { '20': { class_type: 'LoraLoaderModelOnly', inputs: {
-      model: ['2', 0], lora_name: 'minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors', strength_model: 1,
+      model: ['2', 0], lora_name: H3_TURBO_LORA, strength_model: 1,
     } } } : {}),
+    ...(fast ? {
+      '21': { class_type: 'MiniMaxH3SigmaShift', inputs: { model: ['2', 0], shift_video: 10, shift_audio: 3 } },
+      '22': { class_type: 'ModelAttentionBackend', inputs: { model: ['21', 0], attention: 'comfy kitchen attention' } },
+      '23': { class_type: 'BlockSparseAttention', inputs: {
+        model: ['22', 0], selection: 'vsa', 'selection.keep_percent': 10, start_percent: 0.2, end_percent: 1,
+        dense_blocks: '', min_tokens: 12288, extra_tokens: 256, sink_conditioning: 'exact_kv_and_rows', verbose: false,
+      } },
+    } : {}),
   }
 }
 
@@ -4608,8 +4650,10 @@ const BUILTIN_WORKFLOWS: Record<string, {
       'vae/wan_2.1_vae.safetensors',
     ],
   },
-  'minimax-h3': h3Style(false),
-  'minimax-h3-turbo': h3Style(true),
+  'minimax-h3': h3Style('base'),
+  'minimax-h3-turbo': h3Style('turbo'),
+  'minimax-h3-fast': h3Style('fast'),
+  'minimax-h3-dasiwa': h3Style('dasiwa'),
   'ultrasharp-v2': {
     label: 'UltraSharp V2 (sharpen ×4)',
     graph: upscaleGraph('4x-UltraSharpV2.safetensors'),

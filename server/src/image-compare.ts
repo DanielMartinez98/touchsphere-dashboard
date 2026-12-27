@@ -28,7 +28,10 @@
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
-import { forgetImage, getJob, listImages, queueSpace, startImage, styleLabel, cancelJob, type ImageJob } from './image'
+import {
+  forgetImage, getJob, listImages, listWorkflowStyles, missingFiles, queueSpace, startImage, styleAnimates, styleLabel,
+  styleNeeds, cancelJob, type ImageJob,
+} from './image'
 import { usableDrawStyles } from './image-plan'
 import { loadSamples } from './image-timing'
 import { broadcast } from './routes/system'
@@ -56,6 +59,8 @@ export interface CompareCell {
   status: CellStatus
   jobId?: string
   imageId?: string
+  /** A clip's video file (beside the poster `imageId`), on a video board. */
+  video?: string
   /** The prompt as drawn — the improver's rewrite when it ran. */
   drawn?: string
   error?: string
@@ -65,6 +70,16 @@ export interface CompareCell {
 
 export interface Comparison {
   id: string
+  /**
+   * 'video' compares animators: every cell animates the same picture (`source`)
+   * with the same motion, length and seed. Absent on every board made before
+   * videos could be compared, which were all pictures.
+   */
+  kind?: 'picture' | 'video'
+  /** A video board's first frame: a gallery id. */
+  source?: string
+  /** A video board's clip length. */
+  seconds?: number
   name: string
   createdAt: number
   updatedAt: number
@@ -89,6 +104,12 @@ export interface Comparison {
 
 const MAX_BOARDS = 30
 const MAX_CELLS = 64
+/** A clip takes minutes, not seconds: 16 is already over an hour of the GPU. */
+const MAX_CLIPS = 16
+/** A clip's length when the board does not say. */
+const VIDEO_SECONDS = 5
+/** What a clip takes before there is any history for its animator: H3's ~5 min for 5 s. */
+const CLIP_MS = 300_000
 const MAX_PROMPTS = 6
 const MAX_SEEDS = 4
 /** How many of a board's renders may wait in the queue at once. */
@@ -163,11 +184,21 @@ function typicalMs(style: string): number {
   const med = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)] ?? 0 }
   const own = all.filter(s => s.style === style).map(s => s.ms)
   if (own.length) return med(own)
+  // A clip is minutes where a picture is seconds, so a new animator borrows
+  // the other animators' times, never the painters'.
+  if (styleAnimates(style)) {
+    const clips = all.filter(s => styleAnimates(s.style)).map(s => s.ms)
+    return clips.length ? med(clips) : CLIP_MS
+  }
   if (all.length) return med(all.map(s => s.ms))
   return 45_000
 }
 
 export interface CompareRequest {
+  kind?: 'picture' | 'video'
+  /** For a video board: the picture every animator starts from. */
+  source?: string
+  seconds?: number
   prompts: string[]
   styles: string[]
   seeds: number
@@ -192,20 +223,49 @@ export function estimateBoard(styles: string[], pictures: number, improve: boole
   return styles.reduce((t, st) => t + LOAD + pictures * (typicalMs(st) + (improve ? IMPROVE : 0)), 0)
 }
 
+/** The animating styles whose files are all on the GPU box. */
+export async function usableAnimateStyles(): Promise<{ id: string; label: string }[]> {
+  const animators = listWorkflowStyles().filter(w => styleAnimates(w.id))
+  const allNeeds = [...new Set(animators.flatMap(w => styleNeeds(w.id)))]
+  const absent = new Set(await missingFiles(allNeeds).catch(() => allNeeds))
+  return animators.filter(w => styleNeeds(w.id).every(n => !absent.has(n)))
+}
+
+/** The styles a board of this kind may hold, by id. */
+async function usableFor(kind: 'picture' | 'video'): Promise<Map<string, { id: string; label: string }>> {
+  const list = kind === 'video' ? await usableAnimateStyles() : await usableDrawStyles()
+  return new Map(list.map(s => [s.id, s]))
+}
+
 export async function createBoard(req: CompareRequest): Promise<Comparison> {
+  const video = req.kind === 'video'
   const prompts = req.prompts.map(p => p.trim()).filter(Boolean).slice(0, MAX_PROMPTS)
-  if (prompts.length === 0) throw new Error('write at least one prompt')
+  // A clip's motion may be left empty, as in the Animate sheet: the animator
+  // then gets the same gentle default every time.
+  if (prompts.length === 0) {
+    if (video) prompts.push('gentle natural motion')
+    else throw new Error('write at least one prompt')
+  }
   const seeds = Math.max(1, Math.min(MAX_SEEDS, Math.round(req.seeds || 1)))
-  // Only styles that can draw right now. A model whose files are missing would
+  let source: { id: string; width: number; height: number } | undefined
+  if (video) {
+    const img = listImages().find(e => e.id === req.source)
+    if (!img) throw new Error('pick the picture to animate first')
+    if (img.video) throw new Error('that is a clip; pick a picture to start from')
+    source = { id: img.id, width: img.width, height: img.height }
+  }
+  // Only styles that can run right now. A model whose files are missing would
   // fail every one of its cells, and an editor has nothing to edit.
-  const usable = await usableDrawStyles()
-  const byId = new Map(usable.map(s => [s.id, s]))
+  const byId = await usableFor(video ? 'video' : 'picture')
   const chosen = [...new Set(req.styles)].filter(id => byId.has(id))
-  if (chosen.length < 2) throw new Error('pick at least two drawing styles to compare')
+  if (chosen.length < 2) throw new Error(video ? 'pick at least two animators to compare' : 'pick at least two drawing styles to compare')
   if (chosen.length > LETTERS.length) throw new Error(`at most ${LETTERS.length} styles at once`)
   const total = prompts.length * seeds * chosen.length
-  if (total > MAX_CELLS) {
-    throw new Error(`that is ${total} pictures; a board holds ${MAX_CELLS} — fewer models, prompts or pictures each`)
+  const cap = video ? MAX_CLIPS : MAX_CELLS
+  if (total > cap) {
+    throw new Error(video
+      ? `that is ${total} clips; a video board holds ${cap}, which is already over an hour of the GPU`
+      : `that is ${total} pictures; a board holds ${cap} — fewer models, prompts or pictures each`)
   }
   const blind = req.blind === true
   // Blind boards shuffle which style gets which letter, so A is not always the
@@ -225,6 +285,11 @@ export async function createBoard(req: CompareRequest): Promise<Comparison> {
   const improve = req.improve !== false
   const b: Comparison = {
     id: crypto.randomBytes(8).toString('hex'),
+    ...(source ? {
+      kind: 'video' as const,
+      source: source.id,
+      seconds: Math.max(1, Math.min(20, Math.round(req.seconds ?? VIDEO_SECONDS))),
+    } : {}),
     name: (req.name ?? '').trim().slice(0, 80) || prompts[0]!.slice(0, 80),
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -233,10 +298,11 @@ export async function createBoard(req: CompareRequest): Promise<Comparison> {
     styles,
     cells,
     orientation: req.orientation ?? 'portrait',
-    width: req.width ?? 832,
-    height: req.height ?? 1216,
+    // A clip is the shape of its first frame, so a video board is too.
+    width: source?.width ?? req.width ?? 832,
+    height: source?.height ?? req.height ?? 1216,
     improve,
-    ...(req.promptOption ? { promptOption: req.promptOption } : {}),
+    ...(req.promptOption && !source ? { promptOption: req.promptOption } : {}),
     blind,
     revealed: !blind,
     picks: {},
@@ -281,6 +347,7 @@ function settle(b: Comparison, c: CompareCell, job: ImageJob | undefined): boole
   if (job.status === 'ready') {
     c.status = 'ready'
     c.imageId = job.id
+    if (job.video) c.video = job.video
     c.drawn = job.prompt
     c.ms = (job.endedAt ?? Date.now()) - job.startedAt
     delete c.error
@@ -314,11 +381,13 @@ async function execute(b: Comparison): Promise<void> {
           prompt: b.prompts[row.prompt]!,
           model: next.style,
           seed: row.seed,
-          width: b.width,
-          height: b.height,
           improve: b.improve,
-          ...(b.promptOption ? { promptOption: b.promptOption } : {}),
           compare: b.id,
+          // A clip: the board's picture is the first frame (its size comes
+          // from there), the same length for every animator.
+          ...(b.kind === 'video'
+            ? { source: b.source!, seconds: b.seconds ?? VIDEO_SECONDS }
+            : { width: b.width, height: b.height, ...(b.promptOption ? { promptOption: b.promptOption } : {}) }),
         })
         next.jobId = job.id
         next.status = 'queued'
@@ -351,7 +420,7 @@ export function resumeBoard(id: string, retryFailed = true): Comparison | undefi
   // A cell whose picture was pruned or deleted is drawn again too.
   const have = new Set(listImages().map(e => e.id))
   for (const c of b.cells) {
-    if (c.status === 'ready' && c.imageId && !have.has(c.imageId)) { c.status = 'pending'; delete c.imageId; delete c.jobId }
+    if (c.status === 'ready' && c.imageId && !have.has(c.imageId)) { c.status = 'pending'; delete c.imageId; delete c.video; delete c.jobId }
   }
   if (b.cells.some(c => c.status === 'pending')) {
     b.status = 'running'
@@ -398,11 +467,12 @@ async function followStragglers(b: Comparison): Promise<void> {
 export async function addStyles(id: string, styleIds: string[]): Promise<Comparison> {
   const b = boards.get(id)
   if (!b) throw new Error('no such comparison')
-  const usable = await usableDrawStyles()
-  const byId = new Map(usable.map(s => [s.id, s]))
+  const video = b.kind === 'video'
+  const byId = await usableFor(video ? 'video' : 'picture')
   const fresh = [...new Set(styleIds)].filter(s => byId.has(s) && !b.styles.some(x => x.id === s))
   if (fresh.length === 0) throw new Error('those styles are already on this board, or cannot draw')
-  if (b.cells.length + fresh.length * b.rows.length > MAX_CELLS) throw new Error(`a board holds ${MAX_CELLS} pictures`)
+  const cap = video ? MAX_CLIPS : MAX_CELLS
+  if (b.cells.length + fresh.length * b.rows.length > cap) throw new Error(`a board holds ${cap} ${video ? 'clips' : 'pictures'}`)
   if (b.styles.length + fresh.length > LETTERS.length) throw new Error(`at most ${LETTERS.length} styles on one board`)
   for (const sid of fresh) {
     const letter = LETTERS[b.styles.length]!
