@@ -174,6 +174,7 @@ const page = (s: LabState) => (
       offsetY={num('offset', 0)}
       trackPointer={false}
       viewYaw={s.yaw}
+      quality={params.get('quality') === 'light' ? 'light' : 'full'}
       onStatus={(status, detail) => {
         if (status === 'ready') { lab.isReady = true; resolveReady() }
         if (status === 'error') failed = detail ?? 'error'

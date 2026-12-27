@@ -52,7 +52,7 @@ import { onDrawPanelRequest } from './hooks/useImagePrompt'
 import { useImages, type Orientation } from './hooks/useImages'
 import { useAutoMode } from './hooks/useAutoSchedule'
 import { useMuted } from './hooks/useMuted'
-import { useAvatarEnabled, useAvatarRuntime, useAvatarFraming, useAvatarModelOverride, setAvatarRuntime, setAvatarFps, loadAvatarFramingFromServer } from './hooks/useAvatar'
+import { useAvatarEnabled, useAvatarRuntime, useAvatarFraming, useAvatarModelOverride, setAvatarRuntime, noteAvatarFps, useAvatarQuality, loadAvatarFramingFromServer } from './hooks/useAvatar'
 import { loadAssistantFromServer, useAssistant, getAvatarModel } from './config/assistant'
 import { loadVoicePitchFromServer } from './hooks/useVoicePitch'
 import { playStartupSound } from './utils/sound'
@@ -170,6 +170,7 @@ function App() {
   // Framing is keyed by MODEL, not assistant: it describes how that particular
   // model sits in frame, so two assistants wearing the same face share it.
   const avatarFraming = useAvatarFraming(avatarModel.id)
+  const avatarQuality = useAvatarQuality()
   const showAvatar    = avatarEnabled && avatarSpec.kind !== 'sphere'
   const timers = useTimers()
   const stopwatch = useStopwatch()
@@ -353,11 +354,12 @@ function App() {
               zoom={avatarFraming.zoom}
               offsetY={avatarFraming.offsetY}
               onStatus={setAvatarRuntime}
-              onFps={setAvatarFps}
+              onFps={noteAvatarFps}
             />
           ) : (
             <Avatar
-              key={avatarSpec.model}
+              key={`${avatarSpec.model}:${avatarQuality}`}
+              quality={avatarQuality}
               mode={mode}
               voiceListening={voice.isListening}
               voiceSpeaking={voice.isSpeaking}
@@ -368,7 +370,7 @@ function App() {
               zoom={avatarFraming.zoom}
               offsetY={avatarFraming.offsetY}
               onStatus={setAvatarRuntime}
-              onFps={setAvatarFps}
+              onFps={noteAvatarFps}
             />
           )}
         </Suspense>

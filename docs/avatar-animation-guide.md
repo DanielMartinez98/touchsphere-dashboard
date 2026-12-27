@@ -341,3 +341,15 @@ on a critically damped spring, then home when the gesture retracts.
 - One move per gesture, started with the gesture and finished before its
   stroke lands. No move during ordinary talking gestures.
 - Film it with `--views cam`, which is the only view that shows the move.
+
+## The light profile (a slow GPU)
+
+The kiosk's Raspberry Pi renders the same model as a desktop and was the only
+screen that struggled. `quality="light"` on `Avatar` (see
+`client/src/components/Avatar/lightweight.ts`) spares it: no outline pass,
+textures at 1024, per part only the face shapes that move it, no MSAA, 30
+frames a second. Every other screen keeps full quality; the choice is per
+device (Settings, Auto by default). Nothing in a gesture needs to know: write
+gestures as before, and film one in the light profile with `--quality light`
+when a face or a prop matters to it.
+

@@ -9,6 +9,7 @@ import { getMouthLevel, getMouthShape } from '../../utils/lipsync'
 import { onCue } from '../../utils/avatarCues'
 import { Rig } from './rig'
 import { addMissingSprings, weighLongHair } from './springBones'
+import { hideOutlines, shrinkTextures, trimMorphTargets, type AvatarQuality } from './lightweight'
 import {
   Animator, Gaze, Life, Repertoire, STANCE_IDLE,
   gestureDuration, gestureNamed, type GazeMode, type LifeClock, type Pose, type Shot,
@@ -72,6 +73,9 @@ interface Props {
   /** Reports load progress so the caller can fall back to the sphere on error. */
   onStatus?: (status: AvatarStatus, detail?: string) => void
   /** Measured framerate, emitted ~1×/s. Surfaced in Settings to check the Pi. */
+  /** 'light' is for a slow graphics chip (the kiosk's Pi): see lightweight.ts.
+   *  Read once when the scene is built, so change it by remounting (a key). */
+  quality?: AvatarQuality
   onFps?: (fps: number) => void
 }
 
@@ -85,6 +89,11 @@ const SPEAK_RIM  = new THREE.Color(0xf59e0b)
 // The Pi's GPU is the constraint, not the desktop's. Cap the pixel ratio — a
 // retina-density buffer of a 3D character is the fastest way to tank framerate.
 const MAX_PIXEL_RATIO = 1.5
+/** The light profile draws at the screen's own pixels at most, and no more
+ *  often than this: a steady 30 reads smoother than a rate that wanders
+ *  between 25 and 45, and leaves the Pi time for the rest of the page. */
+const LIGHT_PIXEL_RATIO = 1
+const LIGHT_FRAME_S = 1 / 30
 
 /** Hair and skirt physics. Many VRChat exports ship spring bones with no
  *  gravity and heavy drag, so the twin-tails hold whatever shape the last
@@ -320,7 +329,7 @@ function eyeClosers(vrm: VRM): Set<string> {
   return out
 }
 
-export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolume, modelUrl, animUrl, motions, zoom, offsetY, trackPointer = true, viewYaw = 0, cameraMoves = true, onStatus, onFps }: Props) {
+export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolume, modelUrl, animUrl, motions, zoom, offsetY, trackPointer = true, viewYaw = 0, cameraMoves = true, quality = 'full', onStatus, onFps }: Props) {
   const mountRef       = useRef<HTMLDivElement>(null)
   const modeRef        = useRef(mode)
   const voiceListenRef = useRef(voiceListening)
@@ -364,8 +373,9 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     // at the model's knees. Far clip is generous for the same reason.
     const camera = new THREE.PerspectiveCamera(30, mount.clientWidth / mount.clientHeight, 0.01, 500)
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO))
+    const light = quality === 'light'
+    const renderer = new THREE.WebGLRenderer({ antialias: !light, alpha: true })
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, light ? LIGHT_PIXEL_RATIO : MAX_PIXEL_RATIO))
     renderer.setSize(mount.clientWidth, mount.clientHeight)
     renderer.setClearColor(0x000000, 0)
     mount.appendChild(renderer.domElement)
@@ -558,6 +568,16 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       // Frustum culling on a skinned mesh whose bounds move can pop the model
       // out of view mid-animation; the avatar is always on screen anyway.
       loaded.scene.traverse((obj) => { obj.frustumCulled = false })
+
+      // A slow GPU is spared the outline pass, the big textures and the face
+      // shapes a part never uses. Before the morph index below, which must see
+      // the trimmed numbering.
+      if (light) {
+        const outlines = hideOutlines(loaded)
+        const textures = shrinkTextures(loaded)
+        const [had, kept] = trimMorphTargets(loaded)
+        console.log(`[avatar] light profile: ${outlines} outline passes off, ${textures} textures shrunk, ${kept} of ${had} morph targets kept`)
+      }
 
       // Index morph targets by name — needed both to SYNTHESISE the expression
       // presets and to drive the (legacy) artist morph layer.
@@ -755,9 +775,17 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     let frames = 0
     let fpsWindowStart = performance.now()
 
+    let lastFrameAt = -Infinity
     const animate = () => {
       if (loadFailed) return
       frameId = requestAnimationFrame(animate)
+      if (light) {
+        // Skip the display's in-between frames. The margin keeps a 60 Hz
+        // screen on every second frame instead of sometimes every third.
+        const at = performance.now() / 1000
+        if (at - lastFrameAt < LIGHT_FRAME_S - 0.004) return
+        lastFrameAt = at
+      }
       const delta = clock.getDelta()
       time += delta
       // Frame-rate independent easing: k(rate) moves `rate`-per-second of the gap.
