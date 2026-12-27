@@ -161,7 +161,16 @@ const PRESET_FOR: Record<string, [name: string, weight: number][]> = {
   surprised: [['surprised', 0.95], ['oh', 0.85]],
   calm:      [['calm', 0.9], ['relaxed', 0.8], ['smile', 0.3]],
   shocked:   [['shocked', 1.0], ['surprised', 1.0], ['oh', 0.9]],
+  // Faces only the full model has (its own expression groups: heart eyes, the
+  // smirk, spiral eyes), each falling back to the nearest face any model has.
+  love:      [['Heart', 1.0], ['excited', 0.9], ['happy', 0.85], ['smile', 1.0]],
+  smug:      [['Smile2', 1.0], ['Jito', 0.8], ['smile', 0.8]],
+  dizzy:     [['Dizzy', 1.0], ['shocked', 0.9], ['surprised', 0.9], ['oh', 0.7]],
 }
+
+/** The leek: one expression per hand on the model that has it (a shape key
+ *  that brings the prop out of nothing at the hand). */
+const LEEK_EXPR = { r: 'NegiR', l: 'NegiL' } as const
 
 /** cue name → the artist's own morph expressions (see miku-nt.anim.json), used
  *  ONLY where they beat the VRM preset. Most of this model's authored set was
@@ -396,6 +405,10 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     let animData: AvatarAnimData | null = null
     let morphs: MorphIndex | null = null
     let closers = new Set<string>()
+    /** The model has the leek prop (the full export does, the stripped one does not). */
+    let hasLeek = false
+    /** A leek expression was written last frame (so it is written once more, to zero). */
+    let leekOut = false
     // Currently-held facial expression, lerped so it doesn't snap on/off.
     const morphWeights = new Map<string, number>()
 
@@ -544,6 +557,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         console.log(`[avatar] synthesised ${synthesised.length} expression presets: ${synthesised.join(', ')}`)
       }
       closers = eyeClosers(loaded)
+      hasLeek = !!loaded.expressionManager?.getExpression(LEEK_EXPR.r) && !!loaded.expressionManager.getExpression(LEEK_EXPR.l)
+      repertoire.leek = hasLeek
       if (closers.size) console.log(`[avatar] expressions that close the eyes: ${[...closers].join(', ')}`)
 
       // The state-coloured rim, on the toon materials themselves (see the lights).
@@ -670,7 +685,9 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     let winking = false
 
     const startGesture = (name: string, auto: boolean) => {
-      const def = gestureNamed(name)
+      let def = gestureNamed(name)
+      // A gesture built round the leek, on a model with no leek: wave instead.
+      if (def?.leek && !hasLeek) { name = 'wave'; def = gestureNamed(name) }
       if (!def) return
       animator.play(name, def)
       activeAuto = auto
@@ -711,7 +728,10 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
           else if (gestureQueue.length < 2) gestureQueue.push(cue.name)
         }
       } else if (PRESET_FOR[cue.name] || ARTIST_FOR[cue.name]) {
-        cueFace = { name: cue.name, until: time + (cue.name === 'wink' ? WINK_HOLD_S : FACE_HOLD_S), closedUntil: time + CLOSED_FACE_S }
+        // A smirk is half-lidded by design (Smile2 lowers the lids, so it
+        // measures as an eye closer): it keeps its lids for the whole hold.
+        const until = time + (cue.name === 'wink' ? WINK_HOLD_S : FACE_HOLD_S)
+        cueFace = { name: cue.name, until, closedUntil: cue.name === 'smug' ? until : time + CLOSED_FACE_S }
         facePinned = true
       }
     })
@@ -904,6 +924,15 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
           const winkL = Math.max(presetWeights.get('blinkLeft') ?? 0, lidL - both), winkR = lidR - both
           if (winkL > 0 || winkR > 0 || winking) { expr.setValue('blinkLeft', Math.max(0, winkL)); if (expr.getExpression('blinkRight')) expr.setValue('blinkRight', Math.max(0, winkR)) }
           winking = winkL > 0 || winkR > 0
+
+          // The leek, in whichever hand the gesture holds it.
+          const leek = hasLeek && act?.def.leek ? Math.max(0, Math.min(1, act.def.leek(act.clock))) : 0
+          if (leek > 0 || leekOut) {
+            const hand = act?.def.leekHand ?? 'r'
+            expr.setValue(LEEK_EXPR[hand], leek)
+            expr.setValue(LEEK_EXPR[hand === 'r' ? 'l' : 'r'], 0)
+          }
+          leekOut = leek > 0
         }
 
         // ── Eyes ─────────────────────────────────────────────────────────────
