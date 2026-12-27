@@ -8,10 +8,10 @@ import type { AvatarStatus } from '../../hooks/useAvatar'
 import { getMouthLevel, getMouthShape } from '../../utils/lipsync'
 import { onCue } from '../../utils/avatarCues'
 import { Rig } from './rig'
-import { addMissingSprings } from './springBones'
+import { addMissingSprings, weighLongHair } from './springBones'
 import {
-  Animator, Gaze, Life, GESTURES, Repertoire, STANCE_IDLE,
-  gestureDuration, type GazeMode, type LifeClock,
+  Animator, Gaze, Life, Repertoire, STANCE_IDLE,
+  gestureDuration, gestureNamed, type GazeMode, type LifeClock, type Pose,
 } from './motions'
 
 // 3D "VTuber" avatar — the alternative centre visual to the particle sphere.
@@ -128,6 +128,7 @@ type MorphIndex = Map<string, Array<{ mesh: THREE.Mesh; index: number }>>
 // model kept them through export — the artist's authored morph expressions,
 // which look far more like *her*.
 const FACE_HOLD_S = 4.5
+const VOWELS = ['aa', 'ih', 'ou', 'ee', 'oh'] as const
 const WINK_HOLD_S = 1.4
 /** How long a face that shuts her eyes may keep them shut. A closed-eye smile
  *  is a beat; held for a whole gesture it reads as a rendering bug. After this
@@ -427,6 +428,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     const gaze = new Gaze()
     const repertoire = new Repertoire()
     const lifeClock: LifeClock = { t: 0, dt: 0, level: 0, accent: 0, vol: 0, amount: 1 }
+    /** Breathing and the sway of standing: added over whatever else she does. */
+    const alive: Pose = {}
     /** How far her head and body are turned from the camera, last frame. */
     let turned = 0
 
@@ -440,6 +443,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     /** The gesture playing is one she chose herself (and so gives way). */
     let activeAuto = false
     let cueFace: { name: string; until: number; closedUntil: number } | null = null
+    /** The model asked for a face before this gesture began: the gesture's own gives way. */
+    let facePinned = false
     // VRM preset-expression weights, lerped so faces fade rather than snap.
     const presetWeights = new Map<string, number>()
     const presetTarget = new Map<string, number>()
@@ -617,6 +622,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
           }
         }
         if (loosened) console.log(`[avatar] loosened ${loosened} spring bones (gravity ≥ ${HAIR_MIN_GRAVITY}, drag ≤ ${HAIR_MAX_DRAG})`)
+        const weighed = weighLongHair(loaded, height)
+        if (weighed) console.log(`[avatar] gave ${weighed} long-hair spring bones weight`)
         loaded.update(0)
         springs.setInitState()
         for (let i = 0; i < 60; i++) loaded.update(1 / 30)
@@ -659,15 +666,19 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     // Idle wink — a small flourish so she has some life between replies.
     let nextWinkAt = 20 + Math.random() * 20
     let winkUntil = -1
+    /** A one-eye lid was written last frame (so it is written once more, to zero). */
+    let winking = false
 
     const startGesture = (name: string, auto: boolean) => {
-      const def = GESTURES[name]
+      const def = gestureNamed(name)
       if (!def) return
       animator.play(name, def)
       activeAuto = auto
       // A gesture's face, unless the model already asked for one. It comes on
       // with the anticipation, so it leads the body, and goes as she retracts.
-      if (def.face && !(cueFace && time < cueFace.until && !auto)) {
+      // (A face the gesture times itself is asked for frame by frame, below.)
+      facePinned = !!cueFace && time < cueFace.until && !auto
+      if (typeof def.face === 'string' && !facePinned) {
         const until = time + gestureDuration(def) - def.retract * 0.6
         cueFace = { name: def.face, until, closedUntil: def.faceMayCloseEyes ? until : 0 }
       }
@@ -694,13 +705,14 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         // An authored .vrma clip for this cue wins over the procedural gesture.
         const clip = mixer ? motionClips.get(cue.name) : undefined
         if (clip) playClip(clip)
-        else if (GESTURES[cue.name]) {
+        else if (gestureNamed(cue.name)) {
           // A requested gesture cuts in over anything she was doing on her own.
           if (!animator.active || activeAuto) startGesture(cue.name, false)
           else if (gestureQueue.length < 2) gestureQueue.push(cue.name)
         }
       } else if (PRESET_FOR[cue.name] || ARTIST_FOR[cue.name]) {
         cueFace = { name: cue.name, until: time + (cue.name === 'wink' ? WINK_HOLD_S : FACE_HOLD_S), closedUntil: time + CLOSED_FACE_S }
+        facePinned = true
       }
     })
 
@@ -752,7 +764,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
             if (time > nextTalkAction) {
               const name = repertoire.talk()
               startGesture(name, true)
-              nextTalkAction = time + gestureDuration(GESTURES[name]!) + 0.4 + Math.random() * 1.8
+              nextTalkAction = time + gestureDuration(gestureNamed(name)!) + 0.4 + Math.random() * 1.8
             }
           } else if (!listening && time - lastBusy > nextIdleAction) {
             startGesture(repertoire.idle(isRest), true)
@@ -768,11 +780,23 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         lifeClock.t = time; lifeClock.dt = delta
         lifeClock.level = level; lifeClock.accent = accent; lifeClock.vol = vol
         lifeClock.amount = 1 - 0.6 * (act?.clock.w ?? 0)
-        life.update(lifeClock, base)
+        life.update(lifeClock, base, alive)
+
+        // What the gesture wants of her face just now: lids (one number, or a
+        // pair for a wink), a face it times itself, a mouth shape.
+        const lidsWant = act?.def.eyes?.(act.clock) ?? 0
+        const lidL = typeof lidsWant === 'number' ? lidsWant : lidsWant[0]
+        const lidR = typeof lidsWant === 'number' ? lidsWant : lidsWant[1]
+        if (act && typeof act.def.face === 'function' && !facePinned) {
+          const name = act.def.face(act.clock)
+          // Renewed each frame it is asked for, so it fades when it stops.
+          if (name) cueFace = { name, until: time + 0.12, closedUntil: act.def.faceMayCloseEyes ? time + 0.12 : 0 }
+        }
+        const ownMouth = speaking ? null : act?.def.mouth?.(act.clock) ?? null
 
         // Eyes first: the gaze is decided before the head it leads.
         if (life.takeBlink()) gaze.blink()
-        gaze.update(delta, lifeMode, act?.def.gaze?.(act.clock) ?? null, Math.max(act?.def.eyes?.(act.clock) ?? 0, life.lids), turned, animator.stroking)
+        gaze.update(delta, lifeMode, act?.def.gaze?.(act.clock) ?? null, Math.max(Math.min(lidL, lidR), life.lids), turned, animator.stroking)
 
         // The head follows the touch point and her own glances. These are
         // goals for the head's spring, spread over neck and head so the turn
@@ -783,7 +807,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         base['nkP'] = (base['nkP'] ?? 0) + headPitch * 0.35
         base['hdP'] = (base['hdP'] ?? 0) + headPitch * 0.65
 
-        const pose = animator.finish(delta, level, accent)
+        const pose = animator.finish(delta, level, accent, alive)
         turned = (pose['hpY'] ?? 0) + (pose['rootYaw'] ?? 0) + (pose['spY'] ?? 0) + (pose['chY'] ?? 0) + (pose['nkY'] ?? 0) + (pose['hdY'] ?? 0)
 
         // Whole-body moves (hops), scaled by her real height.
@@ -822,11 +846,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
           // A face with an open mouth of its own damps the visemes a little so
           // the two don't add up past the mesh.
           const vis = face ? 0.8 : 1
-          expr.setValue('aa', mouth.aa * vis)
-          expr.setValue('ih', mouth.ih * vis)
-          expr.setValue('ou', mouth.ou * vis)
-          expr.setValue('ee', mouth.ee * vis)
-          expr.setValue('oh', mouth.oh * vis)
+          // A gesture's own mouth (a yawn, a hum) only when she is not talking.
+          for (const v of VOWELS) expr.setValue(v, Math.max(mouth[v] * vis, ownMouth?.[0] === v ? ownMouth[1] : 0))
 
           // A cue's preset: the best one the model has that leaves her eyes
           // open, unless this cue may still close them (CLOSED_FACE_S).
@@ -877,7 +898,12 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
           }
           // Blinks and deliberate eye-closing come from the gaze controller. A
           // face that already has the lids down takes the blink's place.
-          expr.setValue('blink', gaze.lid * (1 - Math.min(1, shut + (presetWeights.get('blinkLeft') ?? 0))))
+          // A wink is the one-eye presets over whatever both lids are doing.
+          const both = gaze.lid * (1 - Math.min(1, shut + (presetWeights.get('blinkLeft') ?? 0)))
+          expr.setValue('blink', both)
+          const winkL = Math.max(presetWeights.get('blinkLeft') ?? 0, lidL - both), winkR = lidR - both
+          if (winkL > 0 || winkR > 0 || winking) { expr.setValue('blinkLeft', Math.max(0, winkL)); if (expr.getExpression('blinkRight')) expr.setValue('blinkRight', Math.max(0, winkR)) }
+          winking = winkL > 0 || winkR > 0
         }
 
         // ── Eyes ─────────────────────────────────────────────────────────────

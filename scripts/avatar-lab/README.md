@@ -21,7 +21,8 @@ cd client && npm run dev            # leave running (http://localhost:5173)
 # from the repo root, in another shell
 node scripts/avatar-lab/film.mjs --gesture wave --trace
 node scripts/avatar-lab/film.mjs --gesture wave,peace          # one shot each
-node scripts/avatar-lab/film.mjs --all-gestures --trace        # every gesture in motions.ts
+node scripts/avatar-lab/film.mjs --all-gestures --trace        # every gesture in motions/ (cues and flourishes)
+node scripts/avatar-lab/film.mjs --gesture yawnL --trace        # any gesture mirrored: its name plus L
 node scripts/avatar-lab/film.mjs --state idle --seconds 6      # idle | listen | speak | rest
 node scripts/avatar-lab/film.mjs --state idle --seconds 40     # long enough for an idle flourish
 node scripts/avatar-lab/film.mjs --transition idle,speak,listen,idle   # 2 s in each

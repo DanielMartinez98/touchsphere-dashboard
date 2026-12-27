@@ -1,4 +1,4 @@
-import { HAND, add, arms, clamp01, nods, noise, side, smooth, type Gesture, type GestureClock, type Key, type Pose } from './engine'
+import { HAND, add, clamp01, nods, noise, side, smooth, type Gesture, type Pose, type Via, type Vowel } from './engine'
 
 // ── Things she does unasked ──────────────────────────────────────────────────
 // Idle flourishes when nothing has happened for a while, and the gestures of
@@ -9,8 +9,8 @@ import { HAND, add, arms, clamp01, nods, noise, side, smooth, type Gesture, type
 // eyes move before the head, and a talking gesture's stroke waits for a
 // stressed syllable (`onAccent`).
 //
-// One-handed ones are written for her RIGHT hand; `mirror()` makes the left
-// one, and `Repertoire` picks which, alternating.
+// One-handed ones are written for one hand; `Repertoire` picks which hand
+// plays it, alternating, and the engine mirrors it (mirrored() in engine.ts).
 
 const R = (p: Pose) => side('r', p)
 const L = (p: Pose) => side('l', p)
@@ -19,17 +19,16 @@ const L = (p: Pose) => side('l', p)
 const env = (tau: number, a: number, h: number, r: number) =>
   tau <= 0 ? 0 : tau < a ? smooth(tau / a) : tau < a + h ? 1 : 1 - smooth((tau - a - h) / r)
 
-/** A hand out at her side, clear of the skirt: where a hand goes on its way
- *  between in front of her and behind her, so it never passes through. */
-const OUT_AT_SIDE = { hx: 0.36, hy: -0.8, hz: 0.02, px: 1, py: -0.2, pz: -0.5, fx: 0.1, tw: 0.2, touch: 0 }
 /** Hands behind her back, one over the other. */
 const BEHIND: Pose = {
   ...R({ hx: -0.09, hy: -0.82, hz: -0.27, px: 0.6, py: -0.3, pz: 0.3, fx: 0.15, tw: 0.4, ...HAND.RELAXED, touch: 1 }),
   ...L({ hx: -0.03, hy: -0.86, hz: -0.25, px: 0.5, py: -0.3, pz: 0.3, fx: 0.15, tw: 0.4, ...HAND.RELAXED, touch: 1 }),
 }
-const SIDE_VIA: NonNullable<Key['via']> = { l: [0.42, -0.72, 0.0], r: [0.42, -0.72, 0.0] }
+const SIDE_VIA: Via = { l: [0.42, -0.72, 0.0], r: [0.42, -0.72, 0.0] }
 /** Palm up and open, fingers easy: the hand of someone explaining. */
 const PALM_UP = { th: 0.05, ix: 0.04, md: 0.1, rg: 0.18, lt: 0.26, sp: 0.55, vee: 0 }
+
+const HUM: [Vowel, number] = ['ou', 0], YAWN: [Vowel, number] = ['aa', 0]
 
 export const FLOURISHES: Record<string, Gesture> = {
   // ══ Idle ══════════════════════════════════════════════════════════════════
@@ -81,11 +80,11 @@ export const FLOURISHES: Record<string, Gesture> = {
       { t: 1.05, hold: 1.1, via: { l: [0.78, 0.1, 0.22], r: [0.8, 0.05, 0.2] }, pose: {
         ...R({ hx: -0.2, hy: 0.9, hz: 0.04, px: 1, py: 0.1, pz: -0.25, fx: -0.55, tw: 1.1, ...HAND.OPEN, sp: 0.3 }),
         ...L({ hx: -0.13, hy: 0.93, hz: 0.02, px: 1, py: 0, pz: -0.2, fx: -0.45, tw: 1.2, ...HAND.OPEN, sp: 0.4 }),
-        spP: -0.05, chP: -0.07, spR: 0.08, chR: 0.06, hdP: -0.1, hdR: 0.05, lfHeel: 0.26, rfHeel: 0.2, hpH: 0.012 } },
+        spP: -0.05, chP: -0.07, spR: 0.08, chR: 0.06, hdP: -0.1, hdR: 0.05, lfHeel: 0.26, rfHeel: 0.2 } },
       { t: 0.7, pose: {
         ...R({ hx: 0.78, hy: -0.15, hz: 0.1, px: 0.3, py: -0.6, pz: -0.7, fx: 0, tw: 0.2, ...HAND.RELAXED }),
         ...L({ hx: 0.72, hy: -0.28, hz: 0.12, px: 0.3, py: -0.6, pz: -0.7, fx: 0, tw: 0.2, ...HAND.RELAXED }),
-        spP: 0.01, chP: 0.02, spR: 0, chR: 0, hdP: 0.03, hdR: -0.02, lfHeel: 0, rfHeel: 0, hpH: 0 } },
+        spP: 0.01, chP: 0.02, spR: 0, chR: 0, hdP: 0.03, hdR: -0.02, lfHeel: 0, rfHeel: 0 } },
     ],
     eyes: (c) => env(c.hold - 0.05, 0.25, 0.75, 0.3),
     add(c, o) {
@@ -98,17 +97,12 @@ export const FLOURISHES: Record<string, Gesture> = {
   // Rocking: up on her toes, back onto her heels, up again a little less, with
   // her hands behind her. The hips counter each way so she stays balanced.
   rockHeels: {
-    retract: 0.7,
-    keys: [
-      { t: 0.7, hold: 2.3, via: SIDE_VIA, pose: { ...BEHIND, chP: -0.03 } },
-      { t: 0.5, pose: { ...arms(OUT_AT_SIDE, {}, { hy: -0.84 }), chP: 0 } },
-    ],
+    retract: 1.0,
+    keys: [{ t: 0.7, hold: 2.3, via: SIDE_VIA, pose: { ...BEHIND, chP: -0.03 } }],
     add(c, o) {
       const up1 = env(c.t - 0.45, 0.32, 0.22, 0.3), back = env(c.t - 1.3, 0.3, 0.3, 0.35), up2 = env(c.t - 2.25, 0.28, 0.15, 0.4) * 0.6
       const up = up1 + up2
       add(o, 'lfHeel', up * 0.3); add(o, 'rfHeel', up * 0.27)
-      // Heels up lifts all of her, not just the ankles.
-      add(o, 'hpH', up * 0.014)
       add(o, 'hpZ', up * 0.008 - back * 0.02)
       add(o, 'lfP', -back * 0.2); add(o, 'rfP', -back * 0.24)
       add(o, 'spP', back * 0.06 - up * 0.02); add(o, 'hdP', -back * 0.05 + up * 0.03)
@@ -119,13 +113,11 @@ export const FLOURISHES: Record<string, Gesture> = {
   // Adjusting her headset: left hand up to the earpiece, head tipped into it,
   // eyes off to the side as if listening to something, two small presses.
   headset: {
-    antic: 0.12, retract: 0.8, lag: { head: 0.1 },
+    antic: 0.12, retract: 1.0, lag: { head: 0.1 },
     keys: [
       { t: 0.8, hold: 1.25, via: { l: [0.45, -0.25, 0.3] }, pose: {
         ...L({ hx: 0.12, hy: 0.27, hz: 0.1, px: 1, py: -0.6, pz: 0.2, fx: 0.25, tw: -0.9, th: 0.2, ix: 0.2, md: 0.3, rg: 0.5, lt: 0.6, sp: 0.2 }),
         hdR: 0.08, nkR: 0.03, hdY: -0.06, hdP: 0.03, chR: -0.015 } },
-      // Away from the head sideways before it comes down, not across her face.
-      { t: 0.4, pose: { ...L({ hx: 0.45, hy: -0.2, hz: 0.25, px: 1, py: -0.6, pz: -0.2, fx: 0.1, tw: -0.2, ...HAND.RELAXED }), hdR: 0.02, nkR: 0, hdY: 0, hdP: 0, chR: 0 } },
     ],
     gaze: (c) => (c.t > 0.35 && c.hold < 1.0 ? [-0.28, -0.1] : null),
     add(c, o) {
@@ -180,19 +172,21 @@ export const FLOURISHES: Record<string, Gesture> = {
     },
     eyes: (c) => 0.25 * env(c.t - 1.2, 0.6, 1.6, 0.6),
     gaze: (c) => (c.t > 1.0 && c.t < 3.6 ? [0.22, 0.12] : null),
+    // Lips just parted on the tune, a little more on each beat.
+    mouth: (c) => { HUM[1] = env(c.t - 0.5, 0.5, c.dur - 2.2, 0.8) * (0.16 + 0.1 * Math.sin(Math.PI * clamp01(((c.t / 0.62) % 1) / 0.5))); return HUM },
   },
 
   // A small yawn behind her hand: the hand comes up to her mouth, her head
   // tips back, shoulders rise, eyes close; then everything lets go at once.
   yawn: {
-    antic: 0.15, retract: 0.9, faceMayCloseEyes: true,
+    antic: 0.15, retract: 1.1, faceMayCloseEyes: true,
     keys: [
       { t: 0.75, hold: 1.25, via: { l: [0.3, -0.3, 0.42] }, pose: {
-        ...L({ hx: -0.13, hy: 0.11, hz: 0.27, px: 0.6, py: -1, pz: 0.15, fx: 0.35, tw: 0.5, th: 0.15, ix: 0.12, md: 0.16, rg: 0.22, lt: 0.3, sp: 0.1 }),
+        ...L({ hx: -0.12, hy: 0.17, hz: 0.31, px: 1, py: -0.3, pz: 0.1, fx: 0.3, tw: 0.2, th: 0.15, ix: 0.12, md: 0.16, rg: 0.22, lt: 0.3, sp: 0.1 }),
         hdP: -0.09, nkP: -0.03, hdR: 0.05, chP: -0.04, lsh: 0.1, rsh: 0.09 } },
-      { t: 0.4, pose: { ...L({ hx: 0.3, hy: -0.3, hz: 0.38, px: 0.8, py: -0.7, pz: -0.2, fx: 0.1, tw: 0.1, ...HAND.RELAXED }), hdP: 0.03, nkP: 0, hdR: 0, chP: 0.01, lsh: 0, rsh: 0 } },
     ],
     eyes: (c) => env(c.hold - 0.05, 0.3, 0.75, 0.25),
+    mouth: (c) => { YAWN[1] = 0.8 * env(c.hold - 0.02, 0.35, 0.65, 0.3); return YAWN },
     add(c, o) {
       // The breath in: the chest fills through the hold and drops at the end.
       const fill = env(c.hold, 0.9, 0.2, 0.25)
@@ -206,12 +200,10 @@ export const FLOURISHES: Record<string, Gesture> = {
     keys: [], seconds: 3.0, retract: 0.6,
     add(c, o) {
       const a = env(c.t - 0.1, 0.4, 0.3, 0.5), b = env(c.t - 0.95, 0.4, 0.3, 0.55), drop = env(c.t - 2.0, 0.2, 0.1, 0.5)
-      // One shoulder up, back and down, then the other; the arm hangs from
-      // it, so the hand rides up a couple of centimetres and the head tips
-      // toward the lifted shoulder. Then both settle a touch lower: looser.
+      // One shoulder up, back and down, then the other (the rig carries the
+      // hanging arm with it) and the head tips toward the lifted shoulder. Then both settle a touch lower: looser.
       add(o, 'rsh', a * 0.34 - drop * 0.06); add(o, 'rshF', -smooth(a) * 0.2)
       add(o, 'lsh', b * 0.32 - drop * 0.06); add(o, 'lshF', -smooth(b) * 0.18)
-      add(o, 'rhy', a * 0.05 - drop * 0.01); add(o, 'lhy', b * 0.05 - drop * 0.01)
       add(o, 'hdR', a * 0.11 - b * 0.1); add(o, 'nkR', a * 0.04 - b * 0.04)
       add(o, 'chY', (a - b) * 0.06); add(o, 'chR', (b - a) * 0.03); add(o, 'chP', -(a + b) * 0.03 + drop * 0.03)
       add(o, 'hdP', (a + b) * -0.04 + drop * 0.05)
@@ -223,12 +215,11 @@ export const FLOURISHES: Record<string, Gesture> = {
   // toes for a moment: "what are you working on?". The hips go back as the
   // chest comes forward.
   leanIn: {
-    antic: 0.15, retract: 0.75, face: 'happy',
+    antic: 0.15, retract: 1.0, face: 'happy',
     keys: [
       { t: 0.75, hold: 1.5, via: SIDE_VIA, pose: {
         ...BEHIND, spP: 0.16, chP: 0.13, hpZ: -0.03, hpP: 0.07, hdP: -0.2, nkP: -0.07, hdR: 0.17, nkR: 0.05, hdY: 0.05, chR: -0.03,
-        lfHeel: 0.12, rfHeel: 0.16, hpH: 0.005 } },
-      { t: 0.55, pose: { ...arms(OUT_AT_SIDE, { hy: -0.84 }), spP: 0.01, chP: 0, hpZ: 0, hpP: 0, hdP: 0, nkP: 0, hdR: 0.03, nkR: 0, hdY: 0, chR: 0, lfHeel: 0, rfHeel: 0, hpH: 0 } },
+        lfHeel: 0.12, rfHeel: 0.16 } },
     ],
     add(c, o) {
       // A small bounce as she arrives, and her head keeps moving in the hold.
@@ -381,36 +372,10 @@ export const FLOURISHES: Record<string, Gesture> = {
   },
 }
 
-// ── Left-handed twins ────────────────────────────────────────────────────────
-
-const SIDED = /^[lr](h[xyz]|p[xyz]|fx|dv|tw|th|ix|md|rg|lt|sp|vee|sh|shF|touch|f[XHZAYP]|fHeel)$/
-/** Whole-body keys that change sign in a mirror: yaw, roll, sideways. */
-const SIGNED = /^((hd|nk|ch|uc|sp|hp)[YR]|hpX|wt|rootYaw)$/
-const other = (k: string) => (SIDED.test(k) ? (k[0] === 'l' ? 'r' : 'l') + k.slice(1) : k)
-function mirrorPose(p: Pose): Pose {
-  const out: Pose = {}
-  for (const k in p) out[other(k)] = SIGNED.test(k) ? -p[k]! : p[k]!
-  return out
-}
-const scratch: Pose = {}
-const mirrorFn = (f: ((c: GestureClock, o: Pose) => void) | undefined) => f && ((c: GestureClock, o: Pose) => {
-  for (const k in scratch) delete scratch[k]
-  f(c, scratch)
-  for (const k in scratch) add(o, other(k), SIGNED.test(k) ? -scratch[k]! : scratch[k]!)
-})
-/** The same gesture with left and right swapped. */
-function mirror(g: Gesture): Gesture {
-  const antic = typeof g.antic === 'object' && g.antic.pose ? { ...g.antic, pose: mirrorPose(g.antic.pose) } : g.antic
-  return {
-    ...g, antic,
-    keys: g.keys.map(k => ({ ...k, pose: mirrorPose(k.pose), via: k.via && { l: k.via.r, r: k.via.l } })),
-    add: mirrorFn(g.add), direct: mirrorFn(g.direct),
-    gaze: g.gaze && ((c) => { const v = g.gaze!(c); return v && [-v[0], v[1]] }),
-  }
-}
-/** One-handed (or one-sided) gestures: each gets a twin named with an L. */
-const HANDED = ['glance', 'hairFlick', 'headset', 'yawn', 'hi', 'explain', 'count', 'idea', 'me', 'present', 'tilt', 'chop'] as const
-for (const name of HANDED) FLOURISHES[name + 'L'] = mirror(FLOURISHES[name]!)
+/** One-handed (or one-sided) gestures, each written for one hand. Asked for
+ *  by name with an L on the end (`yawnL`), any gesture plays mirrored: see
+ *  gestureNamed() in index.ts. */
+const HANDED = ['glance', 'hairFlick', 'headset', 'yawn', 'hi', 'explain', 'count', 'idea', 'me', 'present', 'tilt', 'chop']
 
 // ── Choosing ─────────────────────────────────────────────────────────────────
 
@@ -446,7 +411,7 @@ export class Repertoire {
     for (const [n, w] of pool) { if ((r -= w) <= 0) { name = n; break } }
     this.recent.push(name)
     if (this.recent.length > 4) this.recent.shift()
-    if (!(HANDED as readonly string[]).includes(name)) return name
+    if (!HANDED.includes(name)) return name
     this.hand = this.hand === 'L' ? '' : 'L'
     return name + this.hand
   }

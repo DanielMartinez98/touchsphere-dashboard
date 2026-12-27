@@ -49,12 +49,12 @@ const CHEER_B = CHEER_A_LAND + 0.05
 const [CHEER_B_OFF, CHEER_B_LAND] = hopAir(CHEER_HOP_B).map(t => t + CHEER_B) as [number, number]
 
 // The jump: a real one. The times come from the hop itself.
-const JUMP: Hop = { height: 0.088, crouch: 0.06, crouchS: 0.3 }
+const JUMP: Hop = { height: 0.078, crouch: 0.06, crouchS: 0.3 }
 const JUMP_AT = 0.06
 const [JUMP_OFF, JUMP_LAND] = hopAir(JUMP).map(t => t + JUMP_AT) as [number, number]
 
 const PEACE_HIT = 0.16 + 0.34
-const POSE_WIND = 0.26, POSE_SNAP = 0.38, POSE_HOLD = 1.3
+const POSE_WIND = 0.26, POSE_SNAP = 0.4, POSE_HOLD = 1.3
 const POSE_DOWN = 0.38
 const POSE_OUT = POSE_WIND + POSE_SNAP + POSE_HOLD
 
@@ -63,6 +63,8 @@ const SHOW_END = SHOW_WIND + SHOW_TURN_S
 
 const SHOOT_AIM = 0.14 + 0.3 + 0.08 + 0.2  // the arm is out and aimed
 const SHOOT_BANGS = [0.22, 0.62]           // seconds after that
+/** Lids for a wink, [her left, her right]: the gestures write the left. */
+const WINK: [number, number] = [0, 0]
 
 export const CUE_GESTURES: Record<string, Gesture> = {
   // A real greeting. The right hand goes up beside her head, palm to the
@@ -154,8 +156,8 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // punch up again, hands open, on a second smaller hop with a heel kicked back.
   cheer: {
     antic: { t: 0.2, pose: {
-      ...side('r', { hx: 0.1, hy: -0.16, hz: 0.36, px: 0.7, py: -0.8, pz: -0.45, tw: 0.5, ...HAND.FIST }),
-      ...side('l', { hx: 0.08, hy: -0.22, hz: 0.34, px: 0.7, py: -0.8, pz: -0.45, tw: 0.5, ...HAND.FIST }),
+      ...side('r', { hx: 0.2, hy: -0.12, hz: 0.34, px: 1, py: -0.15, pz: -0.4, tw: 0.5, ...HAND.FIST }),
+      ...side('l', { hx: 0.18, hy: -0.18, hz: 0.32, px: 1, py: -0.15, pz: -0.4, tw: 0.5, ...HAND.FIST }),
       spP: 0.08, hdP: 0.06 } },
     retract: 0.65, face: 'excited', handSpeed: 3.4,
     keys: [
@@ -177,7 +179,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
         ...side('l', { hx: 0.48, hy: 0.84, hz: 0.08, px: 0.6, py: -0.3, pz: -0.8, fx: -0.1, tw: 0.3, ...HAND.OPEN }),
         spP: -0.03, chP: -0.07, hdP: -0.13, hdR: 0.07 } },
       // Down through the front, elbows bent: hands together under her chin.
-      { t: 0.5, hold: 0.25, pose: {
+      { t: 0.56, hold: 0.25, pose: {
         ...side('r', { hx: -0.02, hy: -0.12, hz: 0.36, px: 0.7, py: -1, pz: -0.2, tw: 0.5, ...HAND.FIST }),
         ...side('l', { hx: -0.04, hy: -0.16, hz: 0.38, px: 0.7, py: -1, pz: -0.2, tw: 0.5, ...HAND.FIST }),
         hdR: 0.1, hdP: 0.02, lsh: 0.04, rsh: 0.04 } },
@@ -217,22 +219,23 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // past her sides as she leaves the floor, one heel tucked up behind in the
   // air, knees taking the landing with the arms out for balance.
   jump: {
-    retract: 0.6, face: 'excited', handSpeed: 4.8,
+    retract: 0.6, face: 'excited', handSpeed: 5,
     keys: [
       { t: JUMP_AT + 0.2, pose: {
         ...side('r', { hx: 0.48, hy: -0.7, hz: -0.34, px: 0.6, py: 0.2, pz: -1, ...HAND.RELAXED }),
         ...side('l', { hx: 0.44, hy: -0.76, hz: -0.28, px: 0.6, py: 0.2, pz: -1, ...HAND.RELAXED }),
-        spP: 0.2, chP: 0.06, hdP: -0.1 } },
-      { t: 0.4, hold: JUMP_LAND - 0.1 - (JUMP_AT + 0.6),
+        // Squarely on both feet: nobody jumps off one hip.
+        spP: 0.2, chP: 0.06, hdP: -0.1, wt: 0, hpR: 0 } },
+      { t: 0.4, hold: JUMP_LAND - 0.04 - (JUMP_AT + 0.6),
         via: { r: [0.74, 0.05, 0.1], l: [0.74, -0.02, 0.12] },
         pose: {
           ...side('r', { hx: 0.44, hy: 0.86, hz: 0.06, px: 0.6, py: -0.3, pz: -0.8, fx: -0.1, ...HAND.OPEN }),
           ...side('l', { hx: 0.56, hy: 0.78, hz: 0.08, px: 0.6, py: -0.3, pz: -0.8, fx: -0.1, ...HAND.OPEN }),
-          spP: -0.06, chP: -0.08, hdP: -0.14 } },
+          spP: -0.06, chP: -0.08, hdP: -0.14, wt: 0, hpR: 0 } },
       { t: 0.32, hold: 0.12, via: { r: [0.74, 0.22, 0.12], l: [0.74, 0.16, 0.12] }, pose: {
         ...side('r', { hx: 0.56, hy: -0.5, hz: 0.06, px: 0.8, py: -0.2, pz: -0.8, fx: -0.3, ...HAND.OPEN, sp: 0.5 }),
         ...side('l', { hx: 0.5, hy: -0.58, hz: 0.08, px: 0.8, py: -0.2, pz: -0.8, fx: -0.3, ...HAND.OPEN, sp: 0.5 }),
-        spP: 0.12, chP: 0.03, hdP: -0.04 } },
+        spP: 0.12, chP: 0.03, hdP: -0.04, wt: 0, hpR: 0 } },
     ],
     direct(c, o) {
       hop(c.t - JUMP_AT, o, JUMP)
@@ -245,7 +248,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   },
 
   // The idol peace sign: a V beside her right eye, palm out, landing with a
-  // little bounce and a closed-eye smile; head tipped toward it, hip popped to
+  // little bounce and a wink; head tipped toward it, hip popped to
   // the left with the left hand on it, right knee slack.
   peace: {
     antic: 0.16, retract: 0.65, face: 'happy', handSpeed: 6,
@@ -258,7 +261,8 @@ export const CUE_GESTURES: Record<string, Gesture> = {
       const b = kick(c.t, PEACE_HIT - 0.1, 0.1, 0.22)
       add(o, 'hpH', -0.014 * b); add(o, 'rhy', -0.03 * b); add(o, 'hdP', 0.03 * b)
     },
-    eyes: (c) => bump(c.t, PEACE_HIT - 0.05, PEACE_HIT + 0.38) ** 0.5,
+    // A wink as it lands (the eye away from the hand), not both eyes shut.
+    eyes: (c) => { WINK[0] = bump(c.t, PEACE_HIT - 0.06, PEACE_HIT + 0.5) ** 0.5; return WINK },
   },
 
   // Her signature. She winds down and across, then snaps the right arm
@@ -268,16 +272,12 @@ export const CUE_GESTURES: Record<string, Gesture> = {
     antic: { t: POSE_WIND, pose: {
       ...side('r', { hx: -0.12, hy: -0.5, hz: 0.34, px: 0.8, py: -0.6, pz: -0.3, tw: 0.4, ...HAND.FIST }),
       spP: 0.1, chY: 0.12, hdP: 0.08, hpH: -0.02, wt: -0.3 } },
-    retract: 0.5, face: 'excited', handSpeed: 6.8,
+    retract: POSE_DOWN + 0.5, face: 'excited', handSpeed: 6.8,
     keys: [{ t: POSE_SNAP, hold: POSE_HOLD, ease: 'out', via: { r: [0.42, 0.2, 0.3] }, pose: {
       ...side('r', { hx: 0.2, hy: 0.93, hz: 0.06, px: 1, py: 0, pz: -0.3, fx: -0.05, tw: 0.3, ...HAND.POINT }),
       ...side('l', HAND_ON_HIP),
       ...standOn(1, 1.2), rfHeel: 0.45, rfY: 0.25,
-      hdR: -0.08, hdP: -0.12, hdY: 0.06, chP: -0.05, spP: -0.02 } },
-    // Down past her side, clear of her face.
-    { t: POSE_DOWN, pose: {
-      ...side('r', { hx: 0.55, hy: -0.1, hz: 0.2, px: 0.8, py: -0.5, pz: -0.5, tw: 0.2, ...HAND.RELAXED }),
-      ...side('l', HAND_ON_HIP), wt: 0.4 } }],
+      hdR: -0.08, hdP: -0.12, hdY: 0.06, chP: -0.05, spP: -0.02 } }],
     direct(c, o) {
       // The right foot steps out as the arm goes up, and home before she leaves.
       if (c.t < POSE_OUT) step(c.t - POSE_WIND + 0.04, o, 'r', { to: [0.055, 0.02], seconds: 0.24 })
@@ -315,7 +315,8 @@ export const CUE_GESTURES: Record<string, Gesture> = {
         const body = Math.PI * 2 * t / SHOW_TURN_S
         const whip = ramp(body, 1.25, 2.6)
         const rel = Math.max(-1.25, Math.min(1.25, (1 - whip) * -body + whip * (Math.PI * 2 - body)))
-        add(o, 'hdY', rel * 0.56); add(o, 'nkY', rel * 0.24); add(o, 'chY', rel * 0.2)
+        // The chest takes little of it: it carries the arms, and they are out wide.
+        add(o, 'hdY', rel * 0.62); add(o, 'nkY', rel * 0.3); add(o, 'chY', rel * 0.08)
       }
     },
     seconds: SHOW_END + 0.2,
@@ -325,7 +326,10 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // viewer with one eye shut, fires twice (the hand kicks up, she rocks back),
   // then blows across the fingertip. Left hand on her hip throughout.
   shoot: {
-    antic: 0.14, retract: 0.6, face: 'wink', handSpeed: 6,
+    antic: 0.14, retract: 0.6, handSpeed: 6,
+    // One eye shut while she aims and fires; the smile comes when she is done.
+    eyes: (c) => { WINK[0] = smooth((c.t - SHOOT_AIM + 0.12) / 0.12) * (1 - smooth((c.t - SHOOT_AIM - SHOOT_BANGS[1]! - 0.12) / 0.22)); return WINK },
+    face: (c) => (c.t > SHOOT_AIM + SHOOT_BANGS[1]! + 0.2 ? 'happy' : null),
     keys: [
       { t: 0.3, hold: 0.08, pose: {
         ...side('r', { hx: 0.16, hy: 0.14, hz: 0.3, px: 0.8, py: -0.9, pz: -0.1, fx: -0.2, tw: 0.6, ...HAND.GUN }),

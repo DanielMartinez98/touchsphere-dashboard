@@ -32,8 +32,8 @@ const SOFT = { th: 0.3, ix: 0.3, md: 0.4, rg: 0.5, lt: 0.58, sp: 0.1, vee: 0 }
 /** Hands loosely together in front of the skirt, right over left and a little
  *  off centre: the idol's "waiting nicely". */
 const IDLE_FRONT: Pose = {
-  ...R({ hx: -0.2, hy: -0.775, hz: 0.33, px: 0.8, py: -0.25, pz: -0.55, fx: 0.3, tw: 0.75, dv: 0.1, ...SOFT, touch: 1 }),
-  ...L({ hx: -0.13, hy: -0.83, hz: 0.3, px: 0.8, py: -0.3, pz: -0.5, fx: 0.2, tw: 0.6, ...SOFT, ix: 0.45, md: 0.55, touch: 1 }),
+  ...R({ hx: -0.1, hy: -0.8, hz: 0.3, px: 0.8, py: -0.25, pz: -0.55, fx: 0.25, tw: 0.75, dv: 0.25, ...SOFT, touch: 1 }),
+  ...L({ hx: -0.07, hy: -0.83, hz: 0.27, px: 0.8, py: -0.3, pz: -0.5, fx: 0.2, tw: 0.7, dv: 0.25, ...SOFT, ix: 0.45, md: 0.55, touch: 1 }),
   spP: 0.015, chP: 0.01,
 }
 /** One hand behind her back, the other hanging easy just in front of the thigh. */
@@ -69,7 +69,7 @@ const LISTEN_STANCES = [LISTEN, flip(LISTEN)]
  *  closer in, quiet. Beats and talking gestures leave from here and come back. */
 const SPEAK: Pose = {
   ...R({ hx: 0.2, hy: -0.54, hz: 0.48, px: 0.6, py: -0.7, pz: -0.4, fx: 0.08, tw: -0.45, th: 0.15, ix: 0.12, md: 0.2, rg: 0.3, lt: 0.38, sp: 0.35, vee: 0 }),
-  ...L({ hx: 0.02, hy: -0.8, hz: 0.31, px: 0.7, py: -0.4, pz: -0.6, fx: 0.2, tw: 0.2, ...SOFT, touch: 0.7 }),
+  ...L({ hx: 0.04, hy: -0.87, hz: 0.22, px: 0.45, py: -0.3, pz: -0.85, fx: 0.15, tw: 0.05, ...SOFT, touch: 0.8 }),
   spP: 0.015, chP: -0.01,
 }
 const SPEAK_STANCES = [SPEAK, flip(SPEAK)]
@@ -265,14 +265,6 @@ export class Life {
   private wRest = 0
   private stances: Record<LifeMode, Pose> = { idle: IDLE_FRONT, talk: SPEAK, listen: LISTEN, rest: REST_BACK }
   private blinkNow = false
-  // The stance last handed to the animator, where she is headed, and a
-  // stance to pass through on the way (see pose()).
-  private current: Pose = IDLE_FRONT
-  private target: Pose = IDLE_FRONT
-  private via: Pose | null = null
-  private viaUntil = 0
-  private finalSeconds = 0.9
-
   private fidget = { kind: 'tilt' as (typeof FIDGETS)[number], at: -9, len: 1, sign: 1 }
   private nextFidget = 5 + Math.random() * 6
   // Idle: a head tilt that changes when she changes legs.
@@ -318,44 +310,24 @@ export class Life {
       this.bodyMode = mode
       this.moveSeconds = MOVE_S[mode]
     }
-    const want = this.stances[this.bodyMode]
-    if (want !== this.target) {
-      // A hand that has to get from in front of her to behind her (or back)
-      // goes out round the hip, never through it: for the first part of the
-      // move it heads for a spot out at her side, then carries on.
-      this.target = want
-      this.via = null
-      for (const s of ['l', 'r'] as const) {
-        const a = this.current[s + 'hz'] ?? 0, b = want[s + 'hz'] ?? 0
-        // ...and the same for a hand in front of the skirt that is going to
-        // hang at (or just behind) the hip: straight there cuts the corner
-        // of the hip.
-        const round = (a * b < 0 && Math.min(Math.abs(a), Math.abs(b)) > 0.1) || (Math.max(a, b) > 0.15 && Math.min(a, b) < 0.06)
-        if (round) {
-          this.via = { ...(this.via ?? want), ...side(s, { hx: 0.36, hy: -0.8, hz: 0.02, px: 1, py: -0.2, pz: -0.5, fx: 0.1, tw: 0.2, touch: 0 }) }
-        }
-      }
-      if (this.via) {
-        this.finalSeconds = Math.max(0.8, this.moveSeconds * 0.85)
-        this.moveSeconds = 0.75
-        this.viaUntil = t + 0.42
-      }
-    }
-    if (this.via && t >= this.viaUntil) { this.via = null; this.moveSeconds = this.finalSeconds }
-    return (this.current = this.via ?? this.target)
+    return this.stances[this.bodyMode]
   }
 
   /** True once when she should blink (a sentence ended, the state changed, she
    *  caught herself dozing): the caller passes it to the gaze. */
   takeBlink(): boolean { const b = this.blinkNow; this.blinkNow = false; return b }
 
-  /** Call once a frame with the stance from the animator. */
-  update(c: LifeClock, out: Pose) {
+  /** Call once a frame with the stance from the animator. What depends on
+   *  what she is doing goes into `out`; what never stops (breathing, the sway
+   *  of standing) goes into `alive`, which the animator adds over a gesture
+   *  too. */
+  update(c: LifeClock, out: Pose, alive: Pose) {
+    for (const k in alive) alive[k] = 0
     const k = 1 - Math.exp(-c.dt / 0.16)
     this.wTalk += ((this.mode === 'talk' ? 1 : 0) - this.wTalk) * k
     this.wListen += ((this.mode === 'listen' ? 1 : 0) - this.wListen) * k
     this.wRest += ((this.mode === 'rest' ? 1 : 0) - this.wRest) * (1 - Math.exp(-c.dt / 0.5))
-    this.stand(c, out)
+    this.stand(c, out, alive)
     if (this.wTalk > 0.01) this.talk(c, out)
     else { this.emphasis = 0; this.inPhrase = false; this.energy = 0 }
     if (this.wListen > 0.01) this.listen(c, out)
@@ -364,7 +336,7 @@ export class Life {
   }
 
   /** Under everything: legs, contrapposto, breathing, drift, fidgets. */
-  private stand(c: LifeClock, out: Pose) {
+  private stand(c: LifeClock, out: Pose, alive: Pose) {
     const { t, amount: a } = c
     const calm = this.wRest
     const legs = this.legs
@@ -415,11 +387,11 @@ export class Life {
     // it is most of what sells "alive" on a still figure. In for 38% of the
     // cycle, out for 50%, a pause (engine.breath).
     const b = breath(t, lerp(4.1, 5.4, calm)) - 0.4
-    add(out, 'chP', -b * 0.026)
-    add(out, 'spP', -b * 0.008)
-    add(out, 'lsh', b * 0.024); add(out, 'rsh', b * 0.026)
-    add(out, 'lhy', b * 0.006); add(out, 'rhy', b * 0.007)
-    add(out, 'hdP', b * 0.008)
+    add(alive, 'chP', -b * 0.026)
+    add(alive, 'spP', -b * 0.008)
+    add(alive, 'lsh', b * 0.024); add(alive, 'rsh', b * 0.026)
+    add(alive, 'lhy', b * 0.003); add(alive, 'rhy', b * 0.003)
+    add(alive, 'hdP', b * 0.008)
 
     // Drift: arms, head and spine wander a hair, each on its own noise. Kept
     // well under what a gesture uses, so standing never reads as fidgeting.
@@ -435,9 +407,9 @@ export class Life {
     // Postural sway: nobody stands perfectly still. The hips wander a couple
     // of millimetres over the planted feet, slowly and never on a loop, so
     // even the pause at the end of a breath is not a frozen frame.
-    add(out, 'hpX', noise(t * 0.35, 30) * 0.0022)
-    add(out, 'hpZ', noise(t * 0.28, 31) * 0.0026)
-    add(out, 'chR', noise(t * 0.31, 32) * 0.004)
+    add(alive, 'hpX', noise(t * 0.35, 30) * 0.0022)
+    add(alive, 'hpZ', noise(t * 0.28, 31) * 0.0026)
+    add(alive, 'chR', noise(t * 0.31, 32) * 0.004)
 
     // A small fidget now and then, never the same one twice running: a head
     // tilt, fingers curling, one shoulder, a turn of a wrist.

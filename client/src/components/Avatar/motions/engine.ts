@@ -28,11 +28,12 @@ import type { BodyMetrics, Pose } from '../rig'
 //   fx dv tw   wrist flex (+ toward the palm), side bend, forearm twist
 //   th ix md rg lt   finger curls (0 straight, 1 fist) · sp fan · vee index/middle V
 //   sh shF     extra shoulder shrug / forward (the rig already lifts the
-//              clavicle under a raised hand)
+//              clavicle under a raised hand, and carries the hand with a shrug)
 //   touch      1 = this hand may rest on the body (switches the keep-out off)
 //   fX fH fZ   foot offset, fractions of her height (x outward) · fA the angle
 //              the foot's spot is swung about the body (a step in a turn)
 //   fY toe-out · fP ankle pitch (toes down +) · fHeel heel lift on the ball
+//              (up on BOTH heels the rig raises the hips to match)
 // Whole body:
 //   sp* ch* nk* hd*   spine, chest, neck, head, each P pitch (+ forward),
 //                     Y yaw (+ to her left), R roll (+ leaning to her left)
@@ -59,8 +60,13 @@ import type { BodyMetrics, Pose } from '../rig'
 //         pose: side('r', { hx: 0.6, hy: 0.3, hz: 0.3, px: 1, py: -0.3, pz: -0.3, ...HAND.OPEN }) },
 //     ],
 //     retract: 0.6,             // seconds back to whatever stance is underneath
-//     face: 'happy',            // held from the start until the retract
+//     face: 'happy',            // held from the start until the retract; or a
+//                               //   function of the clock for a face that changes
 //     gaze: () => [0, 0],       // optional: where the eyes go, radians [yaw, pitch]
+//     eyes: (c) => [bump, 0],   // optional lids, 0 open to 1 shut: one number for
+//                               //   both, or [her left, her right] for a wink
+//     mouth: (c) => ['aa', 0.6],// optional mouth shape; lip-sync wins while she speaks
+//     retractVia: { r: [0.5, 0, 0.3] },  // optional: a point the hand passes going home
 //     add(c, o) {               // optional: extra motion on top, through the springs.
 //       if (c.hold > 0) add(o, 'rdv', Math.sin(c.hold * 9) * 0.1 * c.w)   // c.w fades it in and out
 //     },
@@ -73,6 +79,15 @@ import type { BodyMetrics, Pose } from '../rig'
 // For feet off the floor write `direct` instead of `add` (it bypasses the
 // springs so timing is exact) and call hop() or turnInPlace() in it: see
 // `jump` and `show` in gestures.ts.
+//
+// What you also get without writing it:
+//   · The way home. A hand coming down from above the shoulder to a stance in
+//     front, or passing between front and behind the hips, swings out past the
+//     body by itself (exitVia), in a retract and in a stance change alike.
+//   · Breathing and postural sway are added AFTER the gesture, so a channel a
+//     gesture owns for seconds still breathes.
+//   · The other hand. Any gesture plays mirrored under its name plus `L`
+//     (`yawnL`, gestureNamed in index.ts): write one side only.
 //
 // Three things that will surprise you otherwise:
 //   · Hands are placed in the CHEST's frame. When the torso bends or turns,
@@ -307,7 +322,10 @@ function keepOut(p: Pose, s: 'l' | 'r', body: BodyMetrics) {
   // Hands are placed in the chest's frame. When she bends forward her belly
   // and skirt swing into the space in front of that frame, so the ellipse
   // goes with them.
+  // A bow from the hips carries the skirt with the chest and leaves the legs
+  // standing, so only what is below the hips swings forward for that part.
   const cz = Math.sin((p['spP'] ?? 0) + (p['chP'] ?? 0)) * Math.max(0, -hy)
+    + Math.sin(p['hpP'] ?? 0) * Math.max(0, -hy - body.hipDrop + 0.1)
   const mx = (p[s + 'hx'] ?? 0) + body.shoulderX, hz = p[s + 'hz'] ?? 0
   // A hand asked for in front of her stays in front, however far she bends.
   const mz = hz >= 0 ? Math.max(hz - cz, 0.02) : hz - cz
@@ -320,15 +338,43 @@ function keepOut(p: Pose, s: 'l' | 'r', body: BodyMetrics) {
   p[s + 'hz'] = lerp(mz, oz, free) + cz
 }
 
+/** The way home for a hand whose plain arc would cross her, into vVia; false
+ *  when the plain arc will do. Two cases, and every gesture that ended in one
+ *  had grown an extra key to steer round it:
+ *   · up by her head, going to rest low in front: the arc swings it forward
+ *     and down the middle, across her face and chest. It goes out past her
+ *     own side instead, further out the higher it started;
+ *   · between in front of her and beside or behind her: round the hip. */
+const vVia: Vec3 = [0, 0, 0]
+function exitVia(a: Vec3, b: Vec3): boolean {
+  if (Math.max(a[0], b[0]) > 0.3) return false
+  if (a[1] > 0.05 && b[1] < -0.4) {
+    vVia[0] = Math.max(a[0], b[0]) + 0.2 + 0.3 * clamp01(a[1] / 0.6)
+    vVia[1] = (a[1] + b[1]) / 2
+    vVia[2] = Math.min(a[2], b[2], 0.12)
+    return true
+  }
+  const front = Math.max(a[2], b[2]), back = Math.min(a[2], b[2])
+  // (The same for a hand in front of the skirt that is going to hang at the
+  // hip: straight there cuts the corner of the hip.)
+  if (a[1] < -0.4 && b[1] < -0.4 && front > 0.15 && back < 0.06) {
+    vVia[0] = Math.max(a[0], b[0], 0.2) + 0.12; vVia[1] = (a[1] + b[1]) / 2 + 0.06; vVia[2] = (front + back) / 2
+    return true
+  }
+  return false
+}
+
+export type Via = { l?: Vec3; r?: Vec3 }
+
 /** Every key of a and b blended at u into out, hands on arcs and elbows as
  *  directions. */
-function blendPose(a: Pose, b: Pose, u: number, out: Pose): Pose {
+function blendPose(a: Pose, b: Pose, u: number, out: Pose, via?: Via): Pose {
   for (const k in a) out[k] = lerp(a[k]!, b[k] ?? 0, u)
   for (const k in b) if (!(k in a)) out[k] = b[k]! * u
   for (const s of SIDES) {
     for (const keys of [HAND_KEYS, POLE_KEYS]) {
       for (let i = 0; i < 3; i++) { va[i] = a[s + keys[i]!] ?? 0; vb[i] = b[s + keys[i]!] ?? 0 }
-      if (keys === HAND_KEYS) arc(va, vb, u, undefined); else poleBlend(va, vb, u)
+      if (keys === HAND_KEYS) arc(va, vb, u, via?.[s] ?? (exitVia(va, vb) ? vVia : undefined)); else poleBlend(va, vb, u)
       for (let i = 0; i < 3; i++) out[s + keys[i]!] = vo[i]!
     }
   }
@@ -347,7 +393,7 @@ export interface Key {
   /** How the travel is paced. Default 'inOut'; the springs soften all of them. */
   ease?: Ease
   /** A point each hand passes through halfway (shoulder-relative, arm lengths). */
-  via?: { l?: Vec3; r?: Vec3 }
+  via?: Via
   /** Wait at the key before until the voice stresses a syllable, then go: the
    *  stroke lands on the word. Gives up waiting after 0.6 s. */
   onAccent?: boolean
@@ -376,6 +422,10 @@ export interface Gesture {
   keys: Key[]
   /** Seconds to return to the stance underneath. */
   retract: number
+  /** A point each hand passes through on the way back. Without one, a hand
+   *  that is up by her head, or behind her back, goes home round her side on
+   *  its own (exitVia), so this is only for a path that rule does not make. */
+  retractVia?: Via
   /** Per-group clock offsets in seconds, over the defaults (LAG). */
   lag?: Partial<Record<Group, number>>
   /** Extra motion on top of the keys, through the springs (a wave's wiggle). */
@@ -388,17 +438,77 @@ export interface Gesture {
   /** Fastest a hand may travel while it plays, arm lengths per second.
    *  Default HAND_SPEED; raise it for a throw that has to be fast. */
   handSpeed?: number
-  /** Face cue held while it plays, until the retract. */
-  face?: string
+  /** Face cue. A name is held while it plays, until the retract; a function is
+   *  asked every frame, so a face can come on at the hit and change (null =
+   *  none just now). */
+  face?: string | ((c: GestureClock) => string | null)
   /** A face that shuts the eyes is swapped for an open-eyed one unless this is set. */
   faceMayCloseEyes?: boolean
   /** Where her eyes go, radians [yaw + to her left, pitch + up]; null = the viewer. */
   gaze?: (c: GestureClock) => [number, number] | null
-  /** Lids, 0 open .. 1 shut: closing the eyes on purpose. */
-  eyes?: (c: GestureClock) => number
+  /** Lids, 0 open .. 1 shut: closing the eyes on purpose. One number is both
+   *  eyes; a pair is [her left, her right], which is how to wink. */
+  eyes?: (c: GestureClock) => number | [left: number, right: number]
+  /** A mouth shape of her own (a yawn, a hum): the vowel and how far, 0..1.
+   *  Words win: it is ignored while she is speaking. */
+  mouth?: (c: GestureClock) => [shape: Vowel, amount: number] | null
+}
+export type Vowel = 'aa' | 'ih' | 'ou' | 'ee' | 'oh'
+
+// ── The other hand ───────────────────────────────────────────────────────────
+// A one-handed gesture is written once, for her right hand, and played on
+// either: mirrored() swaps the sides of every pose it holds or writes and
+// flips what has a sign (yaw, roll, sideways offsets, weight). The mirrored
+// gesture is made once and kept.
+
+const SIDED = /^[lr](h[xyz]|p[xyz]|fx|dv|tw|th|ix|md|rg|lt|sp|vee|sh|shF|touch|f[XHZAYP]|fHeel)$/
+const SIGNED = /^((sp|ch|uc|nk|hd|hp)[YR]|hpX|wt|rootYaw)$/
+function mirrorInto(p: Pose, out: Pose, sum: boolean) {
+  for (const k in p) {
+    const v = p[k]!
+    const mk = SIDED.test(k) ? (k[0] === 'l' ? 'r' : 'l') + k.slice(1) : k
+    const mv = SIGNED.test(k) || /^[lr]fA$/.test(k) ? -v : v
+    out[mk] = sum ? (out[mk] ?? 0) + mv : mv
+  }
+}
+const mirrorPose = (p: Pose): Pose => { const out: Pose = {}; mirrorInto(p, out, false); return out }
+const mirrorVia = (v: Via | undefined): Via | undefined => v && { l: v.r, r: v.l }
+const mirrorFn = (fn: ((c: GestureClock, out: Pose) => void) | undefined) => {
+  if (!fn) return undefined
+  // The function adds to what is there, so it writes into a scratch pose that
+  // is then added across.
+  const scratch: Pose = {}
+  return (c: GestureClock, out: Pose) => {
+    for (const k in scratch) delete scratch[k]
+    fn(c, scratch)
+    mirrorInto(scratch, out, true)
+  }
+}
+const mirrors = new WeakMap<Gesture, Gesture>()
+
+/** The same gesture on the other hand. */
+export function mirrored(g: Gesture): Gesture {
+  let m = mirrors.get(g)
+  if (!m) {
+    const { gaze, eyes } = g
+    const look: [number, number] = [0, 0], lids: [number, number] = [0, 0]
+    m = {
+      ...g,
+      antic: typeof g.antic === 'object' && g.antic.pose ? { ...g.antic, pose: mirrorPose(g.antic.pose) } : g.antic,
+      keys: g.keys.map(k => ({ ...k, pose: mirrorPose(k.pose), via: mirrorVia(k.via) })),
+      retractVia: mirrorVia(g.retractVia),
+      add: mirrorFn(g.add),
+      direct: mirrorFn(g.direct),
+      gaze: gaze && ((c) => { const at = gaze(c); if (!at) return null; look[0] = -at[0]; look[1] = at[1]; return look }),
+      eyes: eyes && ((c) => { const e = eyes(c); if (typeof e === 'number') return e; lids[0] = e[1]; lids[1] = e[0]; return lids }),
+    }
+    mirrors.set(g, m)
+    mirrors.set(m, g)
+  }
+  return m
 }
 
-interface Node { pose: Pose | null; arrive: number; leave: number; ease: Ease; via: Key['via']; gate: boolean; open: boolean }
+interface Node { pose: Pose | null; arrive: number; leave: number; ease: Ease; via: Via | undefined; gate: boolean; open: boolean }
 
 interface Playing {
   name: string
@@ -472,6 +582,7 @@ export class Animator {
   private from: Pose
   private moveT = 1
   private moveS = 1
+  private moveVia: Via | undefined
   private base: Pose = {}
   private target: Pose = {}
   private last: Pose = {}
@@ -501,15 +612,17 @@ export class Animator {
    *  the moment for a blink or a glance of her own. */
   get stroking(): boolean { return !!this.playing && this.playing.clock.t < this.playing.firstAt }
 
-  /** Change the stance underneath. The move takes `seconds`, on arcs. */
-  setStance(stance: Pose, seconds = 0.7) {
+  /** Change the stance underneath. The move takes `seconds`, on arcs (through
+   *  `via`, when the plain arc would cross her). */
+  setStance(stance: Pose, seconds = 0.7, via?: Via) {
     if (stance === this.stance) return
     // From wherever the last move had got to, so a change of mind mid-way
     // carries on from there.
-    this.from = blendPose(this.from, this.stance, smooth(this.moveT / this.moveS), {})
+    this.from = blendPose(this.from, this.stance, smooth(this.moveT / this.moveS), {}, this.moveVia)
     this.stance = stance
     this.moveT = 0
     this.moveS = seconds
+    this.moveVia = via
   }
 
   /** Start a frame: the stance (in transit, if it is changing), for the caller
@@ -518,7 +631,7 @@ export class Animator {
     this.moveT = Math.min(this.moveS, this.moveT + dt)
     const base = this.base
     for (const k in base) base[k] = 0
-    blendPose(this.from, this.stance, smooth(this.moveT / this.moveS), base)
+    blendPose(this.from, this.stance, smooth(this.moveT / this.moveS), base, this.moveVia)
     return base
   }
 
@@ -554,7 +667,7 @@ export class Animator {
     const retractAt = t
     const dur = gestureDuration(def)
     // The last stop is the stance itself, live.
-    nodes.push({ pose: null, arrive: Math.max(t + def.retract, 1e-3), leave: Infinity, ease: 'inOut', via: undefined, gate: false, open: true })
+    nodes.push({ pose: null, arrive: Math.max(t + def.retract, 1e-3), leave: Infinity, ease: 'inOut', via: def.retractVia, gate: false, open: true })
 
     const owned = new Set<string>()
     for (let i = 1; i < nodes.length; i++) for (const k in nodes[i]!.pose) owned.add(k)
@@ -578,8 +691,10 @@ export class Animator {
   }
 
   /** Finish a frame: gesture over the base, hands kept out of the body, then
-   *  the springs. Returns the pose for the rig. */
-  finish(dt: number, level: number, accent: number): Pose {
+   *  the springs. `alive` is what never stops (breathing, a little drift): it
+   *  is added over everything, so a gesture that takes the chest for five
+   *  seconds does not also stop her breathing. Returns the pose for the rig. */
+  finish(dt: number, level: number, accent: number, alive?: Pose): Pose {
     const { base, target, direct } = this
     for (const k in target) target[k] = 0
     for (const k in base) target[k] = base[k]!
@@ -602,6 +717,7 @@ export class Animator {
       else tail.def.direct?.(tail.clock, direct)
     }
 
+    if (alive) for (const k in alive) target[k] = (target[k] ?? 0) + alive[k]!
     keepOut(target, 'l', this.body)
     keepOut(target, 'r', this.body)
     this.limitHands(target, dt, this.playing?.def.handSpeed ?? HAND_SPEED)
@@ -681,7 +797,12 @@ export class Animator {
           vb[i] = own ? at(seg.b, s + keys[i]!, base) : base[s + keys[i]!] ?? 0
         }
         const u = own ? seg.u : release
-        if (keys === HAND_KEYS) arc(va, vb, u, own ? seg.b.via?.[s] : undefined); else poleBlend(va, vb, u)
+        if (keys === HAND_KEYS) {
+          // Only the way home steers itself round her: a key's path is the
+          // choreographer's.
+          const home = !own || seg.b.pose === null
+          arc(va, vb, u, (own ? seg.b.via?.[s] : undefined) ?? (home && exitVia(va, vb) ? vVia : undefined))
+        } else poleBlend(va, vb, u)
         for (let i = 0; i < 3; i++) out[s + keys[i]!] = vo[i]!
       }
       // A held hand is never frozen.
@@ -708,14 +829,39 @@ export interface Hop {
   crouchS?: number
 }
 const HOP_LAND_S = 0.09
+/** How far the knees are already bent when the feet touch down, fraction of
+ *  height. A straight leg turns the first millimetre of the hips' drop into
+ *  centimetres of knee, which showed as a pop on every landing. */
+const HOP_TUCK = 0.016
+/** Heel lift at take-off, radians, and how far that raises her (fraction of
+ *  height): the rig lifts the hips onto the balls of the feet by the ankle-to-
+ *  ball length, about a twentieth of a figure's height. An estimate, since
+ *  hop() never sees the model; it only has to be near for the take-off speed
+ *  to come out right. */
+const HOP_HEEL = 0.6
+const HEEL_LIFTS = 0.05
+const heelRise = (heel: number) => HEEL_LIFTS * Math.sin(heel)
+/** How far short of straight the legs are as she leaves the floor, fraction of
+ *  height: the ankles do the last of the push. A knee driven all the way
+ *  straight at take-off speed moves several times faster than the hips. */
+const HOP_SHORT = 0.012
+/** The heels come up as this power of the push: late, as ankles do. */
+const HOP_HEEL_LATE = 4
 
 function hopTimes(o: Hop) {
   const H = o.height ?? 0.045, c = o.crouch ?? 0.03, down = o.crouchS ?? 0.16
   const v0 = Math.sqrt(2 * GRAVITY * H)
   // Pushing off: from still at the bottom of the crouch to take-off speed as
-  // the legs come straight, at constant acceleration.
-  const push = 2 * c / v0
-  return { c, down, v0, push, air: 2 * v0 / GRAVITY }
+  // the legs come straight and the heels come up, at constant acceleration.
+  // A small hop comes off the floor on less: the ankles may only add what
+  // leaves the legs still extending at take-off.
+  const short = Math.min(HOP_SHORT, c / 4)
+  const heel = Math.asin(Math.min(Math.sin(HOP_HEEL), 0.6 * (c - short) / HEEL_LIFTS))
+  const rise = c - short + heelRise(heel)
+  const push = 2 * rise / v0
+  // How fast the legs are still straightening as she leaves the floor.
+  const legs = (2 * rise - HOP_HEEL_LATE * heel * HEEL_LIFTS * Math.cos(heel)) / push
+  return { c, down, v0, push, rise, short, heel, legs, air: 2 * v0 / GRAVITY }
 }
 /** Seconds from the start of the crouch to standing still again. */
 export function hopSeconds(o: Hop = {}): number {
@@ -736,31 +882,50 @@ export function hopAir(o: Hop = {}): [takeOff: number, land: number] {
  */
 export function hop(t: number, out: Pose, o: Hop = {}) {
   if (t <= 0) return
-  const { c, down, v0, push, air } = hopTimes(o)
+  const { c, down, v0, push, rise, short, heel: heelTop, legs, air } = hopTimes(o)
   let hips = 0, up = 0, toes = 0, heel = 0
   if (t < down) hips = -c * smooth(t / down)
   else if (t < down + push) {
     const u = (t - down) / push
-    hips = -c * (1 - u * u)
-    heel = 0.35 * u * u
+    // The body rises at constant acceleration; the heels come up late, and
+    // the hips do what is left.
+    heel = heelTop * u ** HOP_HEEL_LATE
+    hips = -c + rise * u * u - heelRise(heel)
   } else if (t < down + push + air) {
     const a = t - down - push
     up = v0 * a - 0.5 * GRAVITY * a * a
-    // Toes point in the air and come level to land on.
+    // Toes point in the air and come level to land on; the knees give a
+    // little on the way down, ready for the floor.
     const u = a / air
+    heel = heelTop * (1 - smooth(u / 0.4))
+    // The legs finish straightening just off the floor, at the speed they
+    // were going, then draw up a little for the landing.
+    hips = -short * Math.exp(-a * legs / short) - HOP_TUCK * smooth((u - 0.45) / 0.55)
+    // She left the floor on the balls of her feet. As the heels relax the
+    // rig sets her back down by that much, so the whole body is carried
+    // instead: the feet come away from the floor, the hips keep their arc.
+    up += (heelRise(heelTop) - heelRise(heel)) * (1 - smooth((u - 0.4) / 0.6))
     toes = 0.5 * Math.min(1, u * 6) * (1 - u * u * u)
-    heel = 0.35 * Math.max(0, 1 - u * 6)
   } else {
     // Landing: the impulse response of a critically damped knee. It starts at
     // exactly the speed she came down with.
     const a = t - down - push - air
-    if (a < HOP_LAND_S * 8) hips = -v0 * a * Math.exp(-a / HOP_LAND_S)
+    if (a < HOP_LAND_S * 8) hips = -(HOP_TUCK + (v0 + HOP_TUCK / HOP_LAND_S) * a) * Math.exp(-a / HOP_LAND_S)
   }
   if (hips) add(out, 'hpH', hips)
   if (up) add(out, 'rootH', up)
   if (toes) { add(out, 'lfP', toes); add(out, 'rfP', toes) }
   if (heel) { add(out, 'lfHeel', heel); add(out, 'rfHeel', heel) }
 }
+
+/** A stepping foot's height over the step, 0..1..0, with no corner at either
+ *  end: a corner there (or a quick snap up to a held height) was a one-frame
+ *  jump of the knee, which moves several times as far as the foot when the
+ *  leg starts near straight. */
+const stepLift = (u: number) => (u <= 0 || u >= 1 ? 0 : Math.sin(Math.PI * u) ** 2)
+/** How far she sinks while she turns, fraction of height: knees that are
+ *  already bent do not whip when a foot leaves the floor. */
+const TURN_SINK = 0.012
 
 export interface Step {
   /** Where the foot goes, as offsets from its rest spot in fractions of her
@@ -786,7 +951,7 @@ export function step(t: number, out: Pose, foot: 'l' | 'r', o: Step) {
   const u = clamp01(t / (o.seconds ?? 0.3))
   // Up before it travels and down after: the travel is all in the air.
   const moved = smooth((u - 0.2) / 0.6)
-  const lift = u > 0 && u < 1 ? Math.sin(Math.PI * u) ** 0.6 : 0
+  const lift = stepLift(u)
   add(out, foot + 'fX', lerp(from[0], o.to[0], moved))
   add(out, foot + 'fZ', lerp(from[1], o.to[1], moved))
   add(out, foot + 'fH', (o.lift ?? 0.03) * lift)
@@ -826,62 +991,29 @@ export function turnInPlace(t: number, out: Pose, o: Turn) {
   }
   const at = t / o.seconds * n
   const k = Math.min(n - 1, Math.floor(at)), u = at - k
-  // Up before it swings and down after: the travel is all in the air.
-  const moved = smooth((u - 0.2) / 0.6)
+  // Up before it swings and down after. The swing takes most of the step:
+  // squeezed into the middle of it, the knee of the swinging leg whipped.
+  const moved = smooth((u - 0.1) / 0.8)
   const foot = k % 2 === 0 ? lead : trail
   const done = (who: string) => Math.floor((k + (who === lead ? 1 : 0)) / 2)
   const aLead = (done(lead) + (foot === lead ? moved : 0)) * per
   const aTrail = (done(trail) + (foot === trail ? moved : 0)) * per
   add(out, lead + 'fA', aLead)
   add(out, trail + 'fA', aTrail)
-  const lift = Math.sin(Math.PI * u) ** 0.6
+  const lift = stepLift(u)
   add(out, foot + 'fH', (o.lift ?? 0.03) * lift)
   add(out, foot + 'fP', 0.25 * lift)
   // The hips ride between the feet, evened out so they turn without stopping
   // at every step.
   const even = total * (t / o.seconds)
-  add(out, 'hpY', 0.5 * (aLead + aTrail) / 2 + 0.5 * even)
+  add(out, 'hpY', 0.25 * (aLead + aTrail) / 2 + 0.75 * even)
   // Weight on the standing foot, through zero as the feet change over.
   add(out, 'wt', (foot === 'l' ? -1 : 1) * 0.55 * Math.sin(Math.PI * u))
-  add(out, 'hpH', -0.004 * lift)
+  const edge = Math.min(0.25, o.seconds / 4)
+  add(out, 'hpH', -0.004 * lift - TURN_SINK * smooth(t / edge) * smooth((o.seconds - t) / edge))
 }
 
 // ── Behaviour helpers ────────────────────────────────────────────────────────
-
-/** Which leg she stands on: a side held for a while, then a shift across with
- *  a small overshoot, then held again. Never a sine: a sine spends its time
- *  passing through the symmetric middle, which is the one pose to avoid. */
-export class WeightShift {
-  /** −1 on her right leg .. +1 on her left, in transit between. */
-  value: number
-  private side: number
-  private from: number
-  private t = 0
-  private nextAt: number
-  private shiftS = 0.8
-
-  constructor() {
-    this.side = Math.random() < 0.5 ? -1 : 1
-    this.value = this.from = this.side
-    this.nextAt = 6 + Math.random() * 10
-  }
-
-  /** `rate` below 1 makes her shift less often (rest mode). */
-  update(dt: number, rate = 1) {
-    this.t += dt * rate
-    if (this.t > this.nextAt) {
-      this.from = this.value
-      this.side = -this.side
-      this.t = 0
-      this.nextAt = 6 + Math.random() * 14
-      this.shiftS = 0.6 + Math.random() * 0.4
-    }
-    const u = clamp01(this.t / this.shiftS)
-    // Ease out past the goal by about 6% and back.
-    const s = 1 - (1 - u) * (1 - u) * (1 - u), over = Math.sin(u * Math.PI) * 0.06 * u
-    this.value = lerp(this.from, this.side, s + over)
-  }
-}
 
 /** One breath, 0 (empty) .. 1 (full), at t seconds, `period` seconds long:
  *  in for 38%, out for 50%, a pause for the rest. A sine misses the pause. */

@@ -52,6 +52,9 @@ const LEG_SOFT_FROM = 0.985, LEG_SOFT_MAX = 0.9975
 const WEIGHT_REACH = 0.7
 /** Below this much pole left after projection, last frame's bend plane takes over. */
 const POLE_MIN = 0.3
+/** How far a shrug carries the hand, arm lengths per radian of `sh`/`shF`:
+ *  the arm hangs from the shoulder, so it rides up (or forward) with it. */
+const SHRUG_CARRIES = 0.15
 
 const softReach = (d: number, from: number, max: number) =>
   d <= from ? d : from + (max - from) * (1 - Math.exp(-(d - from) / (max - from)))
@@ -316,6 +319,12 @@ export class Rig {
         this.hipsRest.z - rx * sa + rz * ca)
     }
     const L = this.legs['l'], R = this.legs['r']
+    // Up on the balls of both feet lifts all of her: by the lower heel, so one
+    // heel popped off the floor only bends that knee.
+    if (L && R) {
+      const up = Math.min(L.toeLen * Math.sin(p['lfHeel'] ?? 0), R.toeLen * Math.sin(p['rfHeel'] ?? 0))
+      if (up > 0) hipsPos.y += up
+    }
     // Weight: the hips ride over the loaded foot (+1 her left, −1 her right).
     const wt = p['wt'] ?? 0
     if (L && R && wt) {
@@ -352,15 +361,17 @@ export class Rig {
       const hx = p[s + 'hx'] ?? 0, hy = p[s + 'hy'] ?? 0, hz = p[s + 'hz'] ?? 0
       // Shoulder: the pose's own shrug, plus the lift and reach a clavicle gives
       // on its own when the hand goes above the shoulder or across the body.
-      const lift = (p[s + 'sh'] ?? 0) + (arm ? 0.3 * smoothstep(-0.15, 0.85, hy) : 0)
-      const fwd = (p[s + 'shF'] ?? 0) + (arm ? 0.22 * smoothstep(0.05, 0.6, hz) * smoothstep(0.3, -0.3, hx) : 0)
+      const shrug = p[s + 'sh'] ?? 0, shrugF = p[s + 'shF'] ?? 0
+      const lift = shrug + (arm ? 0.3 * smoothstep(-0.15, 0.85, hy) : 0)
+      const fwd = shrugF + (arm ? 0.22 * smoothstep(0.05, 0.6, hz) * smoothstep(0.3, -0.3, hx) : 0)
       clavQ.setFromEuler(e1.set(0, -out * fwd, out * lift, 'XYZ'))
       this.setQ(this.shoulders[s], clavQ)
 
       if (arm) {
-        // The target stays where the pose put it: undo the clavicle's turn.
+        // The target stays where the pose put it (undo the clavicle's turn),
+        // except that a shrug the pose asked for takes the hand with it.
         q3.copy(clavQ).invert()
-        target.set(out * hx, hy, hz).multiplyScalar(arm.len1 + arm.len2).applyQuaternion(q3)
+        target.set(out * hx, hy + shrug * SHRUG_CARRIES, hz + shrugF * SHRUG_CARRIES).multiplyScalar(arm.len1 + arm.len2).applyQuaternion(q3)
         pole.set(out * (p[s + 'px'] ?? 0), p[s + 'py'] ?? 0, p[s + 'pz'] ?? 0)
         if (pole.lengthSq() < 1e-6) pole.set(out * 0.3, -0.3, -1)
         pole.applyQuaternion(q3)

@@ -1,4 +1,4 @@
-import type { Gesture } from './engine'
+import { mirrored, type Gesture } from './engine'
 import { CUE_GESTURES } from './gestures'
 import { FLOURISHES } from './flourishes'
 
@@ -9,6 +9,15 @@ import { FLOURISHES } from './flourishes'
 
 /** Every gesture by name. A cue gesture wins over a flourish of the same name. */
 export const GESTURES: Record<string, Gesture> = { ...FLOURISHES, ...CUE_GESTURES }
+
+/** A gesture by name. Any gesture's name with an L on the end is the same
+ *  gesture on the other hand, mirrored when it is first asked for. */
+export function gestureNamed(name: string): Gesture | undefined {
+  const own = GESTURES[name]
+  if (own) return own
+  const base = name.endsWith('L') ? GESTURES[name.slice(0, -1)] : undefined
+  return base && mirrored(base)
+}
 
 export { Animator, gestureDuration, pick, type Gesture, type Pose } from './engine'
 export { Gaze, type GazeMode } from './gaze'
