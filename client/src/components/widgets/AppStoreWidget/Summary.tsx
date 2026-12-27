@@ -135,7 +135,9 @@ export function Summary({ s, store, colors, onReport, onApp }: {
           foot={`${compact(day.downloads)} download${day.downloads === 1 ? '' : 's'}${s.day.usual ? ` · usually ${cash(s.day.usual.revenue)}` : ''}`} />
         <Figure label="Last 7 days" value={cash(revenueOf(week))} onOpen={() => onReport('7d')}
           sub={<Delta now={revenueOf(week)} before={revenueOf(s.week.prev)} suffix="on the week before" />}
-          foot={`${compact(week.downloads)} downloads · ${cash(week.adRevenue)} ads`} />
+          foot={week.spend > 0
+            ? `${cash(week.spend)} on ads · ${cash(revenueOf(week) - week.spend)} after them`
+            : `${compact(week.downloads)} downloads · ${cash(week.adRevenue)} ads`} />
         <Figure label={`${thisMonth} so far`} value={cash(m.soFar)} onOpen={() => onReport('month')}
           sub={<span className="text-white/60">on pace for <span className="text-white/90 font-semibold">{cash(m.projected)}</span></span>}
           foot={m.last ? `${lastMonth} ended at ${cash(m.last.total)}` : `day ${m.daysIn} of ${m.daysTotal}`} />
