@@ -1,0 +1,16 @@
+import type { Gesture } from './engine'
+import { CUE_GESTURES } from './gestures'
+import { FLOURISHES } from './flourishes'
+
+// The motion library, in four files so each can be worked on alone:
+// engine.ts (how anything moves), stances.ts (standing, and the life under
+// it), gestures.ts (what the assistant asks for), flourishes.ts (what she does
+// unasked).
+
+/** Every gesture by name. A cue gesture wins over a flourish of the same name. */
+export const GESTURES: Record<string, Gesture> = { ...FLOURISHES, ...CUE_GESTURES }
+
+export { Animator, gestureDuration, pick, type Gesture, type Pose } from './engine'
+export { Gaze, type GazeMode } from './gaze'
+export { Life, STANCE_IDLE, STANCE_LISTEN, STANCE_REST, STANCE_SPEAK, type LifeClock, type LifeMode } from './stances'
+export { IDLE_ACTIONS, REST_ACTIONS, TALK_ACTIONS, Repertoire } from './flourishes'

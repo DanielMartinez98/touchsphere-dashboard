@@ -90,11 +90,20 @@ export async function attachLipSync(audio: HTMLAudioElement, outputDeviceId: str
   }
 }
 
+// Test hook for the dev lab (avatar-lab.html), which films her talking on a
+// machine with no audio device: a number here is returned as the level and
+// opens the mouth as a plain 'aa'. null (the default) changes nothing.
+let levelOverride: number | null = null
+export function setMouthLevelOverride(level: number | null) {
+  levelOverride = level
+}
+
 /**
  * Current mouth openness, 0..1. Called once per animation frame by the avatar.
  * Returns 0 when nothing is playing (the analyser just reads silence).
  */
 export function getMouthLevel(): number {
+  if (levelOverride !== null) return levelOverride
   if (!analyser || !buf) return 0
   analyser.getFloatTimeDomainData(buf)
   let sum = 0
@@ -124,6 +133,8 @@ let freq: Float32Array<ArrayBuffer> | null = null
 // (openness, frontness) of each viseme, in getMouthShape's terms: aa ih ou ee oh.
 const VOWEL_AT: [number, number][] = [[0.8, 0.1], [0.12, 0.5], [0.25, 0], [0.3, 0.8], [0.55, 0.05]]
 const shape = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 }
+/** How fast the viseme weights follow their targets, per second (0.45 a frame at 60 fps). */
+const MOUTH_SHAPE_RATE = 36
 export type MouthShape = typeof shape
 
 /** Band energy (linear) between two frequencies, from the analyser's dB bins. */
@@ -137,9 +148,9 @@ function band(lo: number, hi: number, binHz: number): number {
 /**
  * Viseme weights for this frame, each 0..1, summing to about the mouth level.
  * Call after getMouthLevel() (it reuses that frame's envelope). All zero when
- * nothing is playing.
+ * nothing is playing. `dt` is the frame's length in seconds.
  */
-export function getMouthShape(level: number): MouthShape {
+export function getMouthShape(level: number, dt = 1 / 60): MouthShape {
   const target = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 }
   if (analyser && ctx && level > 0.02) {
     if (!freq || freq.length !== analyser.frequencyBinCount) freq = new Float32Array(analyser.frequencyBinCount)
@@ -159,7 +170,13 @@ export function getMouthShape(level: number): MouthShape {
     const tot = scores.reduce((a, b) => a + b, 0) + 1e-9
     const names = ['aa', 'ih', 'ou', 'ee', 'oh'] as const
     names.forEach((n, i) => { target[n] = (scores[i]! / tot) * level })
+  } else if (levelOverride !== null) {
+    target.aa = level
   }
-  for (const k of Object.keys(shape) as (keyof MouthShape)[]) shape[k] += (target[k] - shape[k]) * 0.45
+  // The shape glides to its target with a time constant of about 30 ms: the
+  // same glide at 20 fps on the Pi as at 60 on a desk (it used to be 45% of
+  // the gap per CALL, so a slow frame rate had a sluggish mouth).
+  const blend = 1 - Math.exp(-Math.max(0, dt) * MOUTH_SHAPE_RATE)
+  for (const k of Object.keys(shape) as (keyof MouthShape)[]) shape[k] += (target[k] - shape[k]) * blend
   return shape
 }

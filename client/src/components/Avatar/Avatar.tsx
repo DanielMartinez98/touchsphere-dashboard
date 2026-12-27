@@ -1,16 +1,17 @@
 import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
-import { VRMLoaderPlugin, VRMUtils, VRMExpression, VRMExpressionMorphTargetBind, VRMExpressionOverrideType, type VRM } from '@pixiv/three-vrm'
+import { VRMLoaderPlugin, VRMUtils, VRMExpression, VRMExpressionMorphTargetBind, VRMExpressionOverrideType, type MToonMaterial, type VRM } from '@pixiv/three-vrm'
 import { VRMAnimationLoaderPlugin, createVRMAnimationClip, type VRMAnimation } from '@pixiv/three-vrm-animation'
 import type { AppMode } from '../../hooks/useAppMode'
 import type { AvatarStatus } from '../../hooks/useAvatar'
 import { getMouthLevel, getMouthShape } from '../../utils/lipsync'
 import { onCue } from '../../utils/avatarCues'
-import { Rig, type Pose } from './rig'
+import { Rig } from './rig'
+import { addMissingSprings } from './springBones'
 import {
-  GESTURES, IDLE_ACTIONS, TALK_ACTIONS, STANCE_IDLE, STANCE_LISTEN, STANCE_REST, STANCE_SPEAK,
-  envelope, evalGesture, idleLife, talkLife, pick, lerp, type Gesture,
+  Animator, Gaze, Life, GESTURES, Repertoire, STANCE_IDLE,
+  gestureDuration, type GazeMode, type LifeClock,
 } from './motions'
 
 // 3D "VTuber" avatar — the alternative centre visual to the particle sphere.
@@ -18,8 +19,9 @@ import {
 // Renders a VRM model that lip-syncs to the TTS reply (all five vowel shapes),
 // blinks, breathes, shifts her weight, talks with her hands, and tracks the
 // user's touch. The body is driven by an IK rig (rig.ts) from a library of
-// poses and gestures (motions.ts). It reuses the same voice state the sphere does
-// (listening / speaking / volume), so the two are drop-in swappable.
+// poses and gestures (motions/), which the motion engine there turns into
+// movement. It reuses the same voice state the sphere does (listening /
+// speaking / volume), so the two are drop-in swappable.
 //
 // The model is NOT bundled — it's named by the active assistant's profile (see
 // config/assistant.ts) and served from client/public or the server's avatar
@@ -61,6 +63,9 @@ interface Props {
    *  camera exactly when you're trying to judge the expression you just fired.
    *  On the dashboard the same behaviour is the point — she looks at you. */
   trackPointer?: boolean
+  /** Orbit the camera around her, in radians (0 = front). Only the dev lab
+   *  (avatar-lab.html) sets it, to film a gesture from the side. */
+  viewYaw?: number
   /** Reports load progress so the caller can fall back to the sphere on error. */
   onStatus?: (status: AvatarStatus, detail?: string) => void
   /** Measured framerate, emitted ~1×/s. Surfaced in Settings to check the Pi. */
@@ -85,12 +90,25 @@ const MAX_PIXEL_RATIO = 1.5
  *  is stiffer than this — one that already moves keeps its own settings. */
 const HAIR_MIN_GRAVITY = 0.12
 const HAIR_MAX_DRAG = 0.55
-/** Longest physics step. A frame that took longer (a hidden tab coming back,
- *  a GC pause on the Pi) is clamped so the hair can't be flung through her. */
-const MAX_PHYSICS_DT = 1 / 20
+/** Hair and skirt are stepped at no more than this, in up to PHYSICS_MAX_STEPS
+ *  steps a frame. three-vrm's springs apply their drag once per step, so one
+ *  long step at 15 fps both damps the hair less than two short ones at 60 and
+ *  lets a fast head move overshoot into jitter; substeps make it swing the
+ *  same at any frame rate. The cap is for the Pi: a frame longer than
+ *  PHYSICS_MAX_STEPS / 30 s (a hidden tab coming back, a GC pause) simply
+ *  loses the rest of its time, so the hair can't be flung through her. */
+const PHYSICS_DT = 1 / 60
+const PHYSICS_MAX_STEPS = 3
+/** An authored clip is fully handed back to the procedural pose by its last frame. */
+const CLIP_FADE_OUT_S = 0.35
 
 /** Resting brightness of the state-coloured rim light. */
 const RIM_BASE = 1.2
+// The same cue on a toon-shaded model: a glow on the silhouette's edge from
+// the material itself (see the lights below for why not a light).
+const TOON_RIM_LEVEL = 0.9
+const TOON_RIM_POWER = 3
+const TOON_RIM_LIFT = 0.02
 /** Eye height as a fraction of total model height — standard human proportion. */
 const EYE_RATIO = 0.93
 
@@ -111,24 +129,36 @@ type MorphIndex = Map<string, Array<{ mesh: THREE.Mesh; index: number }>>
 // which look far more like *her*.
 const FACE_HOLD_S = 4.5
 const WINK_HOLD_S = 1.4
+/** How long a face that shuts her eyes may keep them shut. A closed-eye smile
+ *  is a beat; held for a whole gesture it reads as a rendering bug. After this
+ *  the cue carries on with its open-eyed version. */
+const CLOSED_FACE_S = 0.9
+/** An expression that moves the lids at least this far along the blink's own
+ *  path counts as closing the eyes. */
+const CLOSES_EYES = 0.45
 
-/** cue name → VRM preset candidates (first the model has, wins) + weight.
+/** cue name → VRM preset candidates + weight, best first.
  *  This is the PRIMARY expression layer: a VRM's own presets are complete and
  *  reliable, whereas the artist morphs below (ARTIST_FOR) are routinely stripped
- *  on export. On miku-nt these presets resolve to — happy→joy (ワ+はぅ, a bright
- *  OPEN-eyed smile), relaxed→fun (笑い, the closed-eye ^_^ smile), sad→sorrow
- *  (with tears), angry, and blinkLeft→ウィンク２ (a real wink). VRM 0.x has no
- *  'surprised' preset, so those fall through to the 'oh' viseme — an open
- *  O-mouth is a decent surprise on any rig. */
+ *  on export. The first candidate the model has wins, EXCEPT that one which
+ *  shuts her eyes is passed over for the next that does not (see
+ *  CLOSED_FACE_S; which ones do is measured at load, eyeClosers()). On the
+ *  deployed miku-nt that matters twice: its 'happy' preset is ワ + はぅ at full
+ *  weight, which is the scrunched >_< face, and 'relaxed' is 笑い, the
+ *  closed-eye ^_^ smile, so a wave or a hair-touch used to play with her eyes
+ *  shut from start to finish. 'smile' (synthesised below: the open ワ mouth
+ *  alone) is the open-eyed stand-in. VRM 0.x has no 'surprised' preset, so
+ *  that falls through to the 'oh' viseme: an open O-mouth is a decent surprise
+ *  on any rig. */
 const PRESET_FOR: Record<string, [name: string, weight: number][]> = {
-  happy:     [['happy', 0.85]],
-  excited:   [['excited', 1.0], ['happy', 1.0]],
+  happy:     [['happy', 0.85], ['smile', 1.0]],
+  excited:   [['excited', 1.0], ['happy', 1.0], ['smile', 1.0]],
   shy:       [['blush', 1.0], ['happy', 0.35]],
   wink:      [['blinkLeft', 1.0]],
   sad:       [['sad', 0.85]],
   angry:     [['angry', 0.9]],
   surprised: [['surprised', 0.95], ['oh', 0.85]],
-  calm:      [['calm', 0.9], ['relaxed', 0.8]],
+  calm:      [['calm', 0.9], ['relaxed', 0.8], ['smile', 0.3]],
   shocked:   [['shocked', 1.0], ['surprised', 1.0], ['oh', 0.9]],
 }
 
@@ -198,6 +228,8 @@ const SYNTH_EXPRESSIONS: Record<string, { morphs: Record<string, number>; overri
   excited:    { morphs: { '星目': 1, 'ワ': 0.6 } },
   blush:      { morphs: { '照れ': 1, 'はぅ': 0.4 } },
   calm:       { morphs: { 'なごみ': 1 }, overrideBlink: true },
+  // An open-eyed smile for when the model's own 'happy' shuts her eyes.
+  smile:      { morphs: { 'ワ': 0.7 } },
   shocked:    { morphs: { 'がーん': 1 } },
 }
 
@@ -227,8 +259,50 @@ function synthesizeExpressions(vrm: VRM, morphIndex: MorphIndex): string[] {
   return made
 }
 
+/**
+ * Which expressions shut her eyes, measured rather than listed: an expression
+ * whose morphs move the eyelid vertices along the same path the 'blink' preset
+ * does. Names say nothing reliable here (this model's 'happy' is a >_< face).
+ * Winks and the blink itself are left out: those are meant to close an eye.
+ */
+function eyeClosers(vrm: VRM): Set<string> {
+  const out = new Set<string>()
+  const em = vrm.expressionManager
+  const blink = em?.getExpression('blink')
+  if (!em || !blink) return out
+  const morphOf = (mesh: THREE.Mesh, index: number) => mesh.geometry.morphAttributes['position']?.[index]
+  const lids: { mesh: THREE.Mesh; d: THREE.BufferAttribute | THREE.InterleavedBufferAttribute; weight: number; size: number }[] = []
+  for (const b of blink.binds) {
+    if (!(b instanceof VRMExpressionMorphTargetBind)) continue
+    for (const mesh of b.primitives) {
+      const d = morphOf(mesh, b.index)
+      if (!d) continue
+      let size = 0
+      for (let i = 0; i < d.count; i++) size += d.getX(i) ** 2 + d.getY(i) ** 2 + d.getZ(i) ** 2
+      if (size > 0) lids.push({ mesh, d, weight: b.weight, size })
+    }
+  }
+  for (const e of em.expressions) {
+    const name = e.expressionName
+    if (name === 'blink' || name === 'blinkLeft' || name === 'blinkRight') continue
+    let along = 0, total = 0
+    for (const lid of lids) {
+      total += lid.size * lid.weight
+      for (const b of e.binds) {
+        if (!(b instanceof VRMExpressionMorphTargetBind) || !b.primitives.includes(lid.mesh)) continue
+        const m = morphOf(lid.mesh, b.index)
+        if (!m) continue
+        let dot = 0
+        for (let i = 0; i < m.count; i++) dot += m.getX(i) * lid.d.getX(i) + m.getY(i) * lid.d.getY(i) + m.getZ(i) * lid.d.getZ(i)
+        along += dot * b.weight
+      }
+    }
+    if (total > 0 && along / total > CLOSES_EYES) out.add(name)
+  }
+  return out
+}
 
-export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolume, modelUrl, animUrl, motions, zoom, offsetY, trackPointer = true, onStatus, onFps }: Props) {
+export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolume, modelUrl, animUrl, motions, zoom, offsetY, trackPointer = true, viewYaw = 0, onStatus, onFps }: Props) {
   const mountRef       = useRef<HTMLDivElement>(null)
   const modeRef        = useRef(mode)
   const voiceListenRef = useRef(voiceListening)
@@ -243,8 +317,10 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
   // In a ref, not the effect's deps: flipping tracking must not tear down and
   // reload the whole .vrm.
   const trackRef       = useRef(trackPointer)
+  const viewYawRef     = useRef(viewYaw)
 
   useEffect(() => { trackRef.current       = trackPointer   }, [trackPointer])
+  useEffect(() => { viewYawRef.current     = viewYaw        }, [viewYaw])
   useEffect(() => { modeRef.current        = mode           }, [mode])
   useEffect(() => { voiceListenRef.current = voiceListening }, [voiceListening])
   useEffect(() => { voiceSpeakRef.current  = voiceSpeaking  }, [voiceSpeaking])
@@ -275,15 +351,25 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     mount.appendChild(renderer.domElement)
 
     // MToon (the VRM toon shader) clips to white easily, so these are dimmer
-    // than they'd be for a PBR model — a soft key plus a coloured rim from
-    // behind that carries the voice/mode state.
+    // than they'd be for a PBR model: a soft key, plus a coloured rim that
+    // carries the voice/mode state.
     const key = new THREE.DirectionalLight(0xffffff, 0.9)
     key.position.set(0.5, 1.6, 1.4)
     scene.add(key)
     scene.add(new THREE.AmbientLight(0xffffff, 0.35))
+    // The rim is a light from behind only for a model that is NOT toon-shaded.
+    // MToon multiplies a light's colour into the SHADE colour as well as the
+    // lit one, whichever way the surface faces, so a cyan light "from behind"
+    // tinted her whole front: skin read blue-grey in work mode and only looked
+    // right while speaking because amber happens to pass for a skin tone. A
+    // toon model gets its rim from the material's own fresnel term instead
+    // (toonRims, filled at load), which only ever touches the silhouette.
     const rim = new THREE.DirectionalLight(WORK_RIM.clone(), RIM_BASE)
     rim.position.set(-0.8, 1.4, -1.2)
     scene.add(rim)
+    const rimColor = WORK_RIM.clone()
+    let rimLevel = 1
+    const toonRims: THREE.Color[] = []
 
     // Where the avatar's eyes point — placed out at the viewer so she meets your
     // gaze, then nudged by touch below. Positioned once the model's real scale
@@ -308,6 +394,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     // expression presets, so it can't break the avatar.
     let animData: AvatarAnimData | null = null
     let morphs: MorphIndex | null = null
+    let closers = new Set<string>()
     // Currently-held facial expression, lerped so it doesn't snap on/off.
     const morphWeights = new Map<string, number>()
 
@@ -332,14 +419,16 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     let baseSceneYaw = 0
 
     // ── Body state ───────────────────────────────────────────────────────────
-    // The stance eases toward whichever one the voice state wants; gestures
-    // play over it; a hard cut between two gestures crossfades from the last
-    // pose drawn, so nothing ever snaps.
-    const stance: Pose = { ...STANCE_IDLE }
-    let lastPose: Pose = { ...STANCE_IDLE }
-    let cutFrom: Pose | null = null
-    let cutT = 0
-    const CUT_S = 0.35
+    // The animator moves her between stances and plays gestures over them,
+    // every channel through a spring; Life adds breathing, weight and beats;
+    // Gaze owns the eyes and the blinks. See motions/engine.ts.
+    const animator = new Animator(STANCE_IDLE)
+    const life = new Life()
+    const gaze = new Gaze()
+    const repertoire = new Repertoire()
+    const lifeClock: LifeClock = { t: 0, dt: 0, level: 0, accent: 0, vol: 0, amount: 1 }
+    /** How far her head and body are turned from the camera, last frame. */
+    let turned = 0
 
     // ── LLM cue state ────────────────────────────────────────────────────────
     // Gestures queue (shallowly — a burst of cues should read as expressive,
@@ -348,23 +437,17 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     // sentence being spoken. Gestures she picks on her own (idle flourishes,
     // talking emphasis) are `auto` and give way at once to a requested one.
     const gestureQueue: string[] = []
-    let activeGesture: { name: string; def: Gesture; startedAt: number; auto: boolean } | null = null
-    let cueFace: { name: string; until: number } | null = null
+    /** The gesture playing is one she chose herself (and so gives way). */
+    let activeAuto = false
+    let cueFace: { name: string; until: number; closedUntil: number } | null = null
     // VRM preset-expression weights, lerped so faces fade rather than snap.
     const presetWeights = new Map<string, number>()
-    // Head tracking is integrated separately from the bones it drives, so the
-    // gesture offsets composed onto the neck never feed back into the damping.
-    let trackedYaw = 0
-    let trackedPitch = 0
+    const presetTarget = new Map<string, number>()
     // Idle flourishes and talking emphasis: when she last did something, and
     // when she'll next do something on her own.
     let lastBusy = 0
     let nextIdleAction = 14 + Math.random() * 10
     let nextTalkAction = 2 + Math.random() * 2
-    // Eyes: small darts so the gaze is never laser-locked.
-    const saccade = new THREE.Vector2()
-    let nextSaccade = 1
-    const gazeOffset = new THREE.Vector2()
     // Speech energy, slow and fast, for beat gestures.
     let levelSlow = 0
 
@@ -376,8 +459,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     let pointerRafId: number | null = null
     const handlePointer = (e: MouseEvent | TouchEvent) => {
       // Gated here rather than by skipping the listener, so the ref stays live.
-      // Leaving pointerX/Y at 0 is what parks her: trackedYaw/Pitch decay to
-      // zero and lookTarget sits dead ahead, while the idle sines keep her
+      // Leaving pointerX/Y at 0 is what parks her: the head eases back to
+      // centre and lookTarget sits dead ahead, while the idle drift keeps her
       // gently looking around rather than frozen.
       if (!trackRef.current) { pointerX = 0; pointerY = 0; return }
       pendingClientX = 'touches' in e ? e.touches[0]!.clientX : e.clientX
@@ -455,6 +538,23 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       if (synthesised.length) {
         console.log(`[avatar] synthesised ${synthesised.length} expression presets: ${synthesised.join(', ')}`)
       }
+      closers = eyeClosers(loaded)
+      if (closers.size) console.log(`[avatar] expressions that close the eyes: ${[...closers].join(', ')}`)
+
+      // The state-coloured rim, on the toon materials themselves (see the lights).
+      loaded.scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh
+        if (!mesh.isMesh) return
+        for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+          const toon = m as MToonMaterial
+          if (!toon.isMToonMaterial || toon.isOutline) continue
+          toon.parametricRimFresnelPowerFactor = TOON_RIM_POWER
+          toon.parametricRimLiftFactor = TOON_RIM_LIFT
+          toon.rimLightingMixFactor = 0
+          toonRims.push(toon.parametricRimColorFactor)
+        }
+      })
+      if (toonRims.length) scene.remove(rim)
 
       // Legacy artist-morph layer: if this model shipped a companion anim JSON,
       // keep whatever expressions it can still perform (an expression that kept
@@ -496,7 +596,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       // knows every frame, so nothing is left stale.
       if (loaded.humanoid) {
         rig = new Rig(loaded, height)
-        rig.apply(lastPose)
+        animator.body = rig.metrics
+        rig.apply(STANCE_IDLE)
       }
 
       // Hair and skirt: give stiff, weightless spring bones some swing (see
@@ -504,6 +605,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       // first frame doesn't show the twin-tails in their export shape.
       const springs = loaded.springBoneManager
       if (springs) {
+        const added = addMissingSprings(loaded, height)
+        if (added) console.log(`[avatar] added ${added} spring bones the model did not declare`)
         let loosened = 0
         for (const j of springs.joints) {
           const st = j.settings
@@ -520,6 +623,9 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       }
 
       vrm = loaded
+      // The dev lab reads bone positions and re-renders other camera angles
+      // through this. Never set in a production build.
+      if (import.meta.env.DEV) (window as unknown as Record<string, unknown>)['__avatarDebug'] = { vrm: loaded, renderer, scene, camera }
       onStatusRef.current?.('ready')
 
       // ── Load the authored motions (.vrma), if this profile declares any ──
@@ -550,13 +656,6 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     let frameId: number
     let time = 0
 
-    // Blink: hold the eyes open for a random beat, then close fast. One blink
-    // in five is a double, the way people actually blink.
-    let nextBlinkAt = 2 + Math.random() * 3
-    let blinkStartedAt = -1
-    let doubleBlink = false
-    const BLINK_S = 0.14
-
     // Idle wink — a small flourish so she has some life between replies.
     let nextWinkAt = 20 + Math.random() * 20
     let winkUntil = -1
@@ -564,11 +663,13 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     const startGesture = (name: string, auto: boolean) => {
       const def = GESTURES[name]
       if (!def) return
-      if (activeGesture) { cutFrom = { ...lastPose }; cutT = 0 }
-      activeGesture = { name, def, startedAt: time, auto }
-      // A gesture's face, unless the model already asked for one.
+      animator.play(name, def)
+      activeAuto = auto
+      // A gesture's face, unless the model already asked for one. It comes on
+      // with the anticipation, so it leads the body, and goes as she retracts.
       if (def.face && !(cueFace && time < cueFace.until && !auto)) {
-        cueFace = { name: def.face, until: time + def.duration * 0.85 }
+        const until = time + gestureDuration(def) - def.retract * 0.6
+        cueFace = { name: def.face, until, closedUntil: def.faceMayCloseEyes ? until : 0 }
       }
       lastBusy = time
     }
@@ -595,11 +696,11 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         if (clip) playClip(clip)
         else if (GESTURES[cue.name]) {
           // A requested gesture cuts in over anything she was doing on her own.
-          if (!activeGesture || activeGesture.auto) startGesture(cue.name, false)
+          if (!animator.active || activeAuto) startGesture(cue.name, false)
           else if (gestureQueue.length < 2) gestureQueue.push(cue.name)
         }
       } else if (PRESET_FOR[cue.name] || ARTIST_FOR[cue.name]) {
-        cueFace = { name: cue.name, until: time + (cue.name === 'wink' ? WINK_HOLD_S : FACE_HOLD_S) }
+        cueFace = { name: cue.name, until: time + (cue.name === 'wink' ? WINK_HOLD_S : FACE_HOLD_S), closedUntil: time + CLOSED_FACE_S }
       }
     })
 
@@ -629,69 +730,63 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         // isn't attached (see utils/lipsync) the level reads 0 and the mouth
         // simply stays shut rather than flapping out of time.
         const level = speaking ? getMouthLevel() : 0
-        const mouth = getMouthShape(level)
+        const mouth = getMouthShape(level, delta)
         levelSlow += (level - levelSlow) * k(2.5)
         const accent = Math.max(0, level - levelSlow - 0.05)
 
         // ── Body ─────────────────────────────────────────────────────────────
-        const target = speaking ? STANCE_SPEAK : listening ? STANCE_LISTEN : isRest ? STANCE_REST : STANCE_IDLE
-        const ks = k(3)
-        for (const n of new Set([...Object.keys(stance), ...Object.keys(target)])) {
-          stance[n] = lerp(stance[n] ?? 0, target[n] ?? 0, ks)
-        }
-        const pose: Pose = { ...stance }
-        idleLife(time, pose, isRest ? 1 : 0)
-        talkLife(time, pose, level, accent, speaking ? 1 : 0)
+        // Life picks the stance (it has several per state, and starts the body
+        // a moment after the eyes and head when the state changes).
+        const lifeMode: GazeMode = speaking ? 'talk' : listening ? 'listen' : isRest ? 'rest' : 'idle'
+        animator.setStance(life.pose(lifeMode, time), life.moveSeconds)
+        const base = animator.begin(delta)
 
-        // Gestures: the active one, then the queue, then — if nothing was asked
-        // for in a while — something she does on her own.
-        if (activeGesture && time - activeGesture.startedAt >= activeGesture.def.duration) activeGesture = null
-        if (!activeGesture && gestureQueue.length) startGesture(gestureQueue.shift()!, false)
-        if (!activeGesture && !activeMotion) {
+        // Gestures: the queue, then (if nothing was asked for in a while)
+        // something she does on her own. A queued one starts as the one before
+        // it lets go, so she goes from pose to pose without standing down between.
+        if (gestureQueue.length && (!animator.active || animator.retracting)) startGesture(gestureQueue.shift()!, false)
+        if (!animator.active && !activeMotion) {
           if (speaking) {
+            // A talking gesture, then a stretch of plain talk (beats only)
+            // before the next: a stroke every few seconds, not all the time.
             if (time > nextTalkAction) {
-              startGesture(pick(TALK_ACTIONS), true)
-              nextTalkAction = time + 2.5 + Math.random() * 3.5
+              const name = repertoire.talk()
+              startGesture(name, true)
+              nextTalkAction = time + gestureDuration(GESTURES[name]!) + 0.4 + Math.random() * 1.8
             }
           } else if (!listening && time - lastBusy > nextIdleAction) {
-            startGesture(pick(IDLE_ACTIONS), true)
-            nextIdleAction = 16 + Math.random() * 18
+            startGesture(repertoire.idle(isRest), true)
+            // Rest mode does less.
+            nextIdleAction = isRest ? 22 + Math.random() * 26 : 12 + Math.random() * 16
           }
         }
-        if (!speaking) nextTalkAction = Math.max(nextTalkAction, time + 1.2)
+        // She settles into a reply before she gestures.
+        if (!speaking) nextTalkAction = time + 0.5 + Math.random() * 0.9
+        const act = animator.active
 
-        let gazeX = 0, gazeY = 0
-        if (activeGesture) {
-          const p = (time - activeGesture.startedAt) / activeGesture.def.duration
-          evalGesture(activeGesture.def, p, pose, pose)
-          const gz = activeGesture.def.gaze?.(p)
-          if (gz) { const w = envelope(activeGesture.def, p); gazeX = gz[0] * w; gazeY = gz[1] * w }
-        }
+        // Life under it all, turned down while a gesture has the stage.
+        lifeClock.t = time; lifeClock.dt = delta
+        lifeClock.level = level; lifeClock.accent = accent; lifeClock.vol = vol
+        lifeClock.amount = 1 - 0.6 * (act?.clock.w ?? 0)
+        life.update(lifeClock, base)
 
-        // Head follows the touch point, damped so it doesn't snap, spread over
-        // the neck and head so the turn starts low like a real one.
-        trackedYaw   += (pointerX * 0.35 - trackedYaw)   * k(3.5)
-        trackedPitch += (-pointerY * 0.2 - trackedPitch) * k(3.5)
-        pose['nkY'] = (pose['nkY'] ?? 0) + trackedYaw * 0.4
-        pose['hdY'] = (pose['hdY'] ?? 0) + trackedYaw * 0.6
-        pose['nkP'] = (pose['nkP'] ?? 0) + trackedPitch * 0.35
-        pose['hdP'] = (pose['hdP'] ?? 0) + trackedPitch * 0.65
-        // Leaning in a touch while listening.
-        if (listening) pose['hdP'] = (pose['hdP'] ?? 0) + vol * 0.04
+        // Eyes first: the gaze is decided before the head it leads.
+        if (life.takeBlink()) gaze.blink()
+        gaze.update(delta, lifeMode, act?.def.gaze?.(act.clock) ?? null, Math.max(act?.def.eyes?.(act.clock) ?? 0, life.lids), turned, animator.stroking)
 
-        // A hard cut between gestures fades from the last pose drawn.
-        if (cutFrom) {
-          cutT += delta
-          const f = Math.min(1, cutT / CUT_S)
-          const s = f * f * (3 - 2 * f)
-          for (const n of new Set([...Object.keys(cutFrom), ...Object.keys(pose)])) {
-            pose[n] = lerp(cutFrom[n] ?? 0, pose[n] ?? 0, s)
-          }
-          if (f >= 1) cutFrom = null
-        }
-        lastPose = pose
+        // The head follows the touch point and her own glances. These are
+        // goals for the head's spring, spread over neck and head so the turn
+        // starts low like a real one.
+        const headYaw = pointerX * 0.35 + gaze.headYaw, headPitch = -pointerY * 0.2 + gaze.headPitch
+        base['nkY'] = (base['nkY'] ?? 0) + headYaw * 0.4
+        base['hdY'] = (base['hdY'] ?? 0) + headYaw * 0.6
+        base['nkP'] = (base['nkP'] ?? 0) + headPitch * 0.35
+        base['hdP'] = (base['hdP'] ?? 0) + headPitch * 0.65
 
-        // Whole-body moves (hops, the turn-around), scaled by her real height.
+        const pose = animator.finish(delta, level, accent)
+        turned = (pose['hpY'] ?? 0) + (pose['rootYaw'] ?? 0) + (pose['spY'] ?? 0) + (pose['chY'] ?? 0) + (pose['nkY'] ?? 0) + (pose['hdY'] ?? 0)
+
+        // Whole-body moves (hops), scaled by her real height.
         vrm.scene.position.y = baseSceneY + (pose['rootH'] ?? 0) * modelHeight
         vrm.scene.rotation.y = baseSceneYaw + (pose['rootYaw'] ?? 0)
 
@@ -699,14 +794,17 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
 
         // An authored clip blends over the procedural pose (see motionWeight).
         if (mixer && activeMotion && rig) {
-          const clip = activeMotion.getClip()
-          const t = activeMotion.time
-          const fadeOut = t > clip.duration - 0.35 || !activeMotion.isRunning()
-          motionWeight += ((fadeOut ? 0 : 1) - motionWeight) * k(fadeOut ? 7 : 6)
+          // In: eased up from the live pose. Out: a fixed ramp over the clip's
+          // last CLIP_FADE_OUT_S, so the hand-back is complete on its last
+          // frame (an exponential fade was only ~91% done there and finished
+          // on a frozen pose).
+          motionWeight += (1 - motionWeight) * k(6)
           rig.snapshot(snapQ, snapHips)
           mixer.update(delta)
-          rig.blendFrom(snapQ, snapHips, motionWeight)
-          if (fadeOut && motionWeight < 0.01) { activeMotion.stop(); activeMotion = null }
+          const left = activeMotion.isRunning() ? activeMotion.getClip().duration - activeMotion.time : 0
+          const u = Math.max(0, Math.min(1, left / CLIP_FADE_OUT_S))
+          rig.blendFrom(snapQ, snapHips, motionWeight * u * u * (3 - 2 * u))
+          if (left <= 0) { activeMotion.stop(); activeMotion = null }
         }
 
         // ── Face ─────────────────────────────────────────────────────────────
@@ -730,37 +828,35 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
           expr.setValue('ee', mouth.ee * vis)
           expr.setValue('oh', mouth.oh * vis)
 
-          // Blink.
-          if (blinkStartedAt < 0 && time > nextBlinkAt) blinkStartedAt = time
-          if (blinkStartedAt >= 0) {
-            const t = (time - blinkStartedAt) / BLINK_S
-            if (t >= 1) {
-              expr.setValue('blink', 0)
-              blinkStartedAt = -1
-              if (!doubleBlink && Math.random() < 0.2) { doubleBlink = true; nextBlinkAt = time + 0.12 }
-              else { doubleBlink = false; nextBlinkAt = time + 2 + Math.random() * 4 }
-            } else {
-              // Close fast, open a little slower.
-              expr.setValue('blink', t < 0.4 ? t / 0.4 : 1 - (t - 0.4) / 0.6)
-            }
+          // A cue's preset: the best one the model has that leaves her eyes
+          // open, unless this cue may still close them (CLOSED_FACE_S).
+          let cuePreset: [name: string, weight: number] | undefined
+          if (face && !artistFace) {
+            const have = PRESET_FOR[face]?.filter(([name]) => expr.getExpression(name)) ?? []
+            const open = have.find(([name]) => !closers.has(name))
+            cuePreset = time < cueFace!.closedUntil ? have[0] : open ?? (have[0] && [have[0][0], have[0][1] * 0.3])
           }
 
           // A little life in the face for each state: attentive while listening,
-          // pleased while speaking, neutral at rest — unless a face was chosen,
-          // which wins while it's held. Weights ease so faces fade, not snap.
-          const presetTarget = new Map<string, number>()
-          presetTarget.set('relaxed', listening && !face ? 0.3 + vol * 0.2 : 0)
-          presetTarget.set('happy',   speaking  && !face ? 0.22 : 0)
+          // pleased while speaking, neutral at rest, unless a face was chosen,
+          // which wins while it is held.
+          // Weights ease so faces fade, not snap.
+          presetTarget.clear()
+          // On this model 'relaxed' is the closed-eye smile; a little of it
+          // only narrows the eyes into a smile, which is the pleasant resting
+          // face she otherwise lacks. It warms while she listens and flexes
+          // with each stressed syllable while she talks. 'smile' (the mouth)
+          // only when the mouth is not busy with words.
+          const soft = speaking ? 0.13 + 0.17 * life.emphasis : listening ? 0.24 + vol * 0.08 : isRest ? 0.15 : 0.08
+          presetTarget.set('relaxed', face ? 0 : soft)
+          presetTarget.set('smile', !face && !speaking ? (listening ? 0.12 : 0.05) : 0)
 
-          if (!speaking && !listening && !face && time > nextWinkAt) {
+          if (!speaking && !listening && !isRest && !face && !animator.active && time > nextWinkAt) {
             winkUntil  = time + 0.5
-            nextWinkAt = time + 25 + Math.random() * 35
+            nextWinkAt = time + 45 + Math.random() * 60
           }
           if (winkUntil > time) presetTarget.set('blinkLeft', 1)
 
-          const cuePreset = face && !artistFace
-            ? PRESET_FOR[face]?.find(([name]) => expr.getExpression(name))
-            : undefined
           if (cuePreset) {
             presetTarget.set(cuePreset[0], Math.max(presetTarget.get(cuePreset[0]) ?? 0, cuePreset[1]))
           }
@@ -770,35 +866,46 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
             if (!presetTarget.has(name)) presetTarget.set(name, 0)
           }
           const kf = k(9)
+          let shut = 0
           for (const [name, tgt] of presetTarget) {
             const cur  = presetWeights.get(name) ?? 0
             const next = Math.abs(tgt - cur) < 0.001 ? tgt : cur + (tgt - cur) * kf
             if (next === 0 && cur === 0) { presetWeights.delete(name); continue }
             presetWeights.set(name, next)
             if (expr.getExpression(name)) expr.setValue(name, next)
+            if (closers.has(name)) shut = Math.max(shut, next)
           }
+          // Blinks and deliberate eye-closing come from the gaze controller. A
+          // face that already has the lids down takes the blink's place.
+          expr.setValue('blink', gaze.lid * (1 - Math.min(1, shut + (presetWeights.get('blinkLeft') ?? 0))))
         }
 
         // ── Eyes ─────────────────────────────────────────────────────────────
-        // Out in front of the camera and scaled to the model, so tracking
-        // behaves the same at any authoring scale; plus the gesture's own gaze
-        // (up and aside while thinking) and small saccades.
-        if (time > nextSaccade) {
-          saccade.set((Math.random() - 0.5) * 0.16, (Math.random() - 0.5) * 0.07)
-          nextSaccade = time + 0.6 + Math.random() * 2.2
-        }
-        gazeOffset.x += (gazeX - gazeOffset.x) * k(6)
-        gazeOffset.y += (gazeY - gazeOffset.y) * k(6)
-        lookTarget.position.set(
-          (pointerX * 0.3 + gazeOffset.x * 0.5 + saccade.x) * baseDist,
-          eyeY + (pointerY * 0.15 + gazeOffset.y * 0.35 + saccade.y) * baseDist,
-          baseDist,
-        )
+        // The look-at target sits out in front of the camera, scaled to the
+        // model so tracking behaves the same at any authoring scale: the touch
+        // point, plus where the gaze controller points (set at once, since an
+        // eye movement is a jump). With her back to the camera there is no
+        // viewer to look at, so the eyes rest straight ahead of her.
+        if (Math.cos(turned) > 0.3) {
+          lookTarget.position.set(
+            (pointerX * 0.3 + Math.tan(gaze.yaw)) * baseDist,
+            eyeY + (pointerY * 0.15 + Math.tan(gaze.pitch)) * baseDist,
+            baseDist,
+          )
+        } else lookTarget.position.set(Math.sin(turned) * baseDist, eyeY, Math.cos(turned) * baseDist)
 
         // Drives expressions, look-at, and spring bones (hair/clothing physics).
         // The step is clamped so a long frame can't fling the hair.
-        let left = Math.min(delta, 0.25)
-        do { const step = Math.min(left, MAX_PHYSICS_DT); vrm.update(step); left -= step } while (left > 1e-4)
+        // The physics is substepped (see PHYSICS_DT). The first step is the
+        // whole vrm.update, which also poses the raw skeleton the springs
+        // hang from; the rest are spring steps alone, and the materials are
+        // given the time those took.
+        const physT = Math.min(delta, PHYSICS_MAX_STEPS / 30)
+        const physN = Math.min(PHYSICS_MAX_STEPS, Math.max(1, Math.ceil(physT / PHYSICS_DT - 0.01)))
+        const physH = physT / physN
+        vrm.update(physH)
+        for (let i = 1; i < physN; i++) vrm.springBoneManager?.update(physH)
+        if (physN > 1) for (const m of vrm.materials ?? []) (m as { update?: (dt: number) => void }).update?.(physT - physH)
 
         // ── The artist's facial expressions ──────────────────────────────────
         // Applied AFTER vrm.update(), because the expression manager writes morph
@@ -828,14 +935,16 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       const dist      = baseDist / zoomRef.current
       const visibleH  = 2 * dist * Math.tan((camera.fov * Math.PI) / 360)
       const shift     = offsetYRef.current * visibleH
-      camera.position.set(0, centreY + shift, dist)
+      const yaw       = viewYawRef.current   // 0 on the dashboard: sin 0, cos 1
+      camera.position.set(Math.sin(yaw) * dist, centreY + shift, Math.cos(yaw) * dist)
       camera.lookAt(0, centreY + shift, 0)
 
-      // Rim light carries the same state colours as the sphere.
-      const rimTarget = listening ? LISTEN_RIM : speaking ? SPEAK_RIM : (isRest ? REST_RIM : WORK_RIM)
-      rim.color.lerp(rimTarget, k(3))
-      // Pulse the rim with the mic level so a quiet room looks quiet.
-      rim.intensity += ((listening ? RIM_BASE + vol * 1.5 : RIM_BASE) - rim.intensity) * k(6)
+      // The rim carries the same state colours as the sphere, and pulses with
+      // the mic level so a quiet room looks quiet.
+      rimColor.lerp(listening ? LISTEN_RIM : speaking ? SPEAK_RIM : (isRest ? REST_RIM : WORK_RIM), k(3))
+      rimLevel += ((listening ? 1 + vol * 1.25 : 1) - rimLevel) * k(6)
+      if (toonRims.length) for (const c of toonRims) c.copy(rimColor).multiplyScalar(rimLevel * TOON_RIM_LEVEL)
+      else { rim.color.copy(rimColor); rim.intensity = RIM_BASE * rimLevel }
 
       renderer.render(scene, camera)
 
@@ -858,6 +967,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
 
     return () => {
       disposed = true
+      if (import.meta.env.DEV) delete (window as unknown as Record<string, unknown>)['__avatarDebug']
       offCue()
       if (pointerRafId !== null) cancelAnimationFrame(pointerRafId)
       cancelAnimationFrame(frameId)
