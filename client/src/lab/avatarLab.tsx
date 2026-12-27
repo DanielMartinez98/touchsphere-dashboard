@@ -125,13 +125,16 @@ const lab = {
   },
   /** Draw the current pose from another angle without moving time, into the
    *  sheet cell (row, col). The Avatar puts the camera back on its next frame. */
-  snap(yaw: number, row: number, col: number, label: string) {
+  snap(yaw: number | null, row: number, col: number, label: string) {
     const d = debug()
     if (!d || !sheet) return
     const { camera, renderer, scene } = d
-    const dist = Math.hypot(camera.position.x, camera.position.z), y = camera.position.y
-    camera.position.set(Math.sin(yaw) * dist, y, Math.cos(yaw) * dist)
-    camera.lookAt(0, y, 0)
+    // null: the avatar's own camera as it stands, moves and all.
+    if (yaw !== null) {
+      const dist = Math.hypot(camera.position.x, camera.position.z), y = camera.position.y
+      camera.position.set(Math.sin(yaw) * dist, y, Math.cos(yaw) * dist)
+      camera.lookAt(0, y, 0)
+    }
     renderer.render(scene, camera)
     const g = sheet.getContext('2d')!
     const x = col * cell.w, top = HEAD + row * cell.h

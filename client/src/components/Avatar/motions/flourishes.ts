@@ -1,4 +1,4 @@
-import { HAND, add, clamp01, nods, noise, side, smooth, type Gesture, type Pose, type Via, type Vowel } from './engine'
+import { HAND, add, clamp01, during, nods, noise, side, smooth, type Gesture, type Pose, type Shot, type Via, type Vowel } from './engine'
 
 // ── Things she does unasked ──────────────────────────────────────────────────
 // Idle flourishes when nothing has happened for a while, and the gestures of
@@ -34,6 +34,8 @@ const HUM: [Vowel, number] = ['ou', 0], YAWN: [Vowel, number] = ['aa', 0]
  *  long it stays there, when the leek is up, when it starts down, when it is
  *  hidden again. */
 const LEEK_HIDE = 0.18, LEEK_UP = 0.75, LEEK_DOWN = 2.85, LEEK_AWAY = 3.7
+/** The leek's shot: back a little and round to its side, so it stays in frame. */
+const LEEK_SHOT: Shot = { push: -0.05, orbit: -0.1, x: -0.025, y: 0.02 }
 
 export const FLOURISHES: Record<string, Gesture> = {
   // ══ Idle ══════════════════════════════════════════════════════════════════
@@ -80,6 +82,7 @@ export const FLOURISHES: Record<string, Gesture> = {
   // toes, leaning a little to one side, eyes shut for the best of it; then the
   // arms come down outward and she settles.
   stretch: {
+    camera: during({ push: -0.05, y: 0.03 }),
     antic: 0.22, retract: 0.75, face: 'calm',
     keys: [
       { t: 1.05, hold: 1.1, via: { l: [0.78, 0.1, 0.22], r: [0.8, 0.05, 0.2] }, pose: {
@@ -184,6 +187,7 @@ export const FLOURISHES: Record<string, Gesture> = {
   // A small yawn behind her hand: the hand comes up to her mouth, her head
   // tips back, shoulders rise, eyes close; then everything lets go at once.
   yawn: {
+    camera: during({ push: 0.05, y: 0.03 }),
     antic: 0.15, retract: 1.1, faceMayCloseEyes: true,
     keys: [
       { t: 0.75, hold: 1.25, via: { l: [0.3, -0.3, 0.42] }, pose: {
@@ -220,6 +224,7 @@ export const FLOURISHES: Record<string, Gesture> = {
   // toes for a moment: "what are you working on?". The hips go back as the
   // chest comes forward.
   leanIn: {
+    camera: during({ push: 0.07, y: 0.02 }),
     antic: 0.15, retract: 1.0, face: 'happy',
     keys: [
       { t: 0.75, hold: 1.5, via: SIDE_VIA, pose: {
@@ -237,6 +242,7 @@ export const FLOURISHES: Record<string, Gesture> = {
   // hand up beside her shoulder (clear of her face), a few quick decaying
   // waggles from the wrist, a smile and a tip of the head.
   hi: {
+    camera: during({ push: 0.04 }),
     antic: 0.14, retract: 0.75, face: 'happy',
     keys: [
       { t: 0.6, hold: 1.25, via: { r: [0.5, -0.3, 0.3] }, pose: {
@@ -256,6 +262,7 @@ export const FLOURISHES: Record<string, Gesture> = {
   // head and she beats time with it from the elbow, the wrist trailing; then
   // back behind her and away. Only on a model that has the prop.
   leek: {
+    camera: (c) => (c.hold > LEEK_HIDE && c.hold < LEEK_DOWN ? LEEK_SHOT : null),
     antic: 0.14, retract: 0.7, handSpeed: 4.5, lag: { head: 0.1 },
     face: (c) => (c.hold > LEEK_UP - 0.2 && c.hold < LEEK_DOWN ? 'happy' : null),
     keys: [
@@ -343,6 +350,7 @@ export const FLOURISHES: Record<string, Gesture> = {
   // "Oh, I know!": a finger goes up beside her head (not in front of it), her
   // head lifts, and the point jabs up a little on the stress.
   idea: {
+    camera: during({ push: 0.05, y: 0.025 }),
     antic: 0.12, retract: 0.65, face: 'happy',
     keys: [
       { t: 0.42, via: { r: [0.4, -0.25, 0.4] }, pose: {
@@ -370,6 +378,7 @@ export const FLOURISHES: Record<string, Gesture> = {
   // "…like this one": an open palm presents something beside her. The chest
   // and head turn a little toward it and her eyes go there, then come back.
   present: {
+    camera: during({ push: -0.03, x: -0.03 }),
     antic: 0.12, retract: 0.7, lag: { head: 0.06 },
     keys: [
       { t: 0.34, pose: { ...R({ hx: 0.3, hy: -0.5, hz: 0.4, px: 0.5, py: -0.8, pz: -0.3, tw: -0.5, fx: 0.2, ...HAND.RELAXED }), hdY: -0.05 } },

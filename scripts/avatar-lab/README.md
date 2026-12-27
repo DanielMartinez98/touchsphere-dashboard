@@ -30,7 +30,7 @@ node scripts/avatar-lab/film.mjs --sequence wave,peace,jump    # fired 0.8 s apa
 ```
 
 Options: `--out DIR` (default `/tmp/avatar-lab`), `--frames N` (sheet columns,
-10), `--views front,three,side,back` (default the first three: 0, 0.6 and
+10), `--views front,three,side,back,cam` (`cam` is the dashboard's own camera, which shows a gesture's camera move) (default the first three: 0, 0.6 and
 1.5708 rad), `--trace`, `--url`, `--seed N`, `--cell PX` (cell width, 240),
 `--size WxH` (480x720), `--zoom Z` (0.8; lower if a jump leaves the frame).
 `--offset Y` slides the framing up by Y frame heights (a face close-up is

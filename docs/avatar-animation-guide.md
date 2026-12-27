@@ -327,3 +327,17 @@ Not verified from a source, and marked [RoT] above: all anticipation, overshoot,
 expression timings; per-joint delays beyond "1–2 frames"; idle fidget intervals; spring-bone value
 ranges; blink placement rules; lip-sync tips; gesture phase durations other than the three sourced
 rows in section 4.
+
+## The camera
+
+The camera supports a gesture; it never performs one. A gesture may name a shot
+(`camera: during({ push: 0.1, y: 0.04, roll: 0.035 })`) and the avatar eases to it
+on a critically damped spring, then home when the gesture retracts.
+
+- Push in for something small and close (a wink, a thought); pull back for
+  something big (a jump, a stretch) so nothing leaves the frame.
+- Keep it small: a tenth of the distance, a few hundredths of a frame, under
+  0.1 rad of orbit, under 0.04 rad of roll. Roll is for a pose, never for talk.
+- One move per gesture, started with the gesture and finished before its
+  stroke lands. No move during ordinary talking gestures.
+- Film it with `--views cam`, which is the only view that shows the move.

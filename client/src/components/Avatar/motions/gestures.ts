@@ -1,4 +1,4 @@
-import { HAND, HAND_ON_HIP, add, clamp01, hop, hopAir, hopSeconds, noise, side, smooth, step, turnInPlace, type Gesture, type Hop, type Pose } from './engine'
+import { HAND, HAND_ON_HIP, add, clamp01, during, hop, hopAir, hopSeconds, noise, side, smooth, step, turnInPlace, type Gesture, type Hop, type Pose } from './engine'
 
 // ── Cue gestures ─────────────────────────────────────────────────────────────
 // What the assistant asks for by name ([wave], [nod], … in a reply). Each is a
@@ -72,6 +72,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // last, with the hand trailing a quarter cycle behind. She leans into it:
   // weight on the left leg, head tipped toward the hand, left hand tucked back.
   wave: {
+    camera: during({ push: 0.05, y: 0.01 }),
     antic: 0.16, retract: 0.7, face: 'happy', handSpeed: 5,
     keys: [{ t: 0.46, hold: WAVE_S, pose: {
       ...side('r', { hx: 0.5, hy: 0.4, hz: 0.16, px: 1, py: -0.75, pz: -0.25, fx: -0.12, tw: 0.2, ...HAND.OPEN, sp: 0.7 }),
@@ -132,6 +133,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // chest goes forward, the head following last. She holds, comes up with the
   // head last again, and smiles.
   bow: {
+    camera: during({ push: -0.03, y: -0.025 }),
     antic: { t: 0.14, pose: { chP: -0.03, spP: -0.02, hdP: -0.03 } }, retract: 0.55, face: 'happy', lag: { head: 0.12 },
     keys: [
       { t: 0.34, pose: {
@@ -155,6 +157,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // right a few frames ahead of the left; the elbows give on the landing and
   // punch up again, hands open, on a second smaller hop with a heel kicked back.
   cheer: {
+    camera: during({ push: -0.07, y: 0.03 }),
     antic: { t: 0.2, pose: {
       ...side('r', { hx: 0.2, hy: -0.12, hz: 0.34, px: 1, py: -0.15, pz: -0.4, tw: 0.5, ...HAND.FIST }),
       ...side('l', { hx: 0.18, hy: -0.18, hz: 0.32, px: 1, py: -0.15, pz: -0.4, tw: 0.5, ...HAND.FIST }),
@@ -199,6 +202,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // folds under the right elbow; weight on the right leg, a slow sway, and the
   // finger taps twice.
   think: {
+    camera: during({ push: 0.08, orbit: 0.07, y: 0.03 }),
     antic: 0.12, retract: 0.75, lag: { head: 0.1 },
     keys: [{ t: 0.55, hold: 1.5, pose: {
       ...side('r', { hx: -0.15, hy: 0.04, hz: 0.24, px: 0.25, py: -1, pz: 0.35, fx: 0.35, tw: -0.5, th: 0.4, ix: 0.75, md: 0.9, rg: 0.95, lt: 1.0, sp: 0 }),
@@ -219,6 +223,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // past her sides as she leaves the floor, one heel tucked up behind in the
   // air, knees taking the landing with the arms out for balance.
   jump: {
+    camera: during({ push: -0.09, y: 0.035 }),
     retract: 0.6, face: 'excited', handSpeed: 5,
     keys: [
       { t: JUMP_AT + 0.2, pose: {
@@ -251,6 +256,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // little bounce and a wink; head tipped toward it, hip popped to
   // the left with the left hand on it, right knee slack.
   peace: {
+    camera: during({ push: 0.1, y: 0.04, roll: 0.035 }),
     antic: 0.16, retract: 0.65, face: 'happy', handSpeed: 6,
     keys: [{ t: 0.34, hold: 1.4, ease: 'out', pose: {
       ...side('r', { hx: 0.23, hy: 0.11, hz: 0.27, px: 1, py: -0.8, pz: 0, fx: -0.1, dv: 0.35, tw: 0.75, ...HAND.PEACE }),
@@ -269,6 +275,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // straight up, index to the sky, left hand on her hip, weight on the left leg
   // and the right foot stepped out on its toe, chin up.
   pose: {
+    camera: during({ push: 0.06, orbit: -0.09, roll: -0.03 }),
     antic: { t: POSE_WIND, pose: {
       ...side('r', { hx: -0.12, hy: -0.5, hz: 0.34, px: 0.8, py: -0.6, pz: -0.3, tw: 0.4, ...HAND.FIST }),
       spP: 0.1, chY: 0.12, hdP: 0.08, hpH: -0.02, wt: -0.3 } },
@@ -290,6 +297,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // as long as it can and then whips round ahead of the body. It ends in a
   // little curtsey dip.
   show: {
+    camera: during({ push: -0.03, x: -0.04 }),
     antic: { t: SHOW_WIND, pose: {
       ...side('r', { hx: 0.4, hy: -0.7, hz: -0.2, px: 0.6, py: -0.3, pz: -0.8, ...HAND.OPEN }),
       ...side('l', { hx: 0.1, hy: -0.6, hz: 0.36, px: 0.6, py: -0.5, pz: -0.6, ...HAND.OPEN }),
@@ -326,6 +334,7 @@ export const CUE_GESTURES: Record<string, Gesture> = {
   // viewer with one eye shut, fires twice (the hand kicks up, she rocks back),
   // then blows across the fingertip. Left hand on her hip throughout.
   shoot: {
+    camera: during({ push: 0.11, y: 0.04, orbit: 0.05 }),
     antic: 0.14, retract: 0.6, handSpeed: 6,
     // One eye shut while she aims and fires; the smile comes when she is done.
     eyes: (c) => { WINK[0] = smooth((c.t - SHOOT_AIM + 0.12) / 0.12) * (1 - smooth((c.t - SHOOT_AIM - SHOOT_BANGS[1]! - 0.12) / 0.22)); return WINK },
