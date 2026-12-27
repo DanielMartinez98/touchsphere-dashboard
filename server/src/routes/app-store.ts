@@ -7,6 +7,8 @@ import { appDetail } from '../app-listing'
 import {
   admobAuthUrl, completeAdmobSignIn, forgetAdmob, forgetUnity, setGoogleApp, setUnityConfig, syncAdsNow,
 } from '../ads'
+import { forgetAppleAds, newAppleAdsKey, setAppleAdsConfig, syncAppleAdsNow } from '../apple-ads'
+import { forgetMetaAds, setMetaAdsConfig, syncMetaAdsNow } from '../meta-ads'
 
 // The Apps corner and Settings → App Store: the user's own apps on the App
 // Store (app-store.ts), what their ads earned on AdMob and Unity Ads (ads.ts),
@@ -49,7 +51,7 @@ router.get('/report', (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store')
   res.json(buildReport({
     from: q['from'] ?? '', to: q['to'] ?? '', group: q['group'] as Group | undefined,
-    apps: list('apps'), countries: list('countries'), networks: list('networks'), units: list('units'),
+    apps: list('apps'), countries: list('countries'), networks: list('networks'), units: list('units'), campaigns: list('campaigns'),
   }))
 })
 
@@ -106,6 +108,8 @@ router.delete('/config', (req: Request, res: Response) => {
 router.post('/sync', (req: Request, res: Response) => {
   void syncNow()
   void syncAdsNow()
+  void syncAppleAdsNow()
+  void syncMetaAdsNow()
   res.json(view(req))
 })
 
@@ -226,6 +230,46 @@ router.post('/unity', async (req: Request, res: Response) => {
 
 router.delete('/unity', (req: Request, res: Response) => {
   forgetUnity()
+  res.json(view(req))
+})
+
+// ── Apple Ads: a key pair made here, and three ids from Apple ────────────────
+
+// POST /api/app-store/apple-ads/key — make a key pair; answers the public half
+// to paste into Apple Ads → Account Settings → API. Disconnects an existing key.
+router.post('/apple-ads/key', (req: Request, res: Response) => {
+  const publicKey = newAppleAdsKey()
+  res.json({ ...view(req), publicKey })
+})
+
+// POST /api/app-store/apple-ads { clientId, teamId, keyId, privateKey?, adAccountId? } — proven before it is saved.
+router.post('/apple-ads', async (req: Request, res: Response) => {
+  const b = (req.body ?? {}) as Record<string, unknown>
+  const s = (k: string) => (typeof b[k] === 'string' ? (b[k] as string) : '')
+  try {
+    await setAppleAdsConfig({ clientId: s('clientId'), teamId: s('teamId'), keyId: s('keyId'), privateKey: s('privateKey') || undefined, adAccountId: s('adAccountId') || undefined })
+  } catch (err) { fail(res, err); return }
+  res.json(view(req))
+})
+
+router.delete('/apple-ads', (req: Request, res: Response) => {
+  forgetAppleAds()
+  res.json(view(req))
+})
+
+// ── Meta Ads: a system user token and the ad account ─────────────────────────
+
+// POST /api/app-store/meta-ads { token?, adAccountId? } — proven against the account before it is saved.
+router.post('/meta-ads', async (req: Request, res: Response) => {
+  const b = (req.body ?? {}) as { token?: unknown; adAccountId?: unknown }
+  try {
+    await setMetaAdsConfig({ token: typeof b.token === 'string' ? b.token : '', adAccountId: typeof b.adAccountId === 'string' ? b.adAccountId : '' })
+  } catch (err) { fail(res, err); return }
+  res.json(view(req))
+})
+
+router.delete('/meta-ads', (req: Request, res: Response) => {
+  forgetMetaAds()
   res.json(view(req))
 })
 

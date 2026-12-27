@@ -44,6 +44,8 @@ import { startAiBoxProbe } from './ai-box'
 import { startAppStoreSync } from './app-store'
 import { startAgentsSweep, flushAgents } from './agents'
 import { startAdsSync } from './ads'
+import { startAppleAdsSync } from './apple-ads'
+import { startMetaAdsSync } from './meta-ads'
 import { SEARCH_PROVIDERS } from './research'
 
 dotenv.config()
@@ -137,6 +139,8 @@ startAiBoxProbe()
 // App Store Connect, hourly: a no-op until a key is saved in Settings → App Store.
 startAppStoreSync()
 startAdsSync()
+startAppleAdsSync()
+startMetaAdsSync()
 // Claude Code sessions reported by hooks: mark quiet ones, expire ended ones.
 startAgentsSweep()
 // Keep the last few seconds of agent state across a restart.

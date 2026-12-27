@@ -8,6 +8,8 @@
 
 import { addDays, appStoreConfigured, latestDay } from '../app-store'
 import { adsConfigured } from '../ads'
+import { appleAdsConfigured } from '../apple-ads'
+import { metaAdsConfigured } from '../meta-ads'
 import { buildReport, type Measures, type Report } from '../app-report'
 import { appSummary } from '../app-summary'
 import { appDetail } from '../app-listing'
@@ -23,7 +25,7 @@ export const APP_STORE_TOOLS = [
         'one app or all, one country or all. Use for "how is Sudoku doing", "how many downloads did my apps get this week", ' +
         '"what did my apps earn last month", "how are the ads doing", "which countries download it most", ' +
         '"how did it do in Mexico", and with about="changes" for "what changed", "why did it drop", "anything I should know about my apps", ' +
-        '"am I on track this month", and with about="reviews" for "what are people saying about Sudoku", "what is its rating", "any new reviews", "is the update approved yet", "how many people uninstall it". The numbers run a day behind (Apple publishes each day the next morning), so "today" means yesterday.',
+        '"am I on track this month", with about="spend" for "are my ads paying off", "what did I spend on Apple Ads or Meta", "what is my ROI", "what does an install cost", and with about="reviews" for "what are people saying about Sudoku", "what is its rating", "any new reviews", "is the update approved yet", "how many people uninstall it". The numbers run a day behind (Apple publishes each day the next morning), so "today" means yesterday.',
       parameters: {
         type: 'object',
         properties: {
@@ -36,8 +38,8 @@ export const APP_STORE_TOOLS = [
           to:      { type: 'string', description: 'Last day as YYYY-MM-DD.' },
           country: { type: 'string', description: 'A country name or two-letter code if they asked about one country; empty for all.' },
           about:   {
-            type: 'string', enum: ['overview', 'changes', 'ads', 'countries', 'reviews'],
-            description: 'overview (the default): the figures. changes: what moved this week and why, anything that stopped reporting, and the month\'s pace. ads: by ad network. countries: the top countries. reviews: the star rating, the newest reviews, which version is live and where the next one stands with App Review, and installs against uninstalls.',
+            type: 'string', enum: ['overview', 'changes', 'ads', 'spend', 'countries', 'reviews'],
+            description: 'overview (the default): the figures. changes: what moved this week and why, anything that stopped reporting, and the month\'s pace. ads: what the ads inside the apps earned, by network. spend: what Apple Ads and Meta campaigns cost against what the apps earned (profit, ROI, cost per install, by campaign). countries: the top countries. reviews: the star rating, the newest reviews, which version is live and where the next one stands with App Review, and installs against uninstalls.',
           },
         },
       },
@@ -92,6 +94,11 @@ function describe(name: string, t: Measures, prev: Measures | null, before: stri
   if (t.iap) parts.push(`${n(t.iap)} in-app purchases`)
   parts.push(`earned ${cash(t.proceeds + t.adRevenue)} in all${prev ? ` (${cash(prev.proceeds + prev.adRevenue)} ${before})` : ''}: ${cash(t.proceeds)} from sales`)
   if (t.adRevenue || t.adImpressions) parts.push(`${cash(t.adRevenue)} from ads (${n(t.adImpressions)} ad impressions)`)
+  if (t.spend || t.paidTaps) {
+    const income = t.proceeds + t.adRevenue
+    parts.push(`spent ${cash(t.spend)} on ads for the app (Apple Ads and Meta), so ${income - t.spend >= 0 ? 'a profit' : 'a loss'} of ${cash(Math.abs(income - t.spend))} after ad spend`
+      + (t.paidInstalls ? `, ${n(t.paidInstalls)} installs credited to the ads at ${cash(t.spend / t.paidInstalls)} each` : ''))
+  }
   if (t.impressions !== null) parts.push(`${n(t.impressions)} App Store impressions`)
   if (t.pageViews !== null) parts.push(`${n(t.pageViews)} product page views`)
   if (t.sessions !== null) parts.push(`${n(t.sessions)} sessions`)
@@ -144,10 +151,36 @@ function reviews(ids: string[]): string {
   return lines.join('\n')
 }
 
+/** Spend against income in words: the whole, each network and the biggest campaigns. */
+function spendLines(r: Report, cash: (v: number) => string): string[] {
+  const t = r.totals
+  if (!t.spend && !t.paidTaps) return ['No ad spend in that stretch, or neither Apple Ads nor Meta is connected (Settings → App Store).']
+  const income = t.proceeds + t.adRevenue
+  const perDownload = t.downloads ? income / t.downloads : 0
+  const lines = [
+    `Spent ${cash(t.spend)} on ads; the apps earned ${cash(income)}, so ${income >= t.spend ? 'a profit' : 'a loss'} of ${cash(Math.abs(income - t.spend))}`
+      + ` (ROI ${Math.round(((income - t.spend) / t.spend) * 100)}%).`,
+    `${n(t.paidInstalls)} installs were credited to the ads out of ${n(t.downloads)} first downloads`
+      + (t.paidInstalls ? `, ${cash(t.spend / t.paidInstalls)} an install` : '')
+      + (t.downloads ? `; a download earned about ${cash(perDownload)} in the same stretch.` : '.'),
+  ]
+  for (const s of r.promo.byNetwork) {
+    lines.push(`${s.label}: ${cash(s.spend)}, ${n(s.taps)} ${s.network === 'meta' ? 'clicks' : 'taps'}, ${n(s.installs)} installs`
+      + (s.installs ? `, ${cash(s.spend / s.installs)} an install` : '') + '.')
+  }
+  for (const s of r.promo.byCampaign.slice(0, 5)) {
+    const est = s.installs * perDownload
+    lines.push(`Campaign "${s.label}"${s.sub ? ` (${s.sub})` : ''}: ${cash(s.spend)} for ${n(s.installs)} installs`
+      + (s.spend ? `, brought back an estimated ${cash(est)} (${Math.round((est / s.spend) * 100)}% of its cost)` : '') + '.')
+  }
+  lines.push('Per-campaign returns are estimates: installs credited by the network times what an average download earned.')
+  return lines
+}
+
 /** Text for the model, or null when the tool is not ours. */
 export function runAppStoreTool(name: string, args: Record<string, unknown>): string | null {
   if (name !== 'app_store_stats') return null
-  if (!appStoreConfigured() && !adsConfigured()) {
+  if (!appStoreConfigured() && !adsConfigured() && !appleAdsConfigured() && !metaAdsConfigured()) {
     return 'App Store Connect is not set up yet. The key goes in Settings → App Store on the dashboard; until then there are no figures.'
   }
   const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string).trim() : '')
@@ -189,6 +222,8 @@ export function runAppStoreTool(name: string, args: Record<string, unknown>): st
         + (s.requests ? `, ${Math.round((s.matched / s.requests) * 100)}% of requests filled` : '') + '.')
     }
     for (const s of report.ads.byUnit.slice(0, 5)) lines.push(`Ad unit "${s.label}"${s.sub ? ` (${s.sub})` : ''}: ${cash(s.revenue)}, ${n(s.impressions)} shown.`)
+  } else if (about === 'spend') {
+    lines.push(...spendLines(report, cash))
   } else if (about === 'countries') {
     for (const c of report.byCountry.slice(0, 8)) {
       lines.push(`${countryName(c.code)}: ${n(c.downloads)} downloads, ${cash(c.proceeds + c.adRevenue)} earned.`)

@@ -26,6 +26,8 @@
 import { addDays, appStoreConfigured, latestDay, readPrefs, readStats } from './app-store'
 import { adsStatus, readAds } from './ads'
 import { listingBrief, listingNotes, type ListingBrief } from './app-listing'
+import { appleAdsStatus, readAppleAds } from './apple-ads'
+import { metaAdsStatus, readMetaAds } from './meta-ads'
 import { NETWORK_NAME, add, buildReport, daysBetween, tidy, zero, type Measures, type Report } from './app-report'
 
 export type NoteTone = 'warn' | 'bad' | 'good'
@@ -139,7 +141,7 @@ export function appSummary(): AppSummary {
   const adStore = readAds()
   const prefs = readPrefs()
   const asOf = latestDay()
-  const key = JSON.stringify([asOf, stats.lastRun?.at, adStore.lastRun, prefs, Object.keys(stats.salesDays).length])
+  const key = JSON.stringify([asOf, stats.lastRun?.at, adStore.lastRun, readAppleAds().lastRun, readMetaAds().lastRun, prefs, Object.keys(stats.salesDays).length])
   if (memo?.key === key) return memo.value
 
   const currency = prefs.currency
@@ -254,6 +256,31 @@ export function appSummary(): AppSummary {
     const latest = r.coverage[n]
     if (run && !run.ok) note('warn', `${n}-failed`, `The last read from ${NETWORK_NAME[n]} failed: ${run.detail.slice(0, 160)}`, 95)
     else if (latest && daysBetween(latest, asOf) >= 3) note('warn', `${n}-quiet`, `${NETWORK_NAME[n]} has sent no figures since ${dayWords(latest)}.`, 85)
+  }
+  // The two networks the apps are advertised on.
+  for (const [n, st] of [['appleads', appleAdsStatus()], ['meta', metaAdsStatus()]] as const) {
+    if (!st.connected) continue
+    if (st.lastRun && !st.lastRun.ok) note('warn', `${n}-failed`, `The last read from ${NETWORK_NAME[n]} failed: ${st.lastRun.detail.slice(0, 160)}`, 94)
+  }
+  // Ad spend against what it brought: one note for the week, comparing the
+  // cost of an install each network credits itself with what a download
+  // earned over 30 days. Above that, every paid install loses money. One note
+  // rather than one per network, so spending never crowds out the rest.
+  if (week.spend > 0) {
+    const month30 = sum(all, t - 29, t)
+    const perDl = month30.downloads >= 20 ? revenueOf(month30) / month30.downloads : null
+    const nets = weekReport.promo.byNetwork.filter(s => s.spend >= 1)
+    const each = nets.map(s => s.installs ? `${s.label} ${cash(s.spend / s.installs, currency)} each` : `${s.label} ${cash(s.spend, currency)} for no installs`).join(', ')
+    const installs = nets.reduce((n, s) => n + s.installs, 0)
+    if (nets.length && !installs) {
+      note('bad', 'spend', `Ads cost ${cash(week.spend, currency)} this week and credit themselves with no installs.`, 60)
+    } else if (nets.length && perDl !== null) {
+      const cpi = week.spend / installs
+      const ratio = cpi / Math.max(perDl, 0.0001)
+      const head = `Ads cost ${cash(week.spend, currency)} this week for ${count(installs)} installs (${each})`
+      if (ratio >= 1.2) note('bad', 'spend', `${head}; a download earns about ${cash(perDl, currency)}, so each paid install loses about ${cash(cpi - perDl, currency)}.`, Math.min(55, 25 + ratio * 5))
+      else if (ratio <= 0.8) note('good', 'spend', `${head}, under the ${cash(perDl, currency)} a download earns.`, 40)
+    }
   }
   const adsStopped = new Set<string>()
   // An app whose ads stopped while the networks kept reporting: an SDK or an ad unit, not a slow day.
