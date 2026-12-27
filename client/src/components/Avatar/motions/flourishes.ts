@@ -263,11 +263,11 @@ export const FLOURISHES: Record<string, Gesture> = {
         ...R({ hx: -0.07, hy: -0.8, hz: -0.27, px: 0.6, py: -0.3, pz: 0.3, fx: 0.15, tw: 0.4, ...HAND.HOLD, touch: 1 }),
         chY: -0.05, hdY: 0.06 } },
       { t: LEEK_UP - LEEK_HIDE, hold: LEEK_DOWN - LEEK_UP, ease: 'out', via: { r: SIDE_VIA.r }, pose: {
-        ...R({ hx: 0.72, hy: 0.22, hz: 0.28, px: 0.2, py: -0.5, pz: -1, tw: -0.5, ...HAND.HOLD }),
+        ...R({ hx: 0.72, hy: 0.22, hz: 0.28, px: 0.2, py: -0.5, pz: -1, tw: -1.9, dv: -0.35, ...HAND.HOLD }),
         hdR: -0.1, nkR: -0.03, chR: 0.04, chY: 0.05, rsh: 0.03, wt: -0.35, hpR: -0.02 } },
       // Down to her side first, then behind: straight from beside her head
       // to behind her back swings the elbow through itself.
-      { t: 0.45, ease: 'in', pose: R({ hx: 0.4, hy: -0.66, hz: 0.04, px: 0.5, py: -0.3, pz: -0.6, tw: 0.1, ...HAND.HOLD }) },
+      { t: 0.45, ease: 'in', pose: R({ hx: 0.47, hy: -0.64, hz: 0.1, px: 0.5, py: -0.3, pz: -0.6, tw: 0.1, ...HAND.HOLD }) },
       { t: LEEK_AWAY - LEEK_DOWN - 0.45, hold: 0.12, pose: {
         ...R({ hx: -0.07, hy: -0.8, hz: -0.27, px: 0.6, py: -0.3, pz: 0.3, fx: 0.15, tw: 0.4, ...HAND.HOLD, touch: 1 }) } },
     ],
