@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, lazy, Suspense, type ReactNode } from 'react'
 import { FocusTimerCard } from './settings/FocusTimerCard'
 import { Check, X as XIcon, RotateCw, ClipboardCopy, MessageSquare, Trash2, Volume2, Download, Pin, ChevronDown, ChevronRight, Star, Plus, Eye, EyeOff, Pencil,
-  Smile, Brain, ScrollText, Keyboard, Clock, Mail, ListChecks, BarChart3, Palette, BookOpen, Cpu, Server, Network, HardDrive, Bug, Sparkles, ChevronLeft } from 'lucide-react'
+  Smile, Brain, ScrollText, Keyboard, Clock, Mail, ListChecks, BarChart3, Palette, BookOpen, Cpu, Server, Network, HardDrive, Bug, Sparkles, ChevronLeft, BellRing } from 'lucide-react'
 import { useAudioDevices } from '../hooks/useAudioDevices'
 import { useDevice } from '../hooks/useDevice'
 import { playSound, playRecordChime } from '../utils/sound'
@@ -36,16 +36,17 @@ import { AiModelsTab } from './AiModelsTab'
 import { KeyboardCard } from './KeyboardCard'
 import { AppStoreTab } from './AppStoreTab'
 import { PromptsTab } from './PromptsTab'
+import { CheckInsTab } from './CheckInsTab'
 import { Card, Hint, Section, Switch, SwitchRow } from './settings/ui'
 import { SettingsNav, PageTile, type NavPage } from './settings/SettingsNav'
 import { useMinWidth } from '../hooks/useMinWidth'
 import { btn } from './settings/buttons'
 
-type Tab = 'assistant' | 'vtuber' | 'sounds' | 'hardware' | 'schedule' | 'memory' | 'guides' | 'drawing' | 'prompts' | 'mail' | 'notion' | 'apps' | 'system' | 'aibox' | 'devices' | 'models' | 'server' | 'debug'
+type Tab = 'assistant' | 'checkins' | 'vtuber' | 'sounds' | 'hardware' | 'schedule' | 'memory' | 'guides' | 'drawing' | 'prompts' | 'mail' | 'notion' | 'apps' | 'system' | 'aibox' | 'devices' | 'models' | 'server' | 'debug'
 
 const TAB_GROUPS = ['Assistant', 'This screen', 'Corners', 'Machines'] as const
 type TabDef = NavPage<Tab> & { group: typeof TAB_GROUPS[number] }
-const TAB_IDS: Tab[] = ['assistant', 'vtuber', 'sounds', 'hardware', 'schedule', 'memory', 'guides', 'drawing', 'prompts', 'mail', 'notion', 'apps', 'system', 'aibox', 'devices', 'models', 'server', 'debug']
+const TAB_IDS: Tab[] = ['assistant', 'checkins', 'vtuber', 'sounds', 'hardware', 'schedule', 'memory', 'guides', 'drawing', 'prompts', 'mail', 'notion', 'apps', 'system', 'aibox', 'devices', 'models', 'server', 'debug']
 
 /** The page last open on this device, so a computer reopens where it was. */
 function savedTab(): Tab {
@@ -468,6 +469,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
   // the settings below it do.
   const TABS: TabDef[] = [
     { id: 'assistant', group: 'Assistant', label: 'Assistant', icon: MessageSquare, tint: '#0ea5e9', words: 'wake word name personality voice profile jarvis martin', about: 'Who answers: name, personality and voice together, and the wake word that calls them.' },
+    { id: 'checkins',  group: 'Assistant', label: 'Check-ins', icon: BellRing, tint: '#f97316', words: 'proactive speak first welcome back reminders nudge interrupt quiet hours snooze privacy', about: 'When the assistant may speak first: welcome back, meeting heads-ups, breaks. Quiet hours and privacy.' },
     { id: 'vtuber',    group: 'Assistant', label: 'VTuber',    icon: Smile, tint: '#ec4899', words: 'avatar character live2d',         about: 'The animated character that can stand in for the orb, with a live preview.' },
     { id: 'memory',    group: 'Assistant', label: 'Memory',    icon: Brain, tint: '#8b5cf6', words: 'facts remember forget',         about: 'What the assistant knows about you. Correct, pin or forget anything here.' },
     { id: 'prompts',   group: 'Assistant', label: 'Prompts',   icon: ScrollText, tint: '#6366f1', words: 'instructions system prompt improver negative model llm',    about: 'Every instruction a model is given, and the text added to every picture prompt. All editable.' },
@@ -1462,6 +1464,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
 
             {/* Memory tab — what the assistant knows about you */}
             {tab === 'memory' && <MemoryTab />}
+            {tab === 'checkins' && <CheckInsTab />}
 
             {/* Guides tab — what the guide researcher is doing, and why */}
             {tab === 'guides' && <GuidesTab />}

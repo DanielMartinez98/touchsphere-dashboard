@@ -29,6 +29,8 @@ import { useServerEvent } from './hooks/useServerEvents'
 import { useNotion } from './hooks/useNotion'
 import { useAppMode } from './hooks/useAppMode'
 import { useVoice } from './hooks/useVoice'
+import { useNudges } from './hooks/useNudges'
+import { NudgeBanner } from './components/NudgeBanner'
 import { useWakeWord } from './hooks/useWakeWord'
 import { useTimers } from './hooks/useTimers'
 import { useStopwatch } from './hooks/useStopwatch'
@@ -265,6 +267,10 @@ function App() {
     if (mode === 'work' && open === 'images')  setOpen(null)
     if (mode !== 'work' && open === 'apps')    setOpen(null)
   }, [mode])
+
+  // Check-ins: the assistant speaking first. The server proposes; this
+  // decides when, from what only the kiosk can see (is the screen in use).
+  const nudges = useNudges({ voice, panelOpen: open !== null, enabled: !companion && mode !== 'locked' })
 
   const isRest = mode === 'rest' || mode === 'locked'
   // The work/rest timer under the sphere turns the backdrop green from the
@@ -613,6 +619,9 @@ function App() {
           </span>
         </button>
       )}
+
+      {/* An urgent check-in that met a busy screen, shown instead of spoken */}
+      {nudges.banner && <NudgeBanner nudge={nudges.banner} onHear={nudges.hearBanner} onDismiss={nudges.dismissBanner} />}
 
       {/* Countdown timers & alarms — glanceable pills + ringing banner */}
       <TimersOverlay timers={timers} stopwatch={stopwatch} />
