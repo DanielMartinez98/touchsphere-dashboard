@@ -27,21 +27,23 @@ import { TouchInput } from './TouchInput'
 import { AutosaveInput } from './AutosaveInput'
 import { Card, Hint, PageIntro, Section } from './settings/ui'
 import { btn } from './settings/buttons'
+import { ModelPicker } from './ModelPicker'
+import type { ModelChoice } from './modelChoice'
 
 interface Placeholder { name: string; means: string }
 interface Persona { id: string; name: string; text: string; defaultText: string; overridden: boolean; selected: boolean }
 
 interface SystemPrompt {
   id:    string
-  group: 'conversation' | 'pictures'
+  group: 'conversation' | 'pictures' | 'other'
   label: string
   what:  string
-  model: string
-  /** The env var the model comes from, when it is not set here. */
-  modelFrom?: string
-  /** Present when the model is chosen on this screen ('' = server default). */
-  modelSetting?: string
-  modelPlaceholder?: string
+  /** A job with no model of its own to choose (Claude Code itself). */
+  model?: string
+  /** The model this job uses and the list to pick from, the same for every job. */
+  modelChoice?: ModelChoice
+  /** A job whose instructions are built in: only its model is chosen here. */
+  modelOnly?: boolean
   template: string
   defaultTemplate: string
   overridden: boolean
@@ -100,7 +102,8 @@ export function PromptsTab() {
   return (
     <div className="space-y-7 max-w-lg mx-auto pb-6">
       <PageIntro>
-        <span className="text-white/75">Reset to built-in</span> puts the original wording back. Words in <code className="text-cyan-200/90">{'{{braces}}'}</code> are filled in for you on every
+        Every job has its own <span className="text-white/75">Model</span>, picked from the models its server has.
+        {' '}<span className="text-white/75">Reset to built-in</span> puts the original wording back. Words in <code className="text-cyan-200/90">{'{{braces}}'}</code> are filled in for you on every
         request, from what is set up on this server and the style selected now ({data.style.label || 'none'}).
       </PageIntro>
 
@@ -110,6 +113,10 @@ export function PromptsTab() {
 
       <Section title="Pictures" description="The models that help the picture tools: rewriting a prompt, reading a picture, fixing an edit, planning one.">
         {data.prompts.filter(p => p.group === 'pictures').map(card)}
+      </Section>
+
+      <Section title="Other jobs" description="Jobs whose instructions are built in. Only the model is chosen here.">
+        {data.prompts.filter(p => p.group === 'other').map(card)}
       </Section>
 
       <StyleTextSection />
@@ -140,7 +147,9 @@ function PromptCard({ prompt: p, open, onToggle, onSave }: {
           </span>
           <span className="block text-[12.5px] text-white/45 leading-snug mt-1">{p.what}</span>
           <span className="block text-[11px] text-white/30 mt-1.5 tabular-nums">
-            {p.model || 'the server default'} · {p.text.length.toLocaleString()} characters sent
+            {p.modelChoice?.model || p.model || 'the server default'}
+            {p.modelChoice?.setting ? ' (picked here)' : ''}
+            {p.modelOnly ? '' : ` · ${p.text.length.toLocaleString()} characters sent`}
           </span>
         </span>
         {open ? <ChevronDown size={18} className="text-white/40 mt-0.5 shrink-0" />
@@ -149,42 +158,27 @@ function PromptCard({ prompt: p, open, onToggle, onSave }: {
 
       {open && (
         <div className="px-4 pb-4 space-y-5 border-t border-white/8 pt-4">
+          {p.modelChoice && (
+            <ModelPicker choice={p.modelChoice} label={p.label} onSave={model => onSave(p.id, { model })} />
+          )}
+
           {p.personas && <PersonaEditor personas={p.personas} onSave={(profile, text) => onSave(p.id, { profile, text })} />}
 
-          <TemplateEditor
-            key={`${p.id}-tpl`}
-            title={p.personas ? 'Instructions every assistant shares' : p.id === 'improver' && p.previewName !== undefined ? 'Instructions — the original' : 'Instructions'}
-            value={p.template}
-            defaultValue={p.defaultTemplate}
-            placeholders={p.placeholders}
-            rows={p.id === 'assistant' || p.id === 'planner' ? 16 : 10}
-            onSave={text => onSave(p.id, { text })}
-          />
+          {!p.modelOnly && (
+            <TemplateEditor
+              key={`${p.id}-tpl`}
+              title={p.personas ? 'Instructions every assistant shares' : p.id === 'improver' && p.previewName !== undefined ? 'Instructions — the original' : 'Instructions'}
+              value={p.template}
+              defaultValue={p.defaultTemplate}
+              placeholders={p.placeholders}
+              rows={p.id === 'assistant' || p.id === 'planner' ? 16 : 10}
+              onSave={text => onSave(p.id, { text })}
+            />
+          )}
 
           {p.id === 'improver' && <ImproverOptions />}
 
-          {p.modelSetting !== undefined ? (
-            <div className="space-y-1.5">
-              <span className="set-label">Model</span>
-              <AutosaveInput
-                value={p.modelSetting}
-                onSave={model => { void onSave(p.id, { model }) }}
-                plain
-                placeholder={p.modelPlaceholder ? `same as above: ${p.modelPlaceholder}` : `the server's default (${p.model || p.modelFrom})`}
-                ariaLabel={`Model for ${p.label}`}
-                className="w-full bg-white/10 text-white rounded-xl px-4 py-3 text-sm placeholder:text-white/30 border border-hairline"
-              />
-              <Hint>
-                {p.modelPlaceholder
-                  ? 'Leave empty to use the picture-reading model. It must be one that can see a picture.'
-                  : <>Leave empty to use <code className="text-white/60">{p.modelFrom}</code> from the server. Nobody waits on this call the way they do on a spoken reply, so a slower, better model costs nothing you can feel.</>}
-              </Hint>
-            </div>
-          ) : p.modelFrom ? (
-            <Hint>Runs on <code className="text-white/60">{p.model || 'the server default'}</code>, set by <code className="text-white/60">{p.modelFrom}</code> on the server.</Hint>
-          ) : null}
-
-          <SentNow prompt={p} />
+          {!p.modelOnly && <SentNow prompt={p} />}
           {p.note && <Hint>{p.note}</Hint>}
         </div>
       )}

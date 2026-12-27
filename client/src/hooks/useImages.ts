@@ -63,6 +63,8 @@ export interface ImageSettings {
   ai?:             AiStepUsed[]
   /** Drawn in two passes: the composition at this size first, then enlarged and re-detailed. */
   hiresFrom?:      string
+  /** Two or more people: how many, the size before widening, and the per-person prompts if those were used. */
+  group?:          { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** Booster text that was appended to the prompt, when there was any. */
   optimizations?:  string
   /** What the prompt improver did, when it was on for this picture. Absent when it was off. */
@@ -148,6 +150,8 @@ export interface PrompterSettings {
   rewordFreely?:         boolean
   /** The improver thinks as long as it takes (true) or fast (false). */
   thinkLong?:            boolean
+  /** Put the request into the tests' brief format before the improver rewrites it. */
+  preEnabled?:           boolean
   /**
    * More ways of asking the improver, beside the original `template`. Created
    * and edited in Settings → Drawing; one is chosen in the Draw panel.
@@ -476,6 +480,10 @@ export interface StyleDefaults {
   rebalance?: boolean
   /** Distilled to cfg 1 with no negative (Krea 2 Turbo, Ideogram): raising cfg burns it. */
   cfgFixed?: boolean
+  /** Steps the Best quality preset uses for this style. */
+  bestSteps?: number
+  /** Megapixels the Best preset draws at with the size on Auto; 0 = the orientation's fixed size. */
+  bestPixels?: number
   /** Whether the box has the rebalance node, and its named profiles. Filled in from the params response. */
   rebalanceInfo?: RebalanceInfo | null
 }
@@ -640,7 +648,7 @@ export function useImages() {
   const readStructureSettings = (j: StylesResponse): StructureSettings | null =>
     j.structureSettings ? { ...DEFAULT_STRUCTURE_SETTINGS, ...j.structureSettings } : null
   const [model,   setModelState] = useState('')
-  const [quality, setQualityState] = useState('standard')
+  const [quality, setQualityState] = useState('best')
   // The advanced knobs for the style currently selected, what that style's own
   // graph specifies underneath them, and the LoRAs turbo mode can choose from.
   // Reloaded whenever `model` changes, because the knobs are stored per style.
@@ -696,7 +704,7 @@ export function useImages() {
       if (typeof j.safeTags === 'boolean') setSafeTagsState(j.safeTags)
       if (typeof j.inpaintPatch === 'boolean') setInpaintPatchOnState(j.inpaintPatch)
       setModelState(j.selected ?? '')
-      setQualityState(j.quality ?? 'standard')
+      setQualityState(j.quality ?? 'best')
     } catch (err) {
       console.warn('[images] model list failed:', err)
     }
@@ -716,7 +724,7 @@ export function useImages() {
         if (typeof j.safeTags === 'boolean') setSafeTagsState(j.safeTags)
         if (typeof j.inpaintPatch === 'boolean') setInpaintPatchOnState(j.inpaintPatch)
         setModelState(j.selected ?? '')
-        setQualityState(j.quality ?? 'standard')
+        setQualityState(j.quality ?? 'best')
       })
       .catch(err => { if (!cancelled) console.warn('[images] model list failed:', err) })
     return () => { cancelled = true }
@@ -1294,15 +1302,19 @@ function mergeJob(list: QueuedJob[], job: QueuedJob): QueuedJob[] {
  * step is cheaper than an endpoint.
  */
 export function resolutionFor(
-  o: Orientation, p: ImageParams, sideRange?: [number, number],
+  o: Orientation, p: ImageParams, sideRange?: [number, number], bestPixels = 0,
 ): { width: number; height: number } {
   const base = SIZES[o]
-  const mult = p.multipleOf >= 8 ? Math.round(p.multipleOf / 8) * 8 : 8
+  // Mirrors startImage(): on the Best preset with the size on Auto, a model's
+  // own best canvas, snapped to 64.
+  const mp = p.megapixels > 0 ? p.megapixels : bestPixels
+  const mult0 = p.megapixels > 0 ? p.multipleOf : Math.max(64, p.multipleOf)
+  const mult = mult0 >= 8 ? Math.round(mult0 / 8) * 8 : 8
   const aspect = base.width / base.height
-  const target = p.megapixels * 1_000_000
+  const target = mp * 1_000_000
   const snap = (n: number) =>
     Math.max(MIN_SIDE, Math.min(MAX_SIDE, Math.max(mult, Math.round(n / mult) * mult)))
-  const size = p.megapixels <= 0 ? base : {
+  const size = mp <= 0 ? base : {
     width:  snap(Math.sqrt(target * aspect)),
     height: snap(Math.sqrt(target / aspect)),
   }

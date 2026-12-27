@@ -40,6 +40,7 @@ import { redrawImage, reuseImagePrompt } from '../hooks/useImagePrompt'
 import { animatorStyles, enhanceImage, upscalerStyle } from '../hooks/useImages'
 import { onServerEvent } from '../hooks/useServerEvents'
 import type { ImproverOutcome, StoredImage } from '../hooks/useImages'
+import { ClipSoundButton, ClipVideo } from './ClipVideo'
 import AnimateSheet from './widgets/ImageWidget/AnimateSheet'
 
 /**
@@ -210,9 +211,10 @@ export function ImageOverlay() {
           className="w-full h-full flex items-center justify-center"
         >
           {videoUrl
-            ? <video src={videoUrl} poster={url} autoPlay loop muted playsInline className="max-w-full max-h-full object-contain" />
+            ? <ClipVideo src={videoUrl} poster={url} className="max-w-full max-h-full object-contain" />
             : <img src={url} alt={target.prompt} className="max-w-full max-h-full object-contain" />}
         </button>
+        {videoUrl && <ClipSoundButton className="left-1/2 -translate-x-1/2" style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }} />}
         {/* Only the way out. No arrows here: full screen is for looking at
             one picture, and the framed view a tap away still pages through
             them (the arrow keys still work from here on a keyboard). */}
@@ -308,9 +310,9 @@ export function ImageOverlay() {
               className="w-full h-full min-h-0 flex items-center justify-center"
             >
               {videoUrl
-                // Muted and looping: Wan's clips have no sound, and a few
-                // seconds of motion is meant to be watched more than once.
-                ? <video src={videoUrl} poster={url} autoPlay loop muted playsInline className="w-full h-full object-contain" />
+                // Looping: a few seconds of motion is meant to be watched more
+                // than once. Sound follows the speaker button (ClipVideo.tsx).
+                ? <ClipVideo src={videoUrl} poster={url} className="w-full h-full object-contain" />
                 : <img src={url} alt={target.prompt} className="w-full h-full object-contain" />}
             </button>
           ) : failed ? (
@@ -334,6 +336,8 @@ export function ImageOverlay() {
               elapsedMs={job?.elapsedMs ?? 0}
             />
           )}
+
+          {url && videoUrl && <ClipSoundButton className="bottom-4 left-1/2 -translate-x-1/2" />}
 
           {/* Stepping between pictures. Over the image rather than in a row under
               it, because the image is sized to fill whatever is left and a row

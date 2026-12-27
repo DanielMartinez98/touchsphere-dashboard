@@ -41,6 +41,8 @@ interface Props {
   inpaintPatchInfo: InpaintPatchInfo | null
   /** Steps the current quality preset means, for the Steps control's "Auto". */
   qualitySteps: number
+  /** Megapixels the Best preset draws at when the size is on Auto (0 = the orientation's size). */
+  bestPixels?: number
   /** The shape selected above, so the resolution readout is the real one. */
   orientation: Orientation
   onChange:  (patch: Partial<ImageParams>) => void
@@ -168,11 +170,11 @@ function Range({ min, max, unit = '' }: { min: number; max: number; unit?: strin
 }
 
 export default function AdvancedPanel({
-  params, defaults, loras, autoLora, inpaintPatchInfo, qualitySteps, orientation, onChange, onReset,
+  params, defaults, loras, autoLora, inpaintPatchInfo, qualitySteps, bestPixels = 0, orientation, onChange, onReset,
 }: Props) {
   const [open, setOpen] = useState(false)
 
-  const res = resolutionFor(orientation, params, defaults?.sideRange)
+  const res = resolutionFor(orientation, params, defaults?.sideRange, bestPixels)
   // Turbo splices an installed LoRA in front of the sampler; with none on the
   // box there is literally nothing for the switch to insert.
   const noLoras = loras.length === 0

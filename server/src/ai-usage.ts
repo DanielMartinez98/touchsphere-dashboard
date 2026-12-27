@@ -12,7 +12,7 @@
 // Kept in memory only: it is a window onto what the box is doing now, and
 // "not used since the server started" is an honest answer after a restart.
 
-export type AiPurpose = 'chat' | 'improver' | 'vision' | 'planner' | 'edit' | 'guide' | 'writeup' | 'summary'
+export type AiPurpose = 'chat' | 'improver' | 'prepare' | 'vision' | 'animate' | 'planner' | 'edit' | 'guide' | 'writeup' | 'summary'
 
 export interface AiUse {
   at:      number

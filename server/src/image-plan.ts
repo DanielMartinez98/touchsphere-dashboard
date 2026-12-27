@@ -33,7 +33,7 @@ import {
   segmentationAvailable, inpaintAvailable,
   type ImageJob,
 } from './image'
-import { visionModel, ollamaVisionModel, readPrompter } from './image-prompt'
+import { plannerModel, ollamaVisionModel, readPrompter } from './image-prompt'
 import { answeredBy, llmChat, llmTimeoutMs, type Answered } from './llm-backend'
 import crypto from 'crypto'
 import fs from 'fs'
@@ -478,7 +478,7 @@ export function createPlan(source: string, request: string, run: boolean, minSte
   const plan: EditPlan = {
     id, source, sourceUrl: entry ? `/api/image/file/${entry.file}` : '', request: request.trim().slice(0, 1000),
     status: 'planning', steps: [], summary: '', currentJobId: '', resultId: '', resultUrl: '',
-    error: '', model: visionModel(), createdAt: Date.now(), tools: [],
+    error: '', model: plannerModel(), createdAt: Date.now(), tools: [],
   }
   plans.set(id, plan)
   prune()

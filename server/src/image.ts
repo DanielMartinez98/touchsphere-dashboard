@@ -33,7 +33,7 @@ import { estimateRender, humanMs, recordRender } from './image-timing'
 import { serviceUrl, serviceUrlSettled, onAiServiceChange } from './ai-devices'
 import { freeLlama, setVramHooks } from './llm-backend'
 import type { AiExchange, PromptLength } from './image-prompt'
-import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
+import { animateModel, composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, preparePrompt, peopleIn, splitPeople, REGION_MAX_PEOPLE, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -169,8 +169,14 @@ export const QUALITY_STEPS: Record<string, number> = {
   draft:    12,   // rough idea, fastest
   standard: 26,
   high:     44,   // diminishing returns past here on most models
+  // Each model's own best: the top of its published step range, and the canvas
+  // it draws its finest at (see `best` on BUILTIN_WORKFLOWS). 0 because the
+  // number differs per model; startImage() reads it from the style. The
+  // default since 2026-12-25, when Daniel asked for every model's defaults to
+  // be its best quality rather than one middling count for all of them.
+  best:     0,
 }
-export const DEFAULT_QUALITY = 'standard'
+export const DEFAULT_QUALITY = 'best'
 
 function qualityFile(): string {
   return path.join(process.env['CACHE_DIR'] ?? '/tmp/touchsphere-cache', 'image-quality.json')
@@ -563,6 +569,8 @@ export interface ImageSettings {
   ai?:             Array<{ purpose: string; model: string; backupFor?: string; backupWhy?: string }>
   /** Drawn in two passes: the composition at this size, then enlarged and re-detailed (SDXL above ~1.3 MP). */
   hiresFrom?:      string
+  /** Two or more people: how many, the size before widening, and the per-person prompts if those were used. */
+  group?:          { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** A clip: how many seconds of motion were asked for. */
   seconds?:        number
   /** A clip: the settings it was animated with (see AnimSettings). */
@@ -1048,6 +1056,12 @@ export interface ImageJob {
   improveState:   '' | 'rewritten' | 'skipped' | 'failed'
   /** Why it was skipped or failed, in a sentence. '' when it rewrote the prompt. */
   improveWhy:     string
+  /**
+   * Two or more people in the prompt (see peopleIn()): how many, the size the
+   * picture had before it was widened for them, and, with the "own part of the
+   * picture" switch on, one prompt per person from left to right.
+   */
+  group?: { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** When it was asked for. Distinct from startedAt, which run() resets. */
   queuedAt: number
   /** Set once status is 'ready'. Serve via /api/image/file/<file>. */
@@ -1524,17 +1538,24 @@ export function startImage(req: ImageRequest): ImageJob {
   // Its size is its own — the source's, four times over.
   const upscales = styleUpscales(style)
   const animates = styleAnimates(style)
+  const onBest = selectedQuality() === 'best'
+  const bestPixels = onBest ? (styleBest(style).pixels ?? 0) : 0
   const edits = styleEdits(style) || upscales || animates
   const size0 = source
     ? upscales
       ? { width: source.width * 4, height: source.height * 4 }
       : animates
-      ? animateSize(source.width, source.height, p.videoRes)
+      ? animateSize(source.width, source.height, p.videoRes, styleIsH3(style) ? 32 : 16)
       : edits
       ? editSize(style, source.width, source.height)
       : sizeForMegapixels(source.width, source.height, p.megapixels > 0 ? p.megapixels : 1, p.multipleOf)
     : p.megapixels > 0
       ? sizeForMegapixels(asked.width, asked.height, p.megapixels, p.multipleOf)
+      // On Best, a model with a published best canvas draws there, in the
+      // shape the orientation asked for; the fixed orientation sizes (under a
+      // megapixel) are below what most of these models were trained at.
+      : bestPixels > 0
+      ? sizeForMegapixels(asked.width, asked.height, bestPixels, Math.max(64, p.multipleOf))
       : asked
   // A style with a published side range (Krea 2) is fitted into it, fresh
   // render or redraw alike. Editors, upscalers and clips keep their own size.
@@ -1553,6 +1574,7 @@ export function startImage(req: ImageRequest): ImageJob {
     ? Math.max(1, Math.min(150, Math.round(Number(req.steps))))
     : p.steps > 0 ? p.steps
     : styleIgnoresQuality(style) ? 0
+    : onBest ? (styleBest(style).steps ?? 0)
     : (QUALITY_STEPS[selectedQuality()] ?? 0)
 
   const job: ImageJob = {
@@ -1676,7 +1698,7 @@ export function startImage(req: ImageRequest): ImageJob {
     ...(req.compare ? { compare: req.compare } : {}),
     // Animate's improver is its own (composeAnimatePrompt) and runs only when
     // asked for explicitly: the Animate sheet sends it, the voice tool does not.
-    ...(animates ? { seconds: clampSeconds(req.seconds), improve: req.improve === true, anim: animSettings(style, p) } : {}),
+    ...(animates ? { seconds: clampSeconds(req.seconds, style), improve: req.improve === true, anim: animSettings(style, p) } : {}),
   }
   job.plannedSteps = job.steps > 0 ? job.steps : styleDefaults(style).steps
   refreshEstimate(job)
@@ -1840,7 +1862,7 @@ async function run(job: ImageJob): Promise<void> {
     // Animate: the first frame is SHOWN to the vision model with the motion
     // typed, and it writes the motion the way the animator follows best.
     push(job, 'improving',
-      `Showing the first frame to ${visionModel()} so it can write your motion the way ` +
+      `Showing the first frame to ${animateModel()} so it can write your motion the way ` +
       `${styleLabel(job.model)} follows best: one clear action, step by step, that fits what is in the picture.`)
     let bytes: Buffer | null = null
     try { bytes = fs.readFileSync(path.join(imagesDir(), job.sourceFile)) } catch { bytes = null }
@@ -1882,18 +1904,33 @@ async function run(job: ImageJob): Promise<void> {
       `Rewriting the prompt for ${styleLabel(job.model)}${withOption} before drawing it. This is a ` +
       `separate model (${prompterModel()}) on a brand new conversation, so nothing else ` +
       'you have asked for today can colour it.')
-    const better = await improvePrompt(job.prompt, {
+    // The pre-improver first (Settings → Drawing → "Put my request in the
+    // brief format first"): the request becomes the brief the model tests
+    // are written in, and the chosen way of asking specialises THAT. Never
+    // fails the render — a miss hands the improver the typed words as before.
+    const typed = job.prompt
+    let brief = typed
+    if (readPrompter().preEnabled) {
+      push(job, 'improving', 'Putting your request into the brief format first (who, what they look like and wear, ' +
+        'the action, the place, the light, the style, the shot), then rewriting it for ' + `${styleLabel(job.model)}.`)
+      const pre = await preparePrompt(typed)
+      job.improveMs += pre.ms
+      if (pre.conversation) job.conversation.push(pre.conversation)
+      if (pre.changed) brief = pre.prompt
+      else console.warn(`[image] ${job.id} pre-improver kept your words (${pre.ms}ms) — ${pre.why}`)
+    }
+    const better = await improvePrompt(brief, {
       label:    styleLabel(job.model),
       guidance: stylePromptGuide(job.model),
       bestPractices: styleImproverGuide(job.model),
       maxChars: promptLimit(job.model),
       length:   stylePromptLength(job.model),
       prose:    stylePromptStyle(job.model) === 'prose',
-    }, job.promptOption)
+    }, job.promptOption, brief !== typed ? typed : undefined)
     job.improveMs += better.ms
     if (better.conversation) job.conversation.push(better.conversation)
     if (better.changed) {
-      job.promptOriginal = better.original
+      job.promptOriginal = typed
       job.improvedBy = better.model
       job.improvedWith = better.option ?? ''
       job.improverNotes = better.notes ?? ''
@@ -1907,9 +1944,57 @@ async function run(job: ImageJob): Promise<void> {
       // never answered" must not look the same on the finished picture.
       const why = better.why || `${better.model} handed back your words unchanged`
       job.improveState = 'failed'
-      job.improveWhy = why
-      improveNote = ` The prompt was left exactly as you wrote it — ${why}.`
+      if (brief !== typed) {
+        // The brief alone is still the format the tests drew from: better
+        // than the bare request, so it is what gets drawn.
+        job.promptOriginal = typed
+        job.prompt = brief
+        job.improveWhy = `${why}; the brief it was given was drawn instead`
+        improveNote = ` The model-specific rewrite did not work (${why}), so the brief of your request was drawn.`
+      } else {
+        job.improveWhy = why
+        improveNote = ` The prompt was left exactly as you wrote it — ${why}.`
+      }
       console.warn(`[image] ${job.id} prompt not improved by ${better.model} (${better.ms}ms) — ${why}`)
+    }
+  }
+
+  // Two or more people. Researched and tested on Anima 3.8B (2026-12-25):
+  // a square picture under a megapixel has no room for two figures, and the
+  // model squeezes them into one or drops one; the same prompt drawn wide at
+  // a megapixel kept both, sharper. Only a fresh picture: a redraw keeps its
+  // source's shape, and an editor, upscaler or clip its own.
+  if (!job.source && !styleEdits(job.model) && !styleUpscales(job.model) && !styleAnimates(job.model)) {
+    const people = peopleIn(job.prompt)
+    if (people >= 2) {
+      const fid = fidelitySettings()
+      job.group = { people }
+      if (fid.groupWide && job.width <= job.height * 1.2) {
+        const from = `${job.width}×${job.height}`
+        const mp = Math.max(1, (job.width * job.height) / 1_000_000)
+        const size = fitSideRange(sizeForMegapixels(3, 2, mp, 64), job.model, 64)
+        job.width = size.width
+        job.height = size.height
+        job.group.widenedFrom = from
+        improveNote += ` It has ${people} people, so it is drawn wide at ${job.width}×${job.height} instead of ${from}, giving each of them room.`
+      }
+      if (fid.groupRegions) {
+        if (people > REGION_MAX_PEOPLE) {
+          job.group.regionsWhy = `more than ${REGION_MAX_PEOPLE} people`
+        } else {
+          push(job, 'improving', `Giving each of the ${people} people their own part of the picture…`)
+          const split = await splitPeople(job.prompt, people)
+          job.improveMs += split.ms
+          if (split.conversation) job.conversation.push(split.conversation)
+          if (split.regions) {
+            job.group.regions = split.regions
+            improveNote += ` Each person also gets their own prompt over their part of the picture, left to right.`
+          } else {
+            job.group.regionsWhy = split.why
+            improveNote += ` Each person could not be given their own part of the picture (${split.why}), so it is drawn from the one prompt.`
+          }
+        }
+      }
     }
   }
 
@@ -2105,7 +2190,24 @@ async function run(job: ImageJob): Promise<void> {
     } else {
       const promptId = await queuePrompt(graph)
       console.log(`[image] ${job.id} → comfy prompt ${promptId}`)
-      outputs = await awaitOutput(promptId, job)
+      try {
+        outputs = await awaitOutput(promptId, job)
+      } catch (err) {
+        // The Anima 3.8B node pack keeps only its last 64 prompt encodings
+        // (RUN_WINDOW in semantic_v2_runtime.py), while ComfyUI keeps the
+        // unchanged negative's encoding cached from many renders ago. Once 64
+        // newer ones exist, every render fails with "no longer registered".
+        // Clearing ComfyUI's cache (free_memory, models stay loaded) makes the
+        // negative encode afresh; one retry.
+        if (!(err instanceof Error) || !/no longer registered/.test(err.message)) throw err
+        console.warn(`[image] ${job.id} the Anima 3.8B prompt cache expired; clearing ComfyUI's cache and drawing again`)
+        await comfyFetch('/free', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ unload_models: false, free_memory: true }),
+        }, 5000).catch(() => undefined)
+        await new Promise(r => setTimeout(r, 2000))
+        outputs = await awaitOutput(await queuePrompt(graph), job)
+      }
     }
     const output = outputs.find(o => /\.png$/i.test(o.filename)) ?? outputs[0]!
     push(job, 'saving',
@@ -2568,9 +2670,45 @@ const MAX_SECONDS = Number(process.env['ANIMATE_MAX_SECONDS'] ?? 20)
  * (each extra segment's frames add ~0.25 GB), and because the character drifts
  * a little more with every segment, since each one only sees the last frame.
  */
-function clampSeconds(n: unknown): number {
+function clampSeconds(n: unknown, style = ''): number {
   const v = typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : DEFAULT_SECONDS
-  return Math.max(1, Math.min(MAX_SECONDS, v))
+  const max = isH3Graph(style.startsWith(WORKFLOW_PREFIX) ? workflowGraph(style.slice(WORKFLOW_PREFIX.length)) : null)
+    ? H3_MAX_SECONDS : MAX_SECONDS
+  return Math.max(1, Math.min(max, v))
+}
+
+// ── MiniMax H3: one pass, picture in, clip WITH SOUND out ────────────────────
+
+/** H3 is trained at 24 fps and draws a whole clip in one pass (no shot chain). */
+const H3_FPS = 24
+/**
+ * H3's time on loklo_pc's 4090 (2026-12-26, 5 s at 768×1120, models loaded
+ * fresh each clip): 615 s at 20 steps, 335 s at 8 with the turbo LoRA, so
+ * about 2.5 minutes of loading and decoding plus 0.39 minutes a step.
+ */
+const H3_FIXED_MINUTES = 2.5
+const H3_MINUTES_PER_STEP = 0.39
+/** The model's floor is 4 s; its ceiling 15 s, held at 10 for the 4090's 24 GB. */
+const H3_MIN_SECONDS = 4
+const H3_MAX_SECONDS = Number(process.env['ANIMATE_H3_MAX_SECONDS'] ?? 10)
+
+/** True for a MiniMax H3 graph (its own image-to-video node), as opposed to Wan's. */
+function isH3Graph(graph: ComfyGraph | null): boolean {
+  return !!graph && Object.values(graph).some(n => n.class_type === 'MiniMaxH3ImageToVideo')
+}
+
+/** True for an animating style drawn with MiniMax H3. */
+export function styleIsH3(style: string): boolean {
+  return styleAnimates(style) && isH3Graph(workflowGraph(style.slice(WORKFLOW_PREFIX.length)))
+}
+
+/**
+ * H3's frame count for `sec` seconds: its latent holds 17 frames per step plus
+ * 5, so the count snaps UP to 17k + 5 (the template's own math: 5 s → 124).
+ */
+function h3Frames(sec: number): number {
+  const f = Math.max(5, Math.round(Math.max(H3_MIN_SECONDS, sec) * H3_FPS))
+  return f + ((5 - (f % 17)) % 17 + 17) % 17
 }
 
 /** The short side of a 2:3 clip at the default size: 768×1152, measured to fit a 5 s shot. */
@@ -2605,6 +2743,20 @@ export function animDefaults(style: string): AnimSettings {
   const high = samplers.find(n => n.inputs['add_noise'] === 'enable') ?? samplers[0]
   const shiftNode = nodes.find(n => n.class_type === 'ModelSamplingSD3')
   const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
+  const sched = nodes.find(n => n.class_type === 'BasicScheduler')
+  if (isH3Graph(graph) && sched) {
+    const pick = nodes.find(n => n.class_type === 'KSamplerSelect')
+    return {
+      steps:       num(sched.inputs['steps'], 20),
+      highSteps:   0,
+      cfg:         1,
+      shift:       0,
+      sampler:     typeof pick?.inputs['sampler_name'] === 'string' ? String(pick.inputs['sampler_name']) : 'res_multistep',
+      scheduler:   typeof sched.inputs['scheduler'] === 'string' ? String(sched.inputs['scheduler']) : 'simple',
+      res:         DEFAULT_VIDEO_RES,
+      shotSeconds: H3_MAX_SECONDS,
+    }
+  }
   const steps = num(high?.inputs['steps'], 8)
   return {
     steps,
@@ -2644,6 +2796,9 @@ function animSettings(style: string, p: ImageParams): AnimSettings {
 /** Write a clip's settings into the two-expert Wan graph. */
 function applyAnimSettings(graph: ComfyGraph, a: AnimSettings): void {
   for (const node of Object.values(graph)) {
+    // H3: one scheduler, one sampler pick, no cfg (BasicGuider) and no shift.
+    if (node.class_type === 'BasicScheduler') { node.inputs['steps'] = a.steps; node.inputs['scheduler'] = a.scheduler }
+    if (node.class_type === 'KSamplerSelect') node.inputs['sampler_name'] = a.sampler
     if (node.class_type === 'ModelSamplingSD3') node.inputs['shift'] = a.shift
     if (node.class_type !== 'KSamplerAdvanced') continue
     node.inputs['steps'] = a.steps
@@ -2671,7 +2826,9 @@ function animCost(job: ImageJob): number {
 
 /** "about 10 minutes per 5 seconds", scaled by animCost and said for this shot. */
 function animEtaText(job: ImageJob, seconds: number): string {
-  const min = Math.max(1, Math.round(10 * animCost(job) * seconds / 5))
+  const min = styleIsH3(job.model)
+    ? Math.max(1, Math.round(H3_FIXED_MINUTES + H3_MINUTES_PER_STEP * (job.anim?.steps ?? 20) * (job.width * job.height) / (768 * 1120) * Math.max(H3_MIN_SECONDS, seconds) / 5))
+    : Math.max(1, Math.round(10 * animCost(job) * seconds / 5))
   return `about ${min} minute${min === 1 ? '' : 's'} for this ${Math.round(seconds * 10) / 10}-second shot`
 }
 
@@ -2767,6 +2924,16 @@ async function carryOver(refs: OutputRef[], ext: RegExp, name: string): Promise<
  * against 594 s split in two, with identical output.
  */
 async function renderClip(job: ImageJob, base: ComfyGraph): Promise<OutputRef[]> {
+  if (isH3Graph(base)) {
+    // One prompt draws the whole clip with its sound; /free around it because
+    // H3's 21 GB transformer and 16 GB encoder fill the box's RAM on their own.
+    const sec = job.seconds ?? DEFAULT_SECONDS
+    await freeComfy()
+    push(job, 'animating', `Animating with sound at ${job.width}×${job.height}${job.anim ? `, ${job.anim.steps} steps` : ''}: ${animEtaText(job, sec)}.`)
+    const out = await runPass(job, base, 'clip')
+    await freeComfy()
+    return out
+  }
   const byClass = (c: string) => Object.keys(base).filter(id => base[id]!.class_type === c)
   const loadId = byClass('LoadImage')[0]
   const i2v = byClass('WanImageToVideo')[0]
@@ -2838,11 +3005,12 @@ async function renderClip(job: ImageJob, base: ComfyGraph): Promise<OutputRef[]>
  * 16 (the Wan VAE's 8 × its 2×2 patch). 480p rather than 720p because 720p is
  * about twice the time on a 4090 and the model card's own example runs at 480.
  */
-export function animateSize(w: number, h: number, res = 0): { width: number; height: number } {
+export function animateSize(w: number, h: number, res = 0, step = 16): { width: number; height: number } {
   const short = res > 0 ? res : DEFAULT_VIDEO_RES
   const area = short * short * 1.5
   const aspect = w > 0 && h > 0 ? w / h : 832 / 480
-  const snap = (n: number) => Math.max(256, Math.round(n / 16) * 16)
+  // H3 wants multiples of 32 (its node's step); Wan, 16.
+  const snap = (n: number) => Math.max(256, Math.round(n / step) * step)
   return { width: snap(Math.sqrt(area * aspect)), height: snap(Math.sqrt(area / aspect)) }
 }
 
@@ -2900,6 +3068,78 @@ function aniSoraGraph(): ComfyGraph {
     '17': { class_type: 'SaveVideo', inputs: { video: ['16', 0], filename_prefix: 'touchsphere/clip', format: 'mp4', codec: 'h264' } },
     '18': { class_type: 'ImageFromBatch', inputs: { image: ['15', 0], batch_index: 0, length: 1 } },
     '19': { class_type: 'SaveImage', inputs: { images: ['18', 0], filename_prefix: 'touchsphere/clip-poster' } },
+  }
+}
+
+const H3_GUIDE =
+  'This animates a picture WITH SOUND: MiniMax H3 reads the first frame and a structured prompt in ' +
+  'English. Write it in four short parts, each on its own line: a look line ("2D anime look, clean ' +
+  'cel shading, keep the character and art style exactly as in the first frame"), then "Scene:" with ' +
+  'the motion as concrete actions in order, then "Camera:" (static, slow push-in, pan), then ' +
+  '"Audio:" naming the sounds. Name something clearly audible, a voice, music or a loud effect, and ' +
+  'say it is close and present: ambience alone (wind, distant traffic) comes out nearly silent. ' +
+  'Dialogue works and lip-syncs: give the exact line in double quotes and its language, e.g. she ' +
+  'says softly in English: "Want to stay a little longer?". ' +
+  'Bigger moves and camera moves work. Do not describe what the picture already shows. End with ' +
+  '"No text, subtitles, logos or watermarks."'
+
+function h3Style(turbo: boolean) {
+  return {
+    label: turbo ? 'MiniMax H3 Turbo (sound)' : 'MiniMax H3 (sound)',
+    graph: minimaxH3Graph(turbo),
+    animates: true,
+    ignoresQuality: true,
+    promptStyle: 'prose' as const,
+    promptGuide: H3_GUIDE,
+    negative: '',
+    // Comfy-Org/MiniMax-H3 (the 24 GB build); the turbo LoRA is lightx2v's,
+    // mirrored there. MiniMax H3 Community License: see minimaxH3Graph.
+    needs: [
+      'diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors',
+      'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
+      'vae/minimax_h3_video_vae_int8_convrot.safetensors',
+      'vae/minimax_h3_audio_vae_fp32.safetensors',
+      ...(turbo ? ['loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors'] : []),
+    ],
+  }
+}
+
+/**
+ * MiniMax H3 FL2VA (MiniMax, 33B, the MiniMax H3 Community License: not to be
+ * used, or its clips shown, in the US, EU, UK or South Korea; see the repo's
+ * LICENSE), first frame to video WITH SOUND, transcribed from ComfyUI's own
+ * `video_minimax_h3_t2v` template with the first frame wired in and the
+ * context-window and latent-upscale branches dropped (the template ships both
+ * off). Comfy-Org's 24 GB build: the pruned int8 transformer (21 GB), the
+ * nvfp4 Qwen3-VL 32B encoder (16 GB) and the int8 video VAE. 20 steps of
+ * res_multistep through a BasicGuider (no cfg), as the template runs; `turbo`
+ * adds lightx2v's 8-step LoRA and samples 8.
+ */
+function minimaxH3Graph(turbo: boolean): ComfyGraph {
+  const model: [string, number] = turbo ? ['20', 0] : ['2', 0]
+  return {
+    '1':  { class_type: 'LoadImage', inputs: { image: '' } },
+    '2':  { class_type: 'UNETLoader', inputs: { unet_name: 'minimax_h3_fl2va_pruned_int8_convrot.safetensors', weight_dtype: 'default' } },
+    '3':  { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', type: 'minimax', device: 'default' } },
+    '4':  { class_type: 'VAELoader', inputs: { vae_name: 'minimax_h3_video_vae_int8_convrot.safetensors' } },
+    '5':  { class_type: 'VAELoader', inputs: { vae_name: 'minimax_h3_audio_vae_fp32.safetensors' } },
+    '6':  { class_type: 'MiniMaxH3ImageToVideo', inputs: {
+      clip: ['3', 0], vae: ['4', 0], prompt: '', width: 768, height: 1152, length: 124, first_frame: ['1', 0],
+    } },
+    '7':  { class_type: 'RandomNoise', inputs: { noise_seed: 0 } },
+    '8':  { class_type: 'KSamplerSelect', inputs: { sampler_name: 'res_multistep' } },
+    '9':  { class_type: 'BasicScheduler', inputs: { model, scheduler: 'simple', steps: turbo ? 8 : 20, denoise: 1 } },
+    '10': { class_type: 'BasicGuider', inputs: { model, conditioning: ['6', 0] } },
+    '11': { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['7', 0], guider: ['10', 0], sampler: ['8', 0], sigmas: ['9', 0], latent_image: ['6', 1] } },
+    '12': { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['4', 0] } },
+    '13': { class_type: 'VAEDecodeAudio', inputs: { samples: ['11', 0], vae: ['5', 0] } },
+    '14': { class_type: 'CreateVideo', inputs: { images: ['12', 0], audio: ['13', 0], fps: 24 } },
+    '15': { class_type: 'SaveVideo', inputs: { video: ['14', 0], filename_prefix: 'touchsphere/clip', format: 'mp4', codec: 'h264' } },
+    '16': { class_type: 'ImageFromBatch', inputs: { image: ['12', 0], batch_index: 0, length: 1 } },
+    '17': { class_type: 'SaveImage', inputs: { images: ['16', 0], filename_prefix: 'touchsphere/clip-poster' } },
+    ...(turbo ? { '20': { class_type: 'LoraLoaderModelOnly', inputs: {
+      model: ['2', 0], lora_name: 'minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors', strength_model: 1,
+    } } } : {}),
   }
 }
 
@@ -3429,6 +3669,15 @@ const ANIMA_PROMPT_GUIDE =
   'the scene calls for as its own plain tag and nothing more. Do not invent details of clothing.\n' +
   'STYLE CHANGES on a character ("as a cyberpunk"): character, series and creator tags first, the ' +
   'new style after them, so identity wins.\n' +
+  'TWO OR MORE CHARACTERS (a crossover above all — the Anima 3.8B card and the community guidebook both ' +
+  'say a bare list of names makes the model blend them into one person): FIRST the count tag that matches ' +
+  'the people asked for — 2girls, 2boys, or 1boy, 1girl — never 1girl, 1boy or solo for two people. Then ' +
+  'each character tag immediately followed by its own series tag. Then, after the tags, ONE SENTENCE PER ' +
+  'CHARACTER, left to right, naming them in full with their series ("On the left, Son Goku from Dragon ' +
+  'Ball grips the table with both hands."), with what that one wears and does. Never he, she or they when ' +
+  'there is more than one person: repeat the name. Each character\'s appearance and clothes go ONLY in that ' +
+  'character\'s own sentence, never in the shared tags, so nothing moves from one to the other. Then one ' +
+  'sentence for what they do together. No weight on one character above another.\n' +
   'NEVER: quality tags (masterpiece, best quality, absurdres — they are added for you), realism or ' +
   'photo tags (this is an illustration model and its card says so), text longer than one word.\n' +
   'IF A PICTURE MISSED: raise the weight on the character tag with the (tag:1.4) syntax, on the ' +
@@ -3499,26 +3748,28 @@ const CHARACTER_ALIASES: Array<[RegExp, string]> = [
   [/\battack on titan\b/i, 'shingeki no kyojin'],
   [/\bkrillin\b/i, 'kuririn'],
   [/\bbulma\b/i, 'bulma'],
-  [/\bzoro\b(?=[\s\S]*\bone piece\b)/i, 'roronoa zoro'],
-  [/\bluffy\b(?=[\s\S]*\bone piece\b)/i, 'monkey d. luffy'],
+  [/\b(?:roronoa\s+)?zoro(?:\s+roronoa)?\b(?=[\s\S]*\bone piece\b)/i, 'roronoa zoro'],
+  [/\b(?:monkey\s+d\.?\s+)?luffy(?:\s+monkey\s+d\.?)?\b(?=[\s\S]*\bone piece\b)/i, 'monkey d. luffy'],
   // Characters a small local model keeps getting wrong in fight prompts: the
   // Western name order, a dropped surname, or a garbled romanisation
   // ("roro nozoro"). Danbooru files Japanese names family-name first, with
   // long vowels written out (gojou, ryoumen, tanjirou).
-  [/\b(?:roro ?nozoro|roro rojin|zoro rojin|roronoa)\b/i, 'roronoa zoro'],
-  [/\bmihawk\b(?=[\s\S]*\bone piece\b)/i, 'dracule mihawk'],
-  [/\b(?:son )?goku\b(?=[\s\S]*\bdragon ?ball\b)/i, 'son goku'],
-  [/\bgojo(?: satoru)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'gojou satoru'],
-  [/\b(?:ryomen )?sukuna\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'ryoumen sukuna'],
-  [/\bitadori(?: yuji)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'itadori yuuji'],
+  [/\b(?:roro ?nozoro|roro rojin|zoro rojin|roronoa(?:\s+zoro)?)\b/i, 'roronoa zoro'],
+  [/\b(?:dracule\s+)?mihawk(?:\s+dracule)?\b(?=[\s\S]*\bone piece\b)/i, 'dracule mihawk'],
+  [/\b(?:son\s+)?gok(?:u|ū|uu)(?:\s+son)?\b(?=[\s\S]*\bdragon ?ball\b)/i, 'son goku'],
+  [/\b(?:satoru\s+)?goj(?:o|ou|ō)(?:\s+satoru)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'gojou satoru'],
+  [/\b(?:ryou?men\s+)?sukuna(?:\s+ryou?men)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'ryoumen sukuna'],
+  [/\b(?:yuu?ji\s+)?itadori(?:\s+yuu?ji)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'itadori yuuji'],
   [/\blevi(?: ackerman)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'levi (shingeki no kyojin)'],
-  [/\bmikasa\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'mikasa ackerman'],
+  [/\b(?:ackerman\s+)?mikasa(?:\s+ackerman)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'mikasa ackerman'],
   [/\beren(?: jaeger| yeager)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'eren yeager'],
-  [/\bsasuke(?: uchiha)?\b/i, 'uchiha sasuke'],
-  [/\bitachi(?: uchiha)?\b/i, 'uchiha itachi'],
-  [/\bkakashi(?: hatake)?\b/i, 'hatake kakashi'],
-  [/\btanjiro(?: kamado)?\b/i, 'kamado tanjirou'],
-  [/\bnezuko(?: kamado)?\b/i, 'kamado nezuko'],
+  [/\b(?:uzumaki\s+naruto|naruto\s+uzumaki)\b/i, 'uzumaki naruto'],
+  [/\b(?:haruno\s+sakura|sakura\s+haruno)\b/i, 'haruno sakura'],
+  [/\b(?:uchiha\s+)?sasuke(?:\s+uchiha)?\b/i, 'uchiha sasuke'],
+  [/\b(?:uchiha\s+)?itachi(?:\s+uchiha)?\b/i, 'uchiha itachi'],
+  [/\b(?:hatake\s+)?kakashi(?:\s+hatake)?\b/i, 'hatake kakashi'],
+  [/\b(?:kamado\s+)?tanjirou?(?:\s+kamado)?\b/i, 'kamado tanjirou'],
+  [/\b(?:kamado\s+)?nezuko(?:\s+kamado)?\b/i, 'kamado nezuko'],
 ]
 
 export function applyAnimaFidelity(prompt: string, original = ''): { prompt: string; added: string } {
@@ -3533,7 +3784,24 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
       .replace(/\s{2,}/g, ' ').replace(/\s+,/g, ',').replace(/,\s*,/g, ',').trim()
   }
   for (const [alias, tag] of CHARACTER_ALIASES) {
-    if (alias.test(out) && !out.toLowerCase().includes(tag)) { out = out.replace(alias, tag); added.push(tag) }
+    // Every spelling becomes the tag, in either name order, so "satoru gojo"
+    // cannot come out as "satoru gojou satoru" and "monkey d luffy" as
+    // "monkey d monkey d. luffy". Counted as added only when it was not there.
+    // A bracketed tag ("lunch (dragon ball)", "power (chainsaw man)") stands for
+    // an ordinary word, so only its first use is swapped, and only when the
+    // tag is not already there — "launch an attack" must stay a launch.
+    const had = out.toLowerCase().includes(tag)
+    if (tag.includes('(')) {
+      if (!had && alias.test(out)) { out = out.replace(alias, tag); added.push(tag) }
+      continue
+    }
+    // Once the series is named anywhere, every mention counts — the
+    // lookahead only says "this is the one from that series", and a later
+    // sentence about the same person comes after the series tag, not before.
+    if (!alias.test(out)) continue
+    const all = new RegExp(alias.source.replace(/\(\?=\[\\s\\S\]\*[^]*\)$/, ''), alias.flags.includes('g') ? alias.flags : alias.flags + 'g')
+    out = out.replace(all, tag)
+    if (!had) added.push(tag)
   }
   // "lunch (dragon ball) (dragon ball)": the model had already written the
   // bracketed series after the dub name the alias replaced.
@@ -3541,7 +3809,7 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
   // The model glues the series straight onto a character ("gojou satoru
   // jujutsu kaisen"), which the encoder reads as one unknown name.
   out = out.replace(
-    /\b(gojou satoru|ryoumen sukuna|itadori yuuji|roronoa zoro|dracule mihawk|monkey d\. luffy|son goku)\s+(jujutsu kaisen|one piece|dragon ?ball)\b/gi,
+    /\b(gojou satoru|ryoumen sukuna|itadori yuuji|roronoa zoro|dracule mihawk|monkey d\. luffy|son goku|uzumaki naruto|haruno sakura)\s+(jujutsu kaisen|one piece|dragon ?ball|naruto)\b/gi,
     '$1, $2')
   if (f.creator && !/(^|[,\s])@/.test(out)) {
     for (const [series, creator] of ANIMA_CREATORS) {
@@ -3550,9 +3818,11 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
       // Insert after the tag the series name sits in — up to the next comma.
       const tagEnd = out.indexOf(',', m.index)
       const at = tagEnd === -1 ? out.length : tagEnd
+      if (out.toLowerCase().includes(creator)) continue
       out = `${out.slice(0, at)}, ${creator}${out.slice(at)}`
       added.push(creator)
-      break
+      // A crossover gets each series' own creator after that series' tag,
+      // so neither character is drawn in the other one's hand.
     }
   }
   // The user's own extra tags for named characters, when the prompt names one
@@ -3578,8 +3848,12 @@ export interface FidelitySettings {
   meta: string
   /** Tags of the user's own, added when a prompt names a known series. */
   extra: string
+  /** Two or more people: draw a landscape picture of at least one megapixel. */
+  groupWide: boolean
+  /** Two or more people: each one also gets their own prompt over their part of the picture. */
+  groupRegions: boolean
 }
-export const DEFAULT_FIDELITY: FidelitySettings = { creator: true, meta: 'official style', extra: '' }
+export const DEFAULT_FIDELITY: FidelitySettings = { creator: true, meta: 'official style', extra: '', groupWide: true, groupRegions: false }
 const FIDELITY_META = new Set(['official style', 'anime screencap', 'official art', ''])
 
 function fidelityFile(): string {
@@ -3593,6 +3867,8 @@ export function fidelitySettings(): FidelitySettings {
       creator: raw.creator !== false,
       meta: typeof raw.meta === 'string' && FIDELITY_META.has(raw.meta) ? raw.meta : DEFAULT_FIDELITY.meta,
       extra: typeof raw.extra === 'string' ? raw.extra.slice(0, 300) : '',
+      groupWide: raw.groupWide !== false,
+      groupRegions: raw.groupRegions === true,
     }
   } catch {
     return { ...DEFAULT_FIDELITY }
@@ -3605,6 +3881,8 @@ export function setFidelity(patch: Partial<FidelitySettings>): FidelitySettings 
     ...(typeof patch.creator === 'boolean' ? { creator: patch.creator } : {}),
     ...(typeof patch.meta === 'string' && FIDELITY_META.has(patch.meta) ? { meta: patch.meta } : {}),
     ...(typeof patch.extra === 'string' ? { extra: patch.extra.slice(0, 300) } : {}),
+    ...(typeof patch.groupWide === 'boolean' ? { groupWide: patch.groupWide } : {}),
+    ...(typeof patch.groupRegions === 'boolean' ? { groupRegions: patch.groupRegions } : {}),
   }
   const dir = path.dirname(fidelityFile())
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
@@ -3613,7 +3891,7 @@ export function setFidelity(patch: Partial<FidelitySettings>): FidelitySettings 
   try {
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')
     fs.renameSync(tmp, p)
-    console.log(`[image] character fidelity: creator=${next.creator} meta="${next.meta}" extra="${next.extra}"`)
+    console.log(`[image] character fidelity: creator=${next.creator} meta="${next.meta}" extra="${next.extra}" groupWide=${next.groupWide} groupRegions=${next.groupRegions}`)
   } catch (err) {
     try { fs.unlinkSync(tmp) } catch { /* nothing */ }
     console.error('[image] failed to save the fidelity settings:', err)
@@ -4043,6 +4321,15 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   ignoresQuality?: boolean
   /**
+   * What the Best quality preset (the default) draws this model with, from its
+   * own card: `steps` is the top of its published range (only for a style the
+   * preset steers; a distilled one keeps its graph's count), `pixels` the
+   * megapixels of the canvas it draws its finest at, used when Advanced leaves
+   * the size on Auto. Either absent = the graph's steps / the orientation's
+   * fixed size. Researched 2026-12-25; the sources are beside each entry.
+   */
+  best?: { steps?: number; pixels?: number }
+  /**
    * True for a style that EDITS a picture rather than drawing one: it has a
    * LoadImage of its own that the source goes into, wants the prompt as an
    * instruction ("make it night"), and has no strength to choose because it
@@ -4107,6 +4394,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
 }> = {
   'krea-2-turbo': {
     label: 'Krea 2 Turbo',
+    // Krea: 1024-2048 px a side; drawn near the top of it (2 MP) at its fixed 8 steps.
+    best: { pixels: 2 },
     graph: krea2TurboGraph(),
     // Distilled: 8 steps at cfg 1 are the model, so the quality row has no say.
     ignoresQuality: true,
@@ -4132,6 +4421,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'krea-2-raw': {
     label: 'Krea 2 Raw',
+    // Krea: 52 steps (the graph's), trained to 1k, so a full megapixel within 1024 a side.
+    best: { pixels: 1 },
     graph: krea2RawGraph(),
     // 52 steps at cfg 3.5 are Krea's own numbers; the quality preset's 12/26/44
     // would cut them. Advanced → Steps still overrides.
@@ -4158,6 +4449,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'animos-v2a': {
     label: 'AniMos v2a',
+    // Card: 50 steps (the graph's) at 1024×1024, trained at 512/768/1024.
+    best: { pixels: 1 },
     graph: animosV2aGraph(),
     // The card's 50 steps are what was measured; the draft/standard/high preset
     // (12/26/44) would quietly draw it worse. Advanced → Steps still overrides.
@@ -4210,6 +4503,9 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'qwen-image-2.1': {
     label: 'Qwen-Image 2.1',
+    // ComfyUI's guide: the published pipeline runs 40-50 steps (25 leaves fizzle in
+    // detail) and the model draws natively at 2K; 2 MP keeps a picture near two minutes.
+    best: { steps: 40, pixels: 2 },
     graph: qwenImage21Graph(),
     // Read by Qwen3-VL 8B, a language model: sentences, not tags.
     promptStyle: 'prose',
@@ -4240,6 +4536,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'qwen-image-2.1-edit': {
     label: 'Qwen-Image 2.1 (edit)',
+    // ComfyUI's guide: whole-picture edits want ~25 steps, hands and fine detail settle by 30.
+    best: { steps: 30 },
     graph: qwenImage21EditGraph(),
     edits: true,
     promptStyle: 'prose',
@@ -4265,6 +4563,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'moss-image-sft': {
     label: 'MOSS-Image',
+    // Card: 50 steps at 1024×1024 (the template's 25 is its quick setting).
+    best: { steps: 50, pixels: 1 },
     graph: mossImageGraph(),
     promptStyle: 'prose',
     improverGuide: MOSS_IMAGE_IMPROVER_GUIDE,
@@ -4308,6 +4608,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
       'vae/wan_2.1_vae.safetensors',
     ],
   },
+  'minimax-h3': h3Style(false),
+  'minimax-h3-turbo': h3Style(true),
   'ultrasharp-v2': {
     label: 'UltraSharp V2 (sharpen ×4)',
     graph: upscaleGraph('4x-UltraSharpV2.safetensors'),
@@ -4326,6 +4628,9 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'wai-illustrious-v16': {
     label: 'WAI-Illustrious v16',
+    // Card: 25-40 steps at 1024² or more, then hires fix ×1.5 at denoise 0.35-0.5;
+    // 2.25 MP is that ×1.5, which hiresFix() draws as 1 MP plus a second pass.
+    best: { steps: 30, pixels: 2.25 },
     // The most-used anime checkpoint on Civitai: an Illustrious XL fine-tune,
     // and the one comparisons pick for keeping a named character and costume
     // consistent, which is where Anima is weakest. Card: Euler a, 15-30 steps,
@@ -4360,6 +4665,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'noobai-xl-vpred-v1': {
     label: 'NoobAI XL v-pred 1.0',
+    // Card: euler, 28-35 steps, about 1 MP; the same ×1.5 second pass as WAI for detail.
+    best: { steps: 32, pixels: 2.25 },
     // Re-added 2026-12-23 so it can be tried beside the newer anime models.
     // The v-prediction release, which comparisons rank above the epsilon one
     // for colour, contrast and lighting. Card: Euler (other samplers "will not
@@ -4387,6 +4694,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'anima-aesthetic-v1-1': {
     label: 'Anima Aesthetic v1.1',
+    // Card: 30-50 steps, cfg 4-5; drawn at a megapixel, the size it was trained around.
+    best: { steps: 40, pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -4402,6 +4711,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'anima-turbo-v1-1': {
     label: 'Anima Turbo v1.1',
+    // Card: 8-12 steps at cfg 1 (the graph's 10); a megapixel.
+    best: { pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -4432,6 +4743,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   'anima-turbo-v1-2': {
     label: 'Anima Turbo v1.2',
+    // Card: 8 steps at cfg 1 (the graph's); a megapixel.
+    best: { pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -4452,6 +4765,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   'anima-gem-3.8b': {
     label: 'Anima-Gem 3.8B',
+    // Card: res_multistep/beta 30 steps at cfg 5; 40 for the finest detail, at about 1 MP.
+    best: { steps: 40, pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -4469,6 +4784,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   'anima-3.8b-v1-1': {
     label: 'Anima 3.8B v1.1',
+    // Card: 40 steps at cfg 6 (the graph's), about 1 MP.
+    best: { steps: 40, pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -4925,6 +5242,12 @@ export function styleInpaintPatch(style: string): string {
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.inpaintPatch ?? ''
 }
 
+/** What the Best preset draws a style with. See `best`. */
+export function styleBest(style: string): { steps?: number; pixels?: number } {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return {}
+  return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.best ?? {}
+}
+
 /** The canvas a style draws cleanly at, in pixels; 0 = no limit. See `nativePixels`. */
 function styleNativePixels(style: string): number {
   if (!style.startsWith(WORKFLOW_PREFIX)) return 0
@@ -5255,6 +5578,23 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   if (styleAnimates(job.model)) {
     if (!sourceName) throw new Error('animating needs a picture to start from')
     const loadId = findNode(graph, ['LoadImage'])
+    const h3 = findNode(graph, ['MiniMaxH3ImageToVideo'])
+    if (h3) {
+      // H3: the prompt lives in its own node (it encodes the text with the
+      // first frame), the seed in RandomNoise, the length in frames at 24 fps.
+      if (!loadId) throw new Error("this animating style's workflow has no LoadImage node")
+      graph[loadId]!.inputs['image'] = sourceName
+      const n = graph[h3]!.inputs
+      n['width'] = job.width
+      n['height'] = job.height
+      n['prompt'] = joinPrefix(job.prefix, joinPrompt(job.prompt || 'gentle natural motion', job.optimizations))
+      n['length'] = h3Frames(job.seconds ?? DEFAULT_SECONDS)
+      for (const node of Object.values(graph)) {
+        if (node.class_type === 'RandomNoise') node.inputs['noise_seed'] = job.seed
+      }
+      if (job.anim) applyAnimSettings(graph, job.anim)
+      return graph
+    }
     const i2v = findNode(graph, ['WanImageToVideo'])
     if (!loadId || !i2v) throw new Error("this animating style's workflow has no LoadImage or WanImageToVideo node")
     graph[loadId]!.inputs['image'] = sourceName
@@ -5376,6 +5716,8 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   if (negId && negId !== posId && negKey) {
     graph[negId]!.inputs[negKey] = joinPrefix(job.negativePrefix, job.negative)
   }
+
+  if (job.group?.regions && job.group.regions.length >= 2 && posId && posKey) addRegions(graph, samplerId, posId, posKey, job)
 
   const latentId = findNode(graph, ['EmptyLatentImage', 'EmptySD3LatentImage', 'EmptyFlux2LatentImage', 'EmptyLatentImageAdvanced'])
   if (latentId) {
@@ -5775,6 +6117,51 @@ const SDXL_NATIVE_PIXELS = 1024 * 1024
 /** Above this an SDXL model is drawing a canvas it never saw, and starts tiling the subject. */
 const HIRES_ABOVE_PIXELS = 1.3 * SDXL_NATIVE_PIXELS
 const HIRES_SAMPLER = 'touchsphere_hires_sampler'
+const REGION_COMBINE = 'touchsphere_region_combine'
+/** How strongly a person's own prompt holds over their part, and how much of their neighbour's part it reaches into. */
+const REGION_STRENGTH = 0.6
+const REGION_OVERLAP = 0.2
+/** The share of the schedule left to the whole-scene prompt alone, so the layout is settled before the people are. */
+const REGION_START = 0.2
+
+/**
+ * Regional prompting for a group picture: one copy of the positive text node
+ * per person (job.group.regions, left to right), each masked to a vertical band
+ * of the picture, combined with the whole-scene prompt the sampler already had.
+ * Core nodes only (SolidMask, MaskComposite, ConditioningSetMask,
+ * ConditioningSetTimestepRange, ConditioningCombine): the area-based node
+ * crashes Anima 3.8B's sampler, the mask-based one works. Tuned on crossovers
+ * (2026-12-25): at full strength from the first step each band drew its person
+ * as a solo close-up, a giant face beside a small figure; so the bands overlap,
+ * hold at REGION_STRENGTH, and start after the scene prompt has laid out the
+ * picture. Skipped, silently, when the positive is not a plain text node the
+ * sampler reads directly; renderedWith() then says so.
+ */
+function addRegions(graph: ComfyGraph, samplerId: string, posId: string, posKey: 'text' | 'prompt', job: ImageJob): void {
+  const sampler = graph[samplerId]!
+  const link = sampler.inputs['positive']
+  if (!Array.isArray(link) || link[0] !== posId) return
+  const regions = job.group!.regions!
+  const W = job.width, H = job.height, band = W / regions.length, over = Math.round(band * REGION_OVERLAP)
+  graph['touchsphere_region_blank'] = { class_type: 'SolidMask', inputs: { value: 0, width: W, height: H } }
+  let acc: [string, number] | null = null
+  regions.forEach((text, i) => {
+    const x0 = Math.max(0, Math.round(i * band) - over)
+    const x1 = Math.min(W, Math.round((i + 1) * band) + over)
+    const id = `touchsphere_region_${i}`
+    graph[`${id}_text`] = { class_type: graph[posId]!.class_type, inputs: { ...graph[posId]!.inputs, [posKey]: joinPrefix(job.prefix, joinPrompt(text, job.optimizations)) } }
+    graph[`${id}_solid`] = { class_type: 'SolidMask', inputs: { value: 1, width: x1 - x0, height: H } }
+    graph[`${id}_mask`] = { class_type: 'MaskComposite', inputs: { destination: ['touchsphere_region_blank', 0], source: [`${id}_solid`, 0], x: x0, y: 0, operation: 'add' } }
+    graph[`${id}_time`] = { class_type: 'ConditioningSetTimestepRange', inputs: { conditioning: [`${id}_text`, 0], start: REGION_START, end: 1 } }
+    graph[`${id}_cond`] = { class_type: 'ConditioningSetMask', inputs: { conditioning: [`${id}_time`, 0], mask: [`${id}_mask`, 0], strength: REGION_STRENGTH, set_cond_area: 'default' } }
+    if (acc) {
+      graph[`${id}_sum`] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: acc, conditioning_2: [`${id}_cond`, 0] } }
+      acc = [`${id}_sum`, 0]
+    } else acc = [`${id}_cond`, 0]
+  })
+  graph[REGION_COMBINE] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: [posId, 0], conditioning_2: acc! } }
+  sampler.inputs['positive'] = [REGION_COMBINE, 0]
+}
 
 /**
  * Draw big SDXL pictures in two passes ("hires fix").
@@ -5890,6 +6277,7 @@ function renderedWith(job: ImageJob, graph: ComfyGraph, changed?: number | null)
         ...(c.backupFor !== undefined ? { backupFor: c.backupFor, ...(c.backupWhy ? { backupWhy: c.backupWhy.slice(0, 200) } : {}) } : {}),
       })),
     } : {}),
+    ...(job.group ? { group: { ...job.group, ...(job.group.regions && !graph[REGION_COMBINE] ? { regions: undefined, regionsWhy: job.group.regionsWhy || 'this style has no prompt node to copy' } : {}) } } : {}),
     // Drawn in two passes: the size the composition was laid out at.
     ...((graph[HIRES_SAMPLER] || graph[NATIVE_RESIZE]) && latentOf(graph)
       ? { hiresFrom: `${latentOf(graph)!.inputs['width']}×${latentOf(graph)!.inputs['height']}` } : {}),
@@ -5947,6 +6335,10 @@ export interface StyleDefaults {
    * doubles the time; the Advanced panel says so beside the control.
    */
   cfgFixed?: boolean
+  /** Steps the Best preset uses for this style (its card's best, else the graph's). */
+  bestSteps: number
+  /** Megapixels the Best preset draws at when the size is on Auto; 0 = the orientation's fixed size. */
+  bestPixels: number
 }
 
 /**
@@ -5963,6 +6355,8 @@ export function styleDefaults(style: string): StyleDefaults {
     sampler: 'euler', scheduler: 'normal', hasCfg: true,
     turboKnown: turboHints(style).length > 0,
     qualityApplies: !styleIgnoresQuality(style),
+    bestSteps: styleBest(style).steps ?? 20,
+    bestPixels: styleBest(style).pixels ?? 0,
   }
   const graph = style.startsWith(WORKFLOW_PREFIX)
     ? workflowGraph(style.slice(WORKFLOW_PREFIX.length))
@@ -5994,6 +6388,8 @@ export function styleDefaults(style: string): StyleDefaults {
     hasCfg:    guidanceId !== null || 'cfg' in inputs,
     turboKnown: fallback.turboKnown,
     qualityApplies: fallback.qualityApplies,
+    bestSteps: styleBest(style).steps ?? n(stepsAt ? graph[stepsAt]!.inputs['steps'] : undefined, fallback.steps),
+    bestPixels: fallback.bestPixels,
     ...(styleSideRange(style) ? { sideRange: styleSideRange(style)! } : {}),
     ...(styleRebalances(style) ? { rebalance: true } : {}),
     ...(n(inputs['cfg'], 0) === 1 && guidanceId === null && !styleUsesNegative(style) ? { cfgFixed: true } : {}),
@@ -6943,7 +7339,11 @@ async function awaitOutput(promptId: string, job: ImageJob, announce = true): Pr
       continue
     }
     if (entry.status?.status_str === 'error') {
-      const msg = JSON.stringify(entry.status.messages ?? []).slice(0, 400)
+      // The node's own exception first: the message list opens with
+      // execution_start and cache lines, which used to fill all 400 characters.
+      const failure = (entry.status.messages ?? []).find(m => Array.isArray(m) && m[0] === 'execution_error') as [string, { node_type?: string; exception_message?: string }] | undefined
+      const why = failure?.[1]?.exception_message ? `${failure[1].node_type ?? 'a node'}: ${failure[1].exception_message.trim()}` : ''
+      const msg = (why || JSON.stringify(entry.status.messages ?? [])).slice(0, 400)
       throw new Error(`ComfyUI errored while rendering: ${msg}`)
     }
     // Every saved file across every output node. SaveVideo reports its clip

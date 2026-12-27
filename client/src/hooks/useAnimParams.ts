@@ -34,9 +34,19 @@ export function effectiveAnim(p: ImageParams, d: AnimDefaults) {
   }
 }
 
+/** True for a MiniMax H3 animator (one pass, with sound, no cfg / shift / expert switch). */
+export function isH3(style: string): boolean {
+  return style.startsWith('wf:minimax-h3')
+}
+
+/** H3's measured time: 2.5 min of loading plus 0.39 min a step for 5 s at 768×1120. Mirrors the server. */
+const H3_FIXED_MINUTES = 2.5
+const H3_MINUTES_PER_STEP = 0.39
+
 /** Minutes for a clip, from the measured 10 min per 5 s at the defaults. Mirrors animCost(). */
-export function animMinutes(e: ReturnType<typeof effectiveAnim>, seconds: number): number {
+export function animMinutes(e: ReturnType<typeof effectiveAnim>, seconds: number, style = ''): number {
   const pixels = (e.res * e.res * 1.5) / (768 * 1152)
+  if (isH3(style)) return Math.max(1, Math.round(H3_FIXED_MINUTES + H3_MINUTES_PER_STEP * e.steps * (pixels * 1152 / 1120) * Math.max(4, seconds) / 5))
   return Math.max(1, Math.round(10 * (e.steps / 8) * pixels * (e.cfg > 1 ? 2 : 1) * seconds / 5))
 }
 

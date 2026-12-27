@@ -23,7 +23,7 @@ const LABEL = 'text-[14px] text-white/80 font-semibold flex items-center gap-2'
 const SIZES = [480, 576, 640, 720, 768, 896, 1024]
 const SHOTS = [2, 3, 4, 5]
 
-export default function AnimateSettings({ anim }: { anim: AnimParams }) {
+export default function AnimateSettings({ anim, h3 = false }: { anim: AnimParams; h3?: boolean }) {
   const { p, d, samplers, schedulers, save } = anim
   const [open, setOpen] = useState(false)
   const e = effectiveAnim(p, d)
@@ -85,7 +85,7 @@ export default function AnimateSettings({ anim }: { anim: AnimParams }) {
             </div>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          {!h3 && <div className="flex flex-col gap-1.5">
             <div className={LABEL}>Shot length</div>
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={() => void save({ shotSeconds: 0 })} className={`${CHIP} ${(p.shotSeconds ?? 0) > 0 ? OFF : ON}`}>
@@ -100,7 +100,7 @@ export default function AnimateSettings({ anim }: { anim: AnimParams }) {
               A longer clip is drawn in pieces of this length, each starting from the last frame of the one before.
               Shorter pieces use less memory but drift more.
             </div>
-          </div>
+          </div>}
 
           <div className="flex flex-col gap-1.5">
             <div className={LABEL}>Seed</div>
@@ -123,9 +123,12 @@ export default function AnimateSettings({ anim }: { anim: AnimParams }) {
             <div className={LABEL}>Steps <span className="ml-auto text-[13px] font-normal text-white/45">2–{LIMITS.steps.max}</span></div>
             <NumberField value={p.steps} onChange={v => void save({ steps: v })}
               min={2} max={LIMITS.steps.max} step={1} auto={`Auto (${d.steps})`} ariaLabel="Steps" />
-            <div className="text-[13px] text-white/55">Time grows with steps. 12 measured 42% slower than 8 for no visible gain.</div>
+            <div className="text-[13px] text-white/55">{h3
+              ? 'Time grows with steps. H3 is tuned for 20; the Turbo model for 8.'
+              : 'Time grows with steps. 12 measured 42% slower than 8 for no visible gain.'}</div>
           </div>
 
+          {!h3 && <>
           <div className="flex flex-col gap-1.5">
             <div className={LABEL}>Motion steps <span className="ml-auto text-[13px] font-normal text-white/45">1–{e.steps - 1}</span></div>
             <NumberField value={p.highSteps ?? 0} onChange={v => void save({ highSteps: v })}
@@ -153,6 +156,7 @@ export default function AnimateSettings({ anim }: { anim: AnimParams }) {
               min={0.5} max={20} step={0.5} decimals={1} auto={`Auto (${d.shift})`} ariaLabel="Shift" />
             <div className="text-[13px] text-white/55">Higher spends more of the steps on the big shapes, i.e. the movement; lower, on the fine detail.</div>
           </div>
+          </>}
 
           <div className="flex flex-col gap-1.5">
             <div className={LABEL}>Sampler</div>

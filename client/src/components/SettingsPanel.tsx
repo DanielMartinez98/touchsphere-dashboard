@@ -470,13 +470,13 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
     { id: 'assistant', group: 'Assistant', label: 'Assistant', icon: MessageSquare, tint: '#0ea5e9', words: 'wake word name personality voice profile jarvis martin', about: 'Who answers: name, personality and voice together, and the wake word that calls them.' },
     { id: 'vtuber',    group: 'Assistant', label: 'VTuber',    icon: Smile, tint: '#ec4899', words: 'avatar character live2d',         about: 'The animated character that can stand in for the orb, with a live preview.' },
     { id: 'memory',    group: 'Assistant', label: 'Memory',    icon: Brain, tint: '#8b5cf6', words: 'facts remember forget',         about: 'What the assistant knows about you. Correct, pin or forget anything here.' },
-    { id: 'prompts',   group: 'Assistant', label: 'Prompts',   icon: ScrollText, tint: '#6366f1', words: 'instructions system prompt improver negative',    about: 'Every instruction a model is given, and the text added to every picture prompt. All editable.' },
+    { id: 'prompts',   group: 'Assistant', label: 'Prompts',   icon: ScrollText, tint: '#6366f1', words: 'instructions system prompt improver negative model llm',    about: 'Every instruction a model is given, and the text added to every picture prompt. All editable.' },
     { id: 'sounds',    group: 'This screen', label: 'Audio',    icon: Volume2, tint: '#f43f5e', words: 'microphone mic speaker volume tts stt test whisper',      about: 'Which microphone and speaker, how loud, and a test for the voice in and out.' },
     { id: 'hardware',  group: 'This screen', label: 'Keyboard & sensor', icon: Keyboard, tint: '#64748b', words: 'keyboard sensor presence dim desk', about: 'Which keyboard comes up for typing, and the desk sensor that dims the screen when you are away.' },
     { id: 'schedule',  group: 'This screen', label: 'Schedule', icon: Clock, tint: '#f59e0b', words: 'timer pomodoro work rest bedtime',        about: 'The work/rest timer under the sphere, when the screen switches between work and rest by itself, and the bedtime alert.' },
     { id: 'mail',      group: 'Corners', label: 'Mail',      icon: Mail, tint: '#ef4444', words: 'gmail email',            about: 'The Gmail accounts the Mail corner reads.' },
     { id: 'notion',    group: 'Corners', label: 'Notion',    icon: ListChecks, tint: '#10b981', words: 'tasks boards workspace',      about: 'Who you are, which workspaces and boards feed the Tasks corner, and what each board is for.' },
-    { id: 'apps',      group: 'Corners', label: 'App Store', icon: BarChart3, tint: '#3b82f6', words: 'app store admob unity ads',       about: 'The App Store, AdMob and Unity Ads connections behind the Apps corner, and which apps it lists.' },
+    { id: 'apps',      group: 'Corners', label: 'App Store', icon: BarChart3, tint: '#3b82f6', words: 'app store admob unity ads apple ads search ads meta facebook spend roi', about: 'The App Store, AdMob, Unity, Apple Ads and Meta Ads connections behind the Apps corner, and which apps it lists.' },
     { id: 'drawing',   group: 'Corners', label: 'Drawing',   icon: Palette, tint: '#db2777', words: 'image pictures safety pose inpainting comfyui',         about: 'How the Draw corner and the drawing tools behave. What they tell each model is under Prompts.' },
     { id: 'guides',    group: 'Corners', label: 'Guides',    icon: BookOpen, tint: '#a16207', words: 'game walkthrough',        about: 'What the game-guide researcher is doing right now, and every guide on disk.' },
     { id: 'system',    group: 'Machines', label: 'System',    icon: Cpu, tint: '#475569', words: 'temperature memory restart reload',             about: 'The machine the dashboard server runs on (temperature, memory, load), and restarting the app on every screen.' },
@@ -484,7 +484,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
     ...(aiBoxEnabled ? [{ id: 'aibox' as const, group: 'Machines' as const, label: 'AI box', icon: Server, tint: '#7c3aed', words: 'gpu power', about: 'Which GPU box the local AI goes to, and switching a box on or off.' }] : []),
     // Always: picking a machine per service needs nothing set up first.
     { id: 'devices',   group: 'Machines', label: 'AI devices', icon: Network, tint: '#0d9488', words: 'machine ollama comfyui kokoro whisper rvc',       about: 'Pick a machine for each AI service (language model, pictures, voice in and out) on top of the AI box.' },
-    { id: 'models',    group: 'Machines', label: 'AI models', icon: Sparkles, tint: '#9333ea', words: 'llm qwen gemma backup',       about: 'Which AI model does each job, its backup, and which one last answered.' },
+    { id: 'models',    group: 'Machines', label: 'AI models', icon: Sparkles, tint: '#9333ea', words: 'llm qwen gemma backup',       about: 'The AI models installed on each server, and which jobs use them. Pick a job\'s model in Prompts.' },
     // Only when the server says it is set up: an "update the host" tab that
     // can't reach a host is a tab full of broken buttons.
     ...(hostEnabled ? [{ id: 'server' as const, group: 'Machines' as const, label: 'Server', icon: HardDrive, tint: '#334155', words: 'update apt firmware reboot tailscale self-update calendar', about: 'Updating the machine the dashboard runs on, and the dashboard itself.' }] : []),
@@ -1591,6 +1591,16 @@ function DrawingTab() {
             panel{prompter.options.length > 0 ? `, which also picks between your ${prompter.options.length + 1} ways of asking` : ''}.</>}
           on={prompter.enabled}
           onChange={enabled => { void setPrompter({ enabled }) }}
+        />
+        <SwitchRow
+          title="Put my request in the brief format first"
+          description={<>Before the improver, a first step turns what you typed into the brief the model
+            tests are written in: the style and series, each character by full name and series, how they
+            look (only when certain), what they wear in this scene, the action, the place, the light and
+            the shot. The improver then rewrites that brief for the model, with your chosen way of asking
+            unchanged. Its instructions are under Prompts, "Brief before the improver".</>}
+          on={prompter.preEnabled !== false}
+          onChange={preEnabled => { void setPrompter({ preEnabled }) }}
         />
         <SwitchRow
           title="Let it reword freely"
@@ -4017,7 +4027,7 @@ function DebugTab() {
       // probe the model and how long the round trip took. Those are the
       // numbers you want when something fails, so keep them rather than a
       // bare "ok".
-      if ((ep.id === 'comfy' || ep.id === 'whisper') && result.state === 'ok' && typeof json?.detail === 'string') {
+      if ((ep.id === 'comfy' || ep.id === 'whisper' || ep.id === 'eleven') && result.state === 'ok' && typeof json?.detail === 'string') {
         setChecks(prev => ({ ...prev, [ep.id]: { ...result, detail: json.detail } }))
         return
       }
@@ -4518,7 +4528,7 @@ function VTuberPreview({ spec, enabled, zoom, offsetY }: VTuberPreviewProps) {
 // the model card names), the meta tag, and any tags of their own. The improver
 // is told the same goal as a short guide; these are the parts that are applied
 // whether or not the improver is on.
-interface FidelitySettings { creator: boolean; meta: string; extra: string }
+interface FidelitySettings { creator: boolean; meta: string; extra: string; groupWide?: boolean; groupRegions?: boolean }
 const META_CHOICES: Array<{ value: string; label: string; what: string }> = [
   { value: 'official style',  label: 'Official style',  what: 'drawn the way the source draws it' },
   { value: 'anime screencap', label: 'Anime screencap', what: 'a frame of the show' },
@@ -4605,6 +4615,21 @@ function FidelityCard() {
         </div>
         <Hint>Added after a known series tag, never twice. Leave empty to add nothing.</Hint>
       </Card>
+
+      <SwitchRow
+        title="Draw two or more people wide"
+        description="When the prompt has two or more people (2girls, 1boy, 1girl…), a new picture is drawn landscape at a megapixel or more, so neither one is squeezed out. Any style; not redraws."
+        on={f?.groupWide !== false}
+        disabled={!f}
+        onChange={groupWide => { void save({ groupWide }) }}
+      />
+      <SwitchRow
+        title="Give each person their own part of the picture"
+        description="Each person, left to right, also gets a prompt of their own over their part of the picture, so their look does not mix with the other's. Sharper likeness, but about twice as slow, and the layout can come out odd. Up to four people."
+        on={f?.groupRegions === true}
+        disabled={!f}
+        onChange={groupRegions => { void save({ groupRegions }) }}
+      />
     </Section>
   )
 }
