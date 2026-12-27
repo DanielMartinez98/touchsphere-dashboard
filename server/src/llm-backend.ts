@@ -246,8 +246,28 @@ export function answeredBy(res: Response): Answered | undefined { return answere
 
 function mark(res: Response, a: Answered, purpose: AiPurpose): Response {
   answered.set(res, a)
-  noteUse(purpose, { model: a.model, backup: a.backup, ok: res.ok, ...(a.wanted ? { wanted: a.wanted } : {}), ...(a.why ? { why: a.why } : {}), ...(a.where ? { where: a.where } : {}) })
+  // A non-2xx answer is no answer: say which model refused and how, so the
+  // AI models card shows the failure rather than a bare "nothing answered".
+  const why = a.why ?? (res.ok ? undefined : `${a.model} answered HTTP ${res.status}`)
+  noteUse(purpose, { model: a.model, backup: a.backup, ok: res.ok, ...(a.wanted ? { wanted: a.wanted } : {}), ...(why ? { why } : {}), ...(a.where ? { where: a.where } : {}) })
   return res
+}
+
+/**
+ * fetch() to Ollama that notes a call which never got an answer (box
+ * unreachable, timed out, caller gave up) before throwing exactly as fetch
+ * did. Without this the card kept showing the last success, because every
+ * caller catches the error and moves on without recording anything.
+ */
+async function askOllama(endpoint: string, init: RequestInit, purpose: AiPurpose, model: string, where: string, before?: string): Promise<Response> {
+  try {
+    return await fetch(endpoint, init)
+  } catch (err) {
+    const what = init.signal?.aborted ? `${model} did not answer before the caller stopped waiting`
+      : `${model} could not be reached${where ? ` on ${where}` : ''} (${err instanceof Error ? err.message : String(err)})`
+    noteUse(purpose, { model, backup: false, ok: false, why: before ? `${before}; then ${what}` : what, ...(where ? { where } : {}) })
+    throw err
+  }
 }
 
 async function tryLlama(body: OllamaBody, callerSignal?: AbortSignal | null): Promise<{ res?: Response; why?: string }> {
@@ -300,19 +320,26 @@ export async function llmChatDetailed(job: LlmJob, ollamaUrl: string, init: Requ
   let body: OllamaBody | null = null
   try { body = JSON.parse(String(init.body ?? '')) as OllamaBody } catch { body = null }
   if (!body || !llamaFor(job) || body.model !== llamaModel()) {
-    const res = await fetch(endpoint, init)
-    return { res: mark(res, { model: body?.model ?? fallbackModel, backup: false, where: ollamaPlace }, purpose), via: 'ollama' }
+    const model = body?.model ?? fallbackModel
+    const res = await askOllama(endpoint, init, purpose, model, ollamaPlace)
+    return { res: mark(res, { model, backup: false, where: ollamaPlace }, purpose), via: 'ollama' }
   }
   const tried = await tryLlama(body, init.signal)
   if (tried.res) return { res: mark(tried.res, { model: llamaModel(), backup: false, where: placeOf(llamaUrl(), boxNameFor) }, purpose), via: 'llama' }
   // The caller stopped waiting: throw as fetch would have, rather than send
   // Ollama a request with a signal that is already aborted.
-  if (init.signal?.aborted) throw init.signal.reason ?? new DOMException('This operation was aborted', 'AbortError')
+  if (init.signal?.aborted) {
+    noteUse(purpose, { model: llamaModel(), backup: false, ok: false, why: tried.why ?? `${llamaModel()} did not answer before the caller stopped waiting`, where: placeOf(llamaUrl(), boxNameFor) })
+    throw init.signal.reason ?? new DOMException('This operation was aborted', 'AbortError')
+  }
   console.warn(`[llm] ${job}: ${tried.why}; asking ${fallbackModel} on Ollama instead`)
   const again = JSON.stringify({ ...body, model: fallbackModel })
-  const res = await fetch(endpoint, { ...init, body: again })
-  return {
-    res: mark(res, { model: fallbackModel, backup: true, wanted: llamaModel(), ...(tried.why ? { why: tried.why } : {}), where: ollamaPlace }, purpose),
-    via: 'ollama', why: tried.why,
-  }
+  const res = await askOllama(endpoint, { ...init, body: again }, purpose, fallbackModel, ollamaPlace, tried.why)
+  // Only an answer counts as the backup answering. A backup that refused too
+  // is a failure of both, and a picture whose prompt fell back to the user's
+  // own words must not say the backup wrote it.
+  const a: Answered = res.ok
+    ? { model: fallbackModel, backup: true, wanted: llamaModel(), ...(tried.why ? { why: tried.why } : {}), where: ollamaPlace }
+    : { model: fallbackModel, backup: false, why: `${tried.why ? `${tried.why}; then ` : ''}the backup ${fallbackModel} answered HTTP ${res.status}`, where: ollamaPlace }
+  return { res: mark(res, a, purpose), via: 'ollama', why: tried.why }
 }
