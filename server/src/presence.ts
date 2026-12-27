@@ -78,10 +78,22 @@ export function presenceState(): PresenceState & {
 /** Whether the reader's last report said it is in live mode. */
 let readerLive = false
 
+/**
+ * Called when `present` flips, with how long the previous state lasted (ms;
+ * 0 on the first report). nudges.ts uses it to say "welcome back".
+ */
+type FlipListener = (present: boolean, previousForMs: number) => void
+const flipListeners = new Set<FlipListener>()
+export function onPresenceFlip(cb: FlipListener): () => void {
+  flipListeners.add(cb)
+  return () => { flipListeners.delete(cb) }
+}
+
 export function reportPresence(present: boolean, distanceCm?: number, thresholdCm?: number, stats?: PresenceStats | null, live = false): void {
   readerLive = live
   const now = new Date().toISOString()
   const flipped = state.present !== present
+  const previousForMs = flipped && state.since ? Date.now() - new Date(state.since).getTime() : 0
   state.present = present
   state.distanceCm = typeof distanceCm === 'number' && Number.isFinite(distanceCm) ? distanceCm : state.distanceCm
   state.thresholdCm = typeof thresholdCm === 'number' && Number.isFinite(thresholdCm) ? thresholdCm : state.thresholdCm
@@ -94,6 +106,7 @@ export function reportPresence(present: boolean, distanceCm?: number, thresholdC
   if (recent.length > RECENT_MAX) recent.splice(0, recent.length - RECENT_MAX)
   if (flipped) console.log(`[presence] ${present ? 'at the desk' : 'away'}${state.distanceCm !== null ? ` (${state.distanceCm} cm)` : ''}`)
   broadcast('presence', presenceState())
+  if (flipped) for (const cb of flipListeners) { try { cb(present, previousForMs) } catch (err) { console.error('[presence] listener failed:', err) } }
 }
 
 /** One line for the system prompt, or nothing when there is no sensor. */
