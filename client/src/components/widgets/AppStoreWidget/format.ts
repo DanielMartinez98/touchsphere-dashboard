@@ -142,6 +142,7 @@ export function naturalGroup(days: number): Group {
 export type MetricId =
   | 'revenue' | 'downloads' | 'adRevenue' | 'proceeds' | 'impressions' | 'pageViews'
   | 'adImpressions' | 'ecpm' | 'updates' | 'iap'
+  | 'spend' | 'profit' | 'paidInstalls'
 
 export interface Metric {
   id:     MetricId
@@ -149,10 +150,16 @@ export interface Metric {
   /** One line saying what the number counts, in plain words. */
   about:  string
   money?: boolean
+  /** Going down is the good direction (money spent). */
+  downIsGood?: boolean
   value:  (m: Measures) => number | null
 }
 
 export const revenueOf = (m: Measures) => m.proceeds + m.adRevenue
+/** What the apps earned after what their ads cost. */
+export const profitOf = (m: Measures) => revenueOf(m) - (m.spend ?? 0)
+/** Return on ad spend as a share: 0.5 means half the spend came back. null with nothing spent. */
+export const roiOf = (m: Measures) => ((m.spend ?? 0) > 0 ? (revenueOf(m) - m.spend) / m.spend : null)
 export const ecpmOf = (revenue: number, impressions: number) => (impressions > 0 ? (revenue / impressions) * 1000 : null)
 
 export const METRICS: Record<MetricId, Metric> = {
@@ -166,6 +173,9 @@ export const METRICS: Record<MetricId, Metric> = {
   ecpm:          { id: 'ecpm',          label: 'Per 1,000 ads',    money: true, about: 'What a thousand shown ads earned (eCPM). Higher means each ad is worth more.', value: m => ecpmOf(m.adRevenue, m.adImpressions) },
   updates:       { id: 'updates',       label: 'Updates',          about: 'Existing users who installed a new version.',                                     value: m => m.updates },
   iap:           { id: 'iap',           label: 'In-app purchases', about: 'Purchases made inside the apps, counted in units.',                               value: m => m.iap },
+  spend:         { id: 'spend',         label: 'Spent on ads',     money: true, downIsGood: true, about: 'What Apple Ads and Meta charged to advertise the apps.',     value: m => m.spend ?? 0 },
+  profit:        { id: 'profit',        label: 'After ad spend',   money: true, about: 'Everything earned, minus what the ads for the apps cost.',               value: profitOf },
+  paidInstalls:  { id: 'paidInstalls',  label: 'Paid installs',    about: 'Installs Apple Ads and Meta credit to their ads. Each network counts its own way, so these overlap the downloads rather than adding to them.', value: m => m.paidInstalls ?? 0 },
 }
 
 export function countryName(code: string): string {

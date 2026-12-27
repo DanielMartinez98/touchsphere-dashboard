@@ -15,11 +15,12 @@ import type { AppStoreActions, AppStoreView } from '../hooks/useAppStore'
 import { TouchInput } from './TouchInput'
 import { Card, Hint, Section, Switch } from './settings/ui'
 import { ago } from './widgets/AppStoreWidget/format'
+import { AdSpendSettings } from './AdSpendSettings'
 
 const FIELD = 'w-full bg-white/10 text-white rounded-xl px-4 py-3 text-[13px] placeholder:text-white/30 border border-hairline'
 const BTN = 'h-11 px-4 rounded-xl text-[13px] font-semibold active:scale-95 disabled:opacity-40'
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'MXN', 'CAD', 'AUD', 'JPY', 'BRL']
-const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads' }
+const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads', appleads: 'Apple Ads', meta: 'Meta Ads' }
 
 function RunLine({ run, syncing }: { run: { at: string; ok: boolean; detail: string } | null; syncing: boolean }) {
   if (syncing && !run) return <Hint>Reading for the first time — about a minute.</Hint>
@@ -66,7 +67,7 @@ export function AdsSettings({ view, store }: { view: AppStoreView; store: AppSto
                 <div className="min-w-0">
                   <div className={`text-sm font-medium truncate ${a.hidden ? 'text-white/40' : 'text-white/90'}`}>{a.name}</div>
                   <div className="text-[11.5px] text-white/35 truncate">
-                    {[a.store ? 'App Store' : null, ...a.networks.map(n => NETWORK_NAME[n]), a.bundleId].filter(Boolean).join(' · ')}
+                    {[a.store ? 'App Store' : null, ...a.networks.map(n => NETWORK_NAME[n]), ...(a.promoted ?? []).map(n => `on ${NETWORK_NAME[n]}`), a.bundleId].filter(Boolean).join(' · ')}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -209,6 +210,8 @@ export function AdsSettings({ view, store }: { view: AppStoreView; store: AppSto
           </Card>
         )}
       </Section>
+
+      {view.appleAds && view.metaAds && <AdSpendSettings view={view} store={store} />}
     </>
   )
 }

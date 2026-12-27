@@ -41,14 +41,16 @@ import { Chip, LineChart, SectionCard, ShareBar, Sheet, Spark, Tile, type ChartL
 import { RangePicker } from './RangePicker'
 import { Summary } from './Summary'
 import { AppPage } from './AppPage'
+import { SpendTab } from './SpendTab'
 import {
   ADS_COLOR, METRICS, OTHER_COLOR, appColors, PRESETS, SALES_COLOR, addDays, ago, bucketLabel, cell, change, compact, countryName, daysBetween,
   ecpmOf, inMinutes, money, naturalGroup, percent, presetRange, prettyDay, rangeText, revenueOf, shortDay,
   type MetricId, type PresetId,
 } from './format'
 
-type Tab = 'days' | 'apps' | 'countries' | 'ads' | 'found'
+type Tab = 'spend' | 'days' | 'apps' | 'countries' | 'ads' | 'found'
 const TABS: { id: Tab; label: string }[] = [
+  { id: 'spend', label: 'Spend and return' },
   { id: 'days', label: 'Day by day' },
   { id: 'apps', label: 'By app' },
   { id: 'countries', label: 'By country' },
@@ -56,7 +58,9 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'found', label: 'How it was found' },
 ]
 const TILES: MetricId[] = ['revenue', 'downloads', 'adRevenue', 'proceeds', 'impressions', 'adImpressions']
-const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads' }
+/** With an ad account connected, what the ads cost takes the places of the two figures read least. */
+const SPEND_TILES: MetricId[] = ['revenue', 'spend', 'profit', 'downloads', 'paidInstalls', 'adRevenue']
+const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads', appleads: 'Apple Ads', meta: 'Meta Ads' }
 /** The stretches that get a chip of their own; the others are in the "Other days" sheet. */
 const MAIN_PRESETS: PresetId[] = ['yesterday', '7d', '30d', 'month']
 
@@ -115,6 +119,10 @@ function Headline({ r }: { r: Report }) {
       {c && !c.flat && <span className={c.up ? ' text-emerald-300' : ' text-red-300'}>, {c.up ? 'up' : 'down'} {c.text.replace(/^[+−]/, '')}</span>}
       {' · '}{compact(t.downloads)} new download{t.downloads === 1 ? '' : 's'}
       {top && top.downloads > 0 && t.downloads > 0 ? `, most from ${countryName(top.code)}` : ''}.
+      {t.spend > 0 && (
+        <> {money(t.spend, r.currency)} went on ads, leaving{' '}
+          <span className={revenueOf(t) - t.spend >= 0 ? 'text-emerald-300' : 'text-red-300'}>{money(revenueOf(t) - t.spend, r.currency)}</span>.</>
+      )}
     </p>
   )
 }
@@ -207,7 +215,7 @@ function AppsTable({ r, picked, onPick, colors }: { r: Report; picked: string[];
                 </div>
                 <div className="flex items-baseline justify-between gap-3 text-[13px] mt-0.5">
                   <span className="text-white/45 truncate">
-                    {[info?.store ? 'App Store' : null, ...(info?.networks ?? []).map(n => NETWORK_NAME[n])].filter(Boolean).join(' · ') || 'no data yet'}
+                    {[info?.store ? 'App Store' : null, ...(info?.networks ?? []).map(n => NETWORK_NAME[n]), ...(info?.promoted ?? []).map(n => `on ${NETWORK_NAME[n]}`)].filter(Boolean).join(' · ') || 'no data yet'}
                   </span>
                   {c && <span className={`shrink-0 ${c.flat ? 'text-white/40' : c.up ? 'text-emerald-300' : 'text-red-300'}`}>{c.flat ? c.text : `${c.up ? '▲' : '▼'} ${c.text.replace(/^[+−]/, '')}`}</span>}
                 </div>
@@ -216,6 +224,10 @@ function AppsTable({ r, picked, onPick, colors }: { r: Report; picked: string[];
                   <span>{money(a.totals.adRevenue, r.currency)} ads · {money(a.totals.proceeds, r.currency)} sales</span>
                   <ShareBar value={a.totals.downloads} max={maxDl} />
                   <span>{compact(a.totals.downloads)} downloads{a.totals.impressions !== null ? ` · seen ${compact(a.totals.impressions)}` : ''}</span>
+                  {a.totals.spend > 0 && <>
+                    <ShareBar value={a.totals.spend} max={Math.max(total, a.totals.spend)} color="#f97316" />
+                    <span>{money(a.totals.spend, r.currency)} on ads · <span className={total - a.totals.spend >= 0 ? 'text-emerald-300' : 'text-red-300'}>{money(total - a.totals.spend, r.currency)} after</span></span>
+                  </>}
                 </div>
                 {a.trend.length > 1 && a.trend.some(v => v > 0) && <div className="mt-2"><Spark points={a.trend} color={colors.get(a.id) ?? OTHER_COLOR} /></div>}
               </button>
@@ -436,6 +448,7 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   const [countries, setCountries] = useState<string[]>([])
   const [networks, setNetworks] = useState<string[]>([])
   const [units, setUnits] = useState<string[]>([])
+  const [campaigns, setCampaigns] = useState<string[]>([])
   const [metric, setMetric] = useState<MetricId>('revenue')
   const [split, setSplit] = useState<Split>('apps')
   const [tab, setTab] = useState<Tab>('apps')
@@ -454,8 +467,9 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   }, [range, asOf])
   const days = from ? daysBetween(from, to) + 1 : 0
   const group = groupPick ?? naturalGroup(days)
-  const ready = !!view && (view.configured || view.ads.admob.connected || view.ads.unity.connected || view.apps.length > 0)
-  const query: ReportQuery | null = ready && from && screen === 'report' ? { from, to, group, apps, countries, networks, units } : null
+  const promoConnected = !!view && (view.appleAds?.connected || view.metaAds?.connected)
+  const ready = !!view && (view.configured || view.ads.admob.connected || view.ads.unity.connected || promoConnected || view.apps.length > 0)
+  const query: ReportQuery | null = ready && from && screen === 'report' ? { from, to, group, apps, countries, networks, units, campaigns } : null
   const { report: r, loading, error: reportError } = useAppReport(query)
   const { summary, error: summaryError } = useAppSummary(ready)
   const colors = useMemo(() => appColors((view?.apps ?? []).map(a => a.id)), [view?.apps])
@@ -483,19 +497,21 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   const openReport = (preset: PresetId, app?: string) => {
     setRange({ preset })
     setGroupPick(null)
-    setCountries([]); setNetworks([]); setUnits([])
+    setCountries([]); setNetworks([]); setUnits([]); setCampaigns([])
     setApps(app ? [app] : [])
     setScreen('report')
   }
   const step = (dir: -1 | 1) => setRange({ preset: 'custom', from: addDays(from, dir * days), to: addDays(to, dir * days) })
   const canForward = to < asOf
-  const filtered = apps.length + countries.length + networks.length + units.length > 0
-  const clear = () => { setApps([]); setCountries([]); setNetworks([]); setUnits([]) }
-  const busy = view.syncing || view.ads.syncing || store.busy === 'sync'
-  const failed = [view.lastRun, view.ads.admob.lastRun, view.ads.unity.lastRun].find(x => x && !x.ok)
+  const filtered = apps.length + countries.length + networks.length + units.length + campaigns.length > 0
+  const clear = () => { setApps([]); setCountries([]); setNetworks([]); setUnits([]); setCampaigns([]) }
+  const busy = view.syncing || view.ads.syncing || !!view.appleAds?.syncing || !!view.metaAds?.syncing || store.busy === 'sync'
+  const failed = [view.lastRun, view.ads.admob.lastRun, view.ads.unity.lastRun, view.appleAds?.lastRun ?? null, view.metaAds?.lastRun ?? null].find(x => x && !x.ok)
   const status = busy ? 'Reading…' : failed ? `A read failed ${ago(failed.at)}: ${failed.detail}` : view.lastRun ? `Read ${ago(view.lastRun.at)}` : 'Not read yet'
   const appName = (id: string) => view.apps.find(a => a.id === id)?.name ?? id
   const unitName = (key: string) => r?.ads.byUnit.find(u => u.key === key)?.label ?? key
+  const campaignName = (key: string) => r?.promo.byCampaign.find(c => c.key === key)?.label ?? key
+  const tiles = promoConnected || (r?.totals.spend ?? 0) > 0 ? SPEND_TILES : TILES
 
   const filterLabel = apps.length + countries.length === 0 ? 'Filter'
     : [apps.length === 1 ? appName(apps[0]!) : apps.length ? `${apps.length} apps` : null,
@@ -514,7 +530,9 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   // line; otherwise — one app, or "Together" — the figure itself, and for money
   // earned two ways its two halves.
   const charted = r ? r.byApp.filter(a => (apps.length === 0 || apps.includes(a.id)) && a.series.some(p => (m.value(p) ?? 0) !== 0)) : []
-  const canSplit = charted.length > 1
+  // What is left after ads can be below zero, and the chart's axis starts at
+  // zero, so that figure is drawn as its two halves: earned and spent.
+  const canSplit = charted.length > 1 && metric !== 'profit'
   const points = (r?.series ?? []).map(s => ({ key: s.key, label: bucketLabel(s, r!.group), long: bucketLabel(s, r!.group, true) }))
   let lines: ChartLine[] = []
   if (r && canSplit && split === 'apps') {
@@ -528,6 +546,11 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
         values: r.series.map((_, i) => m.value(sumMeasures(rest.map(a => a.series[i]!)))),
       })
     }
+  } else if (r && (metric === 'profit' || metric === 'spend')) {
+    lines = [
+      { key: 'earned', label: 'Earned', color: SALES_COLOR, values: r.series.map(s => revenueOf(s)) },
+      { key: 'spent', label: 'Spent on ads', color: '#f97316', values: r.series.map(s => s.spend) },
+    ]
   } else if (r) {
     lines = metric === 'revenue' && r.totals.adRevenue > 0 && r.totals.proceeds !== 0
       ? [
@@ -545,11 +568,13 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
     r.coverage.analytics ? `store views to ${shortDay(r.coverage.analytics)}` : null,
     r.coverage.admob ? `AdMob to ${shortDay(r.coverage.admob)}` : null,
     r.coverage.unity ? `Unity to ${shortDay(r.coverage.unity)}` : null,
+    r.coverage.appleads ? `Apple Ads to ${shortDay(r.coverage.appleads)}` : null,
+    r.coverage.meta ? `Meta to ${shortDay(r.coverage.meta)}` : null,
   ].filter(Boolean).join(' · ') : ''
 
   const seg = 'h-9 px-3 rounded-[10px] text-[13px] font-semibold disabled:opacity-25'
-  const tabs = wide ? TABS.filter(t => t.id !== 'days') : TABS
-  const shownTab = wide && tab === 'days' ? 'apps' : tab
+  const tabs = (wide ? TABS.filter(t => t.id !== 'days') : TABS).filter(t => t.id !== 'spend' || promoConnected || (r?.totals.spend ?? 0) > 0)
+  const shownTab = tabs.some(t => t.id === tab) ? tab : 'apps'
   const breakdown = r && (
     <>
       <div className="flex gap-2 overflow-x-auto pb-1 -mx-4 px-4 lg:mx-0 lg:px-0" style={{ scrollbarWidth: 'none' }}>
@@ -563,6 +588,7 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
           onNetwork={k => setNetworks(toggle(networks, k))} onUnit={k => setUnits(toggle(units, k))} />
       )}
       {shownTab === 'found' && <FoundTab r={r} />}
+      {shownTab === 'spend' && <SpendTab r={r} connected={promoConnected} campaigns={campaigns} onCampaign={k => setCampaigns(toggle(campaigns, k))} />}
     </>
   )
 
@@ -649,6 +675,7 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
               Showing only {[
                 ...apps.map(appName), ...countries.map(countryName),
                 ...networks.map(n => `${NETWORK_NAME[n] ?? n} ads`), ...units.map(u => `the “${unitName(u)}” ad unit`),
+                ...campaigns.map(c => `the “${campaignName(c)}” campaign`),
               ].join(' · ')}
             </span>
             <button type="button" onClick={clear} className="h-9 px-3 rounded-lg bg-white/10 text-white/80 text-[13px] font-semibold shrink-0 active:scale-95">Show everything</button>
@@ -670,8 +697,8 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
 
               {/* A phone gets the six in one row to slide, so the chart is not three rows of tiles down. */}
               <div className="flex overflow-x-auto -mx-4 px-4 pb-1 sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-3 xl:grid-cols-6 gap-2" style={{ scrollbarWidth: 'none' }}>
-                {TILES.map(id => (
-                  <Tile key={id} label={METRICS[id].label}
+                {tiles.map(id => (
+                  <Tile key={id} label={METRICS[id].label} downIsGood={METRICS[id].downIsGood}
                     value={tileValue(id, r.totals)} now={METRICS[id].value(r.totals)} before={METRICS[id].value(r.prev)}
                     selected={metric === id} onSelect={() => setMetric(id)} />
                 ))}
