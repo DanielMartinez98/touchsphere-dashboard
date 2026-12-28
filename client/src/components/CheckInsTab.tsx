@@ -11,6 +11,7 @@ interface Settings {
   minGapMin: number; arrivalAfterMin: number; breakAfterMin: number; meetingLeadMin: number
   sources: { calendar: boolean; tasks: boolean; mail: boolean; claude: boolean; weather: boolean; breaks: boolean }
   snoozeUntil: string | null
+  timeZone?: string
 }
 interface LogEntry { at: number; source: string; text: string; why: string; outcome: string; note?: string }
 interface View {
@@ -33,6 +34,7 @@ const OUTCOME_WORDS: Record<string, string> = {
   said: 'said', shown: 'shown silently', expired: 'expired', busy: 'skipped, screen in use', dropped: 'dropped',
 }
 
+const deviceTz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return '' } })()
 const hhmm = (h: number) => `${String(((h % 24) + 24) % 24).padStart(2, '0')}:00`
 const hourOf = (s: string) => Number(s.slice(0, 2))
 /** A reply that is a view, not an error body (a 429 from the rate limiter is JSON too). */
@@ -149,6 +151,28 @@ export function CheckInsTab() {
         <SwitchRow title="Say event names out loud"
           description={'Off: "something on your calendar at 3 PM" instead of the title, for when others are in the room.'}
           on={s.sayNames} onChange={v => save({ sayNames: v })} />
+      </Section>
+
+      <Section title="Time zone" description="Quiet hours, good morning and meeting times go by this clock.">
+        <Card className="p-4 space-y-3">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: '', label: `Auto${!s.timeZone && view.timeZone ? ` (${view.timeZone.replace(/_/g, ' ')})` : ''}` },
+              ...[deviceTz, 'America/Mexico_City', 'America/New_York', 'America/Los_Angeles', 'Europe/Madrid']
+                .filter((z, i, all): z is string => !!z && all.indexOf(z) === i)
+                .map(z => ({ id: z, label: z === deviceTz ? `This device (${z.replace(/_/g, ' ')})` : z.replace(/_/g, ' ') })),
+            ].map(o => {
+              const on = (s.timeZone ?? '') === o.id
+              return (
+                <button key={o.id || 'auto'} type="button" onClick={() => save({ timeZone: o.id })}
+                  className={`min-h-11 px-4 rounded-xl text-[14px] ${on ? 'bg-cyan-500/35 text-cyan-50' : 'bg-white/10 text-white active:bg-white/20'}`}>
+                  {o.label}
+                </button>
+              )
+            })}
+          </div>
+          <Hint>Auto uses the zone the screens report. Pick one if the kiosk's own clock is on UTC.</Hint>
+        </Card>
       </Section>
 
       <Section title="Timing">
