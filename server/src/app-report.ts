@@ -32,6 +32,7 @@ import {
 import { adsStatus, readAds, type AdRow, type AdStore, type AdsStatus, type Network } from './ads'
 import { appleAdsStatus, readAppleAds, type AppleAdsStatus } from './apple-ads'
 import { metaAdsStatus, readMetaAds, type MetaAdsStatus } from './meta-ads'
+import { analyticsStatus, type AnalyticsStatus } from './retention'
 import { convert, fxAsOf } from './fx'
 import { releasesOf } from './app-listing'
 
@@ -628,6 +629,7 @@ export interface AppStoreView {
   ads:          AdsStatus
   appleAds:     AppleAdsStatus
   metaAds:      MetaAdsStatus
+  analytics:    AnalyticsStatus
 }
 
 export function appStoreView(): AppStoreView {
@@ -657,5 +659,6 @@ export function appStoreView(): AppStoreView {
     ads: adsStatus(),
     appleAds: appleAdsStatus(),
     metaAds: metaAdsStatus(),
+    analytics: analyticsStatus(),
   }
 }

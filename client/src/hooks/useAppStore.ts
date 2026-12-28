@@ -73,6 +73,12 @@ export interface AppStoreView {
     unlinked: { id: string; name: string }[]
     lastRun: RunNote | null
   }
+  /** Firebase through Google Analytics, for retention. See server/src/retention.ts. */
+  analytics?: {
+    connected: boolean; how: 'service' | 'signin' | null; account: string; syncing: boolean
+    lastRun: RunNote | null
+    streams: { key: string; property: string; propertyName: string; id: string; name: string; platform: 'ios' | 'android' | 'web'; bundleId: string; app: string | null; chosen: boolean }[]
+  }
   /** How the newest day compares with a usual one, and the first thing that needs attention: the pill's second half. */
   glance?: { verdict: 'above' | 'below' | 'usual' | null; weekday: string; attention: string | null; monthSoFar: number }
   /** Where Google must be told to send the browser back, ready to paste into the Cloud console. */
@@ -91,6 +97,19 @@ export interface SummaryApp {
   lifetime: { since: string; downloads: number; revenue: number } | null
   /** Its store page in brief; null for an app only an ad network knows. */
   listing: ListingBrief | null
+  /** Day 1 and day 7 over the last 30 days of installs. */
+  retention?: { d1: number | null; d7: number | null; d1Of: number; d7Of: number; source: RetentionSource } | null
+}
+
+export type RetentionSource = 'firebase' | 'apple'
+export interface RetentionPoint { day: number; rate: number | null; kept: number; of: number; cohorts: number }
+/** Do people come back. See server/src/retention.ts. */
+export interface Retention {
+  source: RetentionSource; label: string; from: string; to: string; users: number
+  curve: RetentionPoint[]; points: RetentionPoint[]; prev: RetentionPoint[]
+  /** Newest install day first; each cell is the share active on day 1, 3, 7, 14, 30. */
+  rows: { date: string; users: number; days: (number | null)[] }[]
+  thin: boolean; note: string
 }
 
 export type VersionTone = 'live' | 'waiting' | 'bad' | 'draft' | 'old'
@@ -126,6 +145,8 @@ export interface AppDetail {
   crashes: { version: string; crashes: number; installs: number }[] | null
   problems: string[]
   checkedAt: string | null
+  retention?: Retention | null
+  retentionOthers?: RetentionSource[]
 }
 
 /** The corner's first screen. See server/src/app-summary.ts. */
@@ -296,10 +317,15 @@ export function useAppStore(active = true) {
   /** An empty token keeps the saved one, so the account can be switched without pasting it again. */
   const saveMeta = useCallback((token: string, adAccountId: string) => send('POST', '/api/app-store/meta-ads', { token, adAccountId }, 'ads'), [send])
   const forgetMeta = useCallback(() => send('DELETE', '/api/app-store/meta-ads', undefined, 'ads'), [send])
+  /** A service account's JSON key file, pasted whole. */
+  const saveAnalytics = useCallback((serviceAccount: string) => send('POST', '/api/app-store/analytics', { serviceAccount }, 'ads'), [send])
+  const forgetAnalytics = useCallback(() => send('DELETE', '/api/app-store/analytics', undefined, 'ads'), [send])
+  /** Which app a Firebase stream belongs to; '' leaves it out, null goes back to the bundle-id match. */
+  const linkStream = useCallback((stream: string, app: string | null) => send('POST', '/api/app-store/analytics/link', { stream, app }, 'ads'), [send])
 
   return {
     view, error, busy, save, forget, sync, setHidden, setLink, setCurrency, setGoal, saveUnity, forgetUnity, saveGoogleApp, forgetAdmob,
-    makeAppleKey, saveAppleAds, forgetAppleAds, saveMeta, forgetMeta,
+    makeAppleKey, saveAppleAds, forgetAppleAds, saveMeta, forgetMeta, saveAnalytics, forgetAnalytics, linkStream,
   }
 }
 
