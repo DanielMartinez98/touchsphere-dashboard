@@ -9,6 +9,10 @@ import {
 } from '../ads'
 import { forgetAppleAds, newAppleAdsKey, setAppleAdsConfig, syncAppleAdsNow } from '../apple-ads'
 import { forgetMetaAds, setMetaAdsConfig, syncMetaAdsNow } from '../meta-ads'
+import {
+  analyticsAuthUrl, completeAnalyticsSignIn, forgetAnalytics, retentionFor, setServiceAccount, setStreamLink, syncRetentionNow,
+  type RetentionSource,
+} from '../retention'
 
 // The Apps corner and Settings → App Store: the user's own apps on the App
 // Store (app-store.ts), what their ads earned on AdMob and Unity Ads (ads.ts),
@@ -110,6 +114,7 @@ router.post('/sync', (req: Request, res: Response) => {
   void syncAdsNow()
   void syncAppleAdsNow()
   void syncMetaAdsNow()
+  void syncRetentionNow()
   res.json(view(req))
 })
 
@@ -146,12 +151,17 @@ router.post('/currency', (req: Request, res: Response) => {
 
 // ── AdMob: a Google sign-in ──────────────────────────────────────────────────
 
-/** Short-lived one-time states, so a stray callback cannot connect an account. */
-const pending = new Map<string, number>()
-function newState(): string {
+/**
+ * Short-lived one-time states, so a stray callback cannot connect an account.
+ * Each remembers what the sign-in was for: AdMob and Google Analytics share
+ * one Google app and one redirect address, so the user adds it only once.
+ */
+type SignIn = 'admob' | 'analytics'
+const pending = new Map<string, { until: number; kind: SignIn }>()
+function newState(kind: SignIn = 'admob'): string {
   const s = crypto.randomBytes(16).toString('hex')
-  pending.set(s, Date.now() + 10 * 60_000)
-  for (const [k, until] of pending) if (until < Date.now()) pending.delete(k)
+  pending.set(s, { until: Date.now() + 10 * 60_000, kind })
+  for (const [k, v] of pending) if (v.until < Date.now()) pending.delete(k)
   return s
 }
 
@@ -177,10 +187,10 @@ router.get('/admob/oauth/start', (req: Request, res: Response) => {
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
 
 /** A finished sign-in, as a page rather than JSON: a browser is looking at it. */
-function done(res: Response, ok: boolean, message: string): void {
+function done(res: Response, ok: boolean, message: string, what = 'AdMob'): void {
   res.status(ok ? 200 : 400).type('html').send(`<!doctype html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${ok ? 'AdMob connected' : 'Sign-in failed'}</title>
+<title>${ok ? `${what} connected` : 'Sign-in failed'}</title>
 <style>
   body { margin:0; min-height:100dvh; display:grid; place-items:center; background:#0e1113;
          color:#e7ebee; font:16px/1.5 system-ui, sans-serif; padding:24px; }
@@ -189,7 +199,7 @@ function done(res: Response, ok: boolean, message: string): void {
   p { margin:0; color:#98a2a9; }
 </style>
 <div class="card">
-  <h1>${ok ? 'AdMob connected' : 'That did not work'}</h1>
+  <h1>${ok ? `${esc(what)} connected` : 'That did not work'}</h1>
   <p>${esc(message)}</p>
 </div>`)
 }
@@ -198,11 +208,23 @@ function done(res: Response, ok: boolean, message: string): void {
 router.get('/admob/oauth/callback', async (req: Request, res: Response) => {
   const { code, state, error } = req.query as Record<string, string | undefined>
   if (error) { done(res, false, `Google said: ${error}. Nothing was connected.`); return }
-  if (!code || !state || !pending.has(state)) {
+  const started = state ? pending.get(state) : undefined
+  if (!code || !state || !started || started.until < Date.now()) {
     done(res, false, 'That sign-in link was not one this dashboard started, or it has expired. Try again from Settings.')
     return
   }
   pending.delete(state)
+  if (started.kind === 'analytics') {
+    try {
+      const n = await completeAnalyticsSignIn(code, redirectUri(req))
+      done(res, true, n > 0
+        ? `It can see ${n} app stream${n === 1 ? '' : 's'}. Retention is read in a minute; you can close this tab.`
+        : 'Signed in, but that Google account can see no Firebase app in Google Analytics. Sign in with the account that owns the Firebase project.', 'Google Analytics')
+    } catch (err) {
+      done(res, false, err instanceof Error ? err.message : String(err))
+    }
+    return
+  }
   try {
     const publisher = await completeAdmobSignIn(code, redirectUri(req))
     done(res, true, `Account ${publisher} is connected. The first read takes a minute; you can close this tab.`)
@@ -214,6 +236,52 @@ router.get('/admob/oauth/callback', async (req: Request, res: Response) => {
 // DELETE /api/app-store/admob — forget the sign-in. The figures already read stay.
 router.delete('/admob', (req: Request, res: Response) => {
   forgetAdmob()
+  res.json(view(req))
+})
+
+// ── Retention: Firebase through Google Analytics ─────────────────────────────
+
+// GET /api/app-store/retention?apps=a,b&from=&to=&days=30&source=firebase|apple
+// Day 1, 3, 7, 14, 30 for the players who started in the stretch, the whole
+// curve, and a row per install day. See retention.ts.
+router.get('/retention', (req: Request, res: Response) => {
+  const q = req.query as Record<string, string | undefined>
+  const apps = (q['apps'] ?? '').split(',').map(s => s.trim()).filter(Boolean)
+  const source = q['source'] === 'firebase' || q['source'] === 'apple' ? q['source'] as RetentionSource : undefined
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({ retention: apps.length ? retentionFor(apps, { from: q['from'], to: q['to'], days: Number(q['days']) || 30, source }) : null })
+})
+
+// POST /api/app-store/analytics { serviceAccount } — a service account's JSON
+// key, proven by listing the properties it can see before it is saved.
+router.post('/analytics', async (req: Request, res: Response) => {
+  const raw = (req.body as { serviceAccount?: unknown } | undefined)?.serviceAccount
+  try {
+    const n = await setServiceAccount(typeof raw === 'string' ? raw : JSON.stringify(raw ?? ''))
+    res.json({ ...view(req), streamsFound: n })
+  } catch (err) { fail(res, err) }
+})
+
+// GET /api/app-store/analytics/oauth/start — the other way in: a Google sign-in. A browser navigates here.
+router.get('/analytics/oauth/start', (req: Request, res: Response) => {
+  try {
+    res.redirect(analyticsAuthUrl(redirectUri(req), newState('analytics')))
+  } catch (err) {
+    done(res, false, err instanceof Error ? err.message : String(err), 'Google Analytics')
+  }
+})
+
+// POST /api/app-store/analytics/link { stream, app } — which app a Firebase stream is ('' leaves it out, null goes back to automatic).
+router.post('/analytics/link', (req: Request, res: Response) => {
+  const b = (req.body ?? {}) as { stream?: unknown; app?: unknown }
+  try {
+    setStreamLink(String(b.stream ?? ''), typeof b.app === 'string' ? b.app.slice(0, 200) : null)
+  } catch (err) { fail(res, err); return }
+  res.json(view(req))
+})
+
+router.delete('/analytics', (req: Request, res: Response) => {
+  forgetAnalytics()
   res.json(view(req))
 })
 

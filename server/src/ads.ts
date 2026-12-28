@@ -82,7 +82,8 @@ function writeConfig(next: AdsConfig): void {
   fs.chmodSync(p, 0o600)
 }
 
-function googleApp(): { clientId: string; clientSecret: string; from: 'ads' | 'mail' } | null {
+/** The Google app a sign-in on this tab goes through: this feature's own, else Mail's. Shared with retention.ts. */
+export function googleApp(): { clientId: string; clientSecret: string; from: 'ads' | 'mail' } | null {
   const own = readConfig().google
   if (own?.clientId && own.clientSecret) return { ...own, from: 'ads' }
   const mail = googleClientApp()

@@ -91,6 +91,20 @@ function installed(app: typeof APPS[number], c: typeof COUNTRIES[number], date: 
   const installs = Math.floor(sales(app, c, date).downloads * 0.4)
   return { installs, deletions: Math.floor(installs * (app.sku === 'WORDS' ? 0.6 : 0.2)) }
 }
+/** Players who opened it the day they installed, and how many came back n days later (App Sessions' download date). */
+const KEEP: Record<string, number> = { SUDOKU: 0.3, WORDS: 0.15, RUNNER: 0.4 }
+function cohortDevices(app: typeof APPS[number], dl: string, n: number): number {
+  if (!app.scale) return 0
+  const users = app.scale * 5 + (dayIndex(dl) % 7)
+  return n === 0 ? users : Math.floor(users * KEEP[app.sku]! / Math.sqrt(n))
+}
+/** Firebase's own counts for Sudoku Zen: every player, on two app streams. */
+function gaUsers(stream: string, date: string): number { return stream === '901' ? 100 + (dayIndex(date) % 5) : 20 }
+function gaActive(stream: string, date: string, n: number): number {
+  const u = gaUsers(stream, date)
+  return n === 0 ? u : Math.floor(u * (stream === '901' ? 0.28 : 0.2) / Math.sqrt(n))
+}
+
 const REVIEWS = [
   { app: '1000000001', id: 'rv-1', rating: 5, title: 'Calm and clean', body: 'The best sudoku I have tried. No clutter.', name: 'mapleleaf', territory: 'USA', hoursAgo: 30, reply: '' },
   { app: '1000000001', id: 'rv-2', rating: 2, title: 'Too many ads', body: 'An ad after every single board now.', name: 'paco_77', territory: 'MEX', hoursAgo: 20, reply: 'Thank you. We reduced how often they show in 2.4.' },
@@ -210,6 +224,8 @@ function salesFile(date: string): Buffer | null {
 }
 
 /** The days an app's standing analytics request has files for. */
+let gaCalls = 0
+let saPublicKey: crypto.KeyObject | null = null
 const ANALYTICS_DAYS = 40
 /** The newer reports (installs, downloads by source, crashes) keep fewer days, so one run reads them all. */
 const EXTRA_DAYS = 14
@@ -252,19 +268,20 @@ async function fake(self: () => string) {
         { type: 'analyticsReports', id: `insd-${m[2]}`, attributes: { name: 'App Store Installations and Deletions Detailed' } },
         { type: 'analyticsReports', id: `dl-${m[2]}`, attributes: { name: 'App Store Downloads Standard' } },
         { type: 'analyticsReports', id: `cr-${m[2]}`, attributes: { name: 'App Crashes' } },
+        { type: 'analyticsReports', id: `ses-${m[2]}`, attributes: { name: 'App Sessions Standard' } },
       ] : [] })
       return
     }
-    m = /^\/v1\/analyticsReports\/(rep|ins|insd|dl|cr)-(\d+)\/instances$/.exec(p)
+    m = /^\/v1\/analyticsReports\/(rep|ins|insd|dl|cr|ses)-(\d+)\/instances$/.exec(p)
     if (m) {
       const data = []
-      const days = m[1] === 'rep' ? ANALYTICS_DAYS : EXTRA_DAYS
+      const days = m[1] === 'rep' || m[1] === 'ses' ? ANALYTICS_DAYS : EXTRA_DAYS
       for (let n = 2; n < 2 + days; n++) data.push({ type: 'analyticsReportInstances', id: `inst-${m[1]}-${m[2]}-${isoDaysAgo(n)}`, attributes: { granularity: 'DAILY', processingDate: isoDaysAgo(n) } })
       json(200, { data }); return
     }
-    m = /^\/v1\/analyticsReportInstances\/inst-(rep|ins|insd|dl|cr)-(\d+)-(\d{4}-\d{2}-\d{2})\/segments$/.exec(p)
+    m = /^\/v1\/analyticsReportInstances\/inst-(rep|ins|insd|dl|cr|ses)-(\d+)-(\d{4}-\d{2}-\d{2})\/segments$/.exec(p)
     if (m) { json(200, { data: [{ type: 'analyticsReportSegments', id: 's', attributes: { url: `${self()}/segment/${m[1]}/${m[2]}/${m[3]}` } }] }); return }
-    m = /^\/segment\/(ins|insd|dl|cr)\/(\d+)\/(\d{4}-\d{2}-\d{2})$/.exec(p)
+    m = /^\/segment\/(ins|insd|dl|cr|ses)\/(\d+)\/(\d{4}-\d{2}-\d{2})$/.exec(p)
     if (m) {
       const app = APPS.find(a => a.id === m![2])!
       const date = m[3]!
@@ -277,6 +294,18 @@ async function fake(self: () => string) {
           const x = installed(app, c, date)
           lines.push(`${head}\tInstall\tFirst-time download\t${version}\tiPhone\tiOS 19\tApp Store search\tProduct page\t\t${c.cc}\t${x.installs}\t${x.installs}`)
           lines.push(`${head}\tDelete\t\t${version}\tiPhone\tiOS 19\t\t\t\t${c.cc}\t${x.deletions}\t${x.deletions}`)
+        }
+      } else if (m[1] === 'ses') {
+        lines.push('Date\tApp Name\tApp Apple Identifier\tApp Version\tDevice\tPlatform Version\tSource Type\tPage Type\tApp Download Date\tTerritory\tSessions\tTotal Session Duration\tUnique Devices')
+        // Older players: no download date, so not part of any cohort.
+        lines.push(`${head}\t${version}\tiPhone\tiOS 19\tApp Store search\tProduct page\t\tUS\t400\t90000\t150`)
+        for (let n = 0; n <= 30; n++) {
+          const dl = new Date(Date.parse(`${date}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10)
+          const dev = cohortDevices(app, dl, n)
+          // Split over two territories, as Apple's file is: the two rows must add up.
+          const us = Math.ceil(dev / 2)
+          if (us) lines.push(`${head}\t${version}\tiPhone\tiOS 19\tApp Store search\tProduct page\t${dl}\tUS\t${us * 2}\t${us * 300}\t${us}`)
+          if (dev - us) lines.push(`${head}\t${version}\tiPhone\tiOS 19\tApp Store browse\tProduct page\t${dl}\tMX\t${(dev - us) * 2}\t${(dev - us) * 300}\t${dev - us}`)
         }
       } else if (m[1] === 'dl') {
         lines.push('Date\tApp Name\tApp Apple Identifier\tDownload Type\tApp Version\tDevice\tPlatform Version\tSource Type\tPage Type\tPre-Order\tTerritory\tCounts')
@@ -354,8 +383,52 @@ async function fake(self: () => string) {
     if (p === '/token') {
       const form = new URLSearchParams(text)
       if (form.get('grant_type') === 'authorization_code' && form.get('code') !== 'good-code') { json(400, { error: 'invalid_grant', error_description: 'Bad code' }); return }
+      if (form.get('grant_type') === 'urn:ietf:params:oauth:grant-type:jwt-bearer') {
+        // A service account: the assertion must be signed by the key Google has for it, and ask for Analytics.
+        const [h, c, sig] = (form.get('assertion') ?? '').split('.')
+        const claims = JSON.parse(Buffer.from(c ?? '', 'base64url').toString('utf8') || '{}') as { iss?: string; scope?: string }
+        const ok = !!saPublicKey && !!sig && crypto.verify('RSA-SHA256', Buffer.from(`${h}.${c}`), saPublicKey, Buffer.from(sig, 'base64url'))
+        if (!ok || claims.iss !== 'dashboard@the-basic-sudoku.iam.gserviceaccount.com' || claims.scope !== 'https://www.googleapis.com/auth/analytics.readonly') {
+          json(400, { error: 'invalid_grant', error_description: 'Invalid JWT Signature.' }); return
+        }
+        json(200, { access_token: 'access-1', expires_in: 3600 }); return
+      }
       json(200, { access_token: 'access-1', expires_in: 3600, ...(form.get('grant_type') === 'authorization_code' ? { refresh_token: 'refresh-1' } : {}) })
       return
+    }
+
+    // ── Google Analytics (Firebase) ──
+    if (p.startsWith('/v1beta/')) {
+      if (req.headers.authorization !== 'Bearer access-1') { json(401, { error: { message: 'Request had invalid authentication credentials.' } }); return }
+      if (p === '/v1beta/accountSummaries') { json(200, { accountSummaries: [{ propertySummaries: [{ property: 'properties/555', displayName: 'the-basic-sudoku' }] }] }); return }
+      if (p === '/v1beta/properties/555/dataStreams') {
+        json(200, { dataStreams: [
+          { name: 'properties/555/dataStreams/901', displayName: 'Sudoku iOS', type: 'IOS_APP_DATA_STREAM', iosAppStreamData: { bundleId: 'com.example.sudoku' } },
+          { name: 'properties/555/dataStreams/902', displayName: 'Sudoku Android', type: 'ANDROID_APP_DATA_STREAM', androidAppStreamData: { packageName: 'org.other.sudoku' } },
+          { name: 'properties/555/dataStreams/903', displayName: 'Website', type: 'WEB_DATA_STREAM', webStreamData: { defaultUri: 'https://x' } },
+        ] })
+        return
+      }
+      if (p === '/v1beta/properties/555:runReport') {
+        gaCalls++
+        const b = JSON.parse(text) as { cohortSpec: { cohorts: { name: string; dateRange: { startDate: string } }[]; cohortsRange: { endOffset: number } }; dimensionFilter?: { filter: { fieldName: string; stringFilter: { value: string } } }; dateRanges?: unknown }
+        if (b.dateRanges) { json(400, { error: { message: 'dateRanges must be unspecified in a cohort request' } }); return }
+        const stream = b.dimensionFilter?.filter.fieldName === 'streamId' ? b.dimensionFilter.filter.stringFilter.value : 'all'
+        const yesterday = isoDaysAgo(1)
+        const rows: unknown[] = []
+        for (const c of b.cohortSpec.cohorts) {
+          for (let n = 0; n <= b.cohortSpec.cohortsRange.endOffset; n++) {
+            const on = new Date(Date.parse(`${c.dateRange.startDate}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10)
+            if (on > yesterday) break
+            const streams = stream === 'all' ? ['901', '902'] : [stream]
+            const active = streams.reduce((t, st) => t + gaActive(st, c.dateRange.startDate, n), 0)
+            const total = streams.reduce((t, st) => t + gaUsers(st, c.dateRange.startDate), 0)
+            rows.push({ dimensionValues: [{ value: c.name }, { value: String(n).padStart(4, '0') }], metricValues: [{ value: String(active) }, { value: String(total) }] })
+          }
+        }
+        json(200, { dimensionHeaders: [{ name: 'cohort' }, { name: 'cohortNthDay' }], rows })
+        return
+      }
     }
 
     // ── AdMob ──
@@ -549,6 +622,7 @@ async function main(): Promise<void> {
   const server = await boot({
     CACHE_DIR: dir, ASC_API: f.url, ITUNES_API: f.url, ADMOB_API: f.url, UNITY_ADS_API: f.url, GOOGLE_TOKEN_URL: `${f.url}/token`, FX_API: `${f.url}/fx`,
     APPLE_ADS_API: f.url, APPLE_ADS_TOKEN_URL: `${f.url}/apple-token`, META_GRAPH_API: f.url,
+    GA_DATA_API: f.url, GA_ADMIN_API: f.url,
     OPENWEATHER_API_KEY: 'x', OLLAMA_URL: 'http://127.0.0.1:9',
   }, port)
 
@@ -832,6 +906,93 @@ async function main(): Promise<void> {
     check('a version changing state is noticed on the next read and kept in its history',
       after.listing.next?.text === 'In review' && after.stateLog[0]?.version === '2.5' && after.stateLog[0].to === 'IN_REVIEW' && after.reviews.length === 3, JSON.stringify(after.stateLog))
 
+    }
+
+    console.log('\nRetention')
+    {
+    interface Pt { day: number; rate: number | null; kept: number; of: number }
+    interface Ret { source: string; from: string; to: string; users: number; points: Pt[]; prev: Pt[]; curve: Pt[]; rows: { date: string; users: number; days: (number | null)[] }[]; thin: boolean }
+    interface RDetail { retention: Ret | null; retentionOthers: string[] }
+    const dayAfter = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10)
+    const window = (to: string) => Array.from({ length: 30 }, (_, i) => dayAfter(to, -i))
+    const expect = (to: string, day: number, users: (d: string) => number, kept: (d: string, n: number) => number) => {
+      let k = 0, of = 0
+      for (const d of window(to)) { if (dayAfter(d, day) > to) continue; k += kept(d, day); of += users(d) }
+      return of ? k / of : null
+    }
+    const point = (r: Ret | null | undefined, day: number) => r?.points.find(x => x.day === day)?.rate ?? null
+
+    // Before Firebase: Apple's App Sessions files alone.
+    const zen0 = (await api<RDetail>('GET', '/api/app-store/apps/1000000001/detail')).data
+    const appleTo = isoDaysAgo(2)
+    const zen = APPS[0]!
+    const appleD1 = expect(appleTo, 1, d => cohortDevices(zen, d, 0), (d, n) => cohortDevices(zen, d, n))
+    const appleD7 = expect(appleTo, 7, d => cohortDevices(zen, d, 0), (d, n) => cohortDevices(zen, d, n))
+    check('without Firebase, retention comes from Apple\'s session files, the two territory rows added up',
+      zen0.retention?.source === 'apple' && zen0.retention.to === appleTo && near(point(zen0.retention, 1)!, appleD1!, 0.0005) && near(point(zen0.retention, 7)!, appleD7!, 0.0005),
+      `${JSON.stringify(zen0.retention?.points)} vs d1 ${appleD1} d7 ${appleD7}`)
+    check('a day too recent to measure is a blank, never a zero; the older players with no download date are left out',
+      zen0.retention?.rows[0]?.date === appleTo && zen0.retention.rows[0].days[0] === null && zen0.retention.rows[0].users === cohortDevices(zen, appleTo, 0)
+      && zen0.retention.rows[5]?.days[0] !== null && point(zen0.retention, 30) === null, JSON.stringify(zen0.retention?.rows.slice(0, 6)))
+    const garden = (await api<RDetail>('GET', '/api/app-store/apps/1000000002/detail')).data
+    check('each app gets its own curve, and an app that keeps fewer players shows it', !!garden.retention && point(garden.retention, 1)! < point(zen0.retention, 1)!, `${point(garden.retention, 1)} vs ${point(zen0.retention, 1)}`)
+
+    const bad = await api<{ error?: string }>('POST', '/api/app-store/analytics', { serviceAccount: '{ not json' })
+    check('a paste that is not the key file is refused with a sentence', bad.status === 400 && /JSON key file/.test(bad.data.error ?? ''), JSON.stringify(bad.data))
+    const pair = () => crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const real = pair(), other = pair()
+    saPublicKey = real.publicKey
+    const keyFile = (k: crypto.KeyObject) => JSON.stringify({ type: 'service_account', project_id: 'the-basic-sudoku', private_key_id: 'kid-1', client_email: 'dashboard@the-basic-sudoku.iam.gserviceaccount.com', private_key: k.export({ type: 'pkcs8', format: 'pem' }) })
+    const wrong = await api<{ error?: string }>('POST', '/api/app-store/analytics', { serviceAccount: keyFile(other.privateKey) })
+    check('a key Google does not know is refused before it is saved', wrong.status === 400 && /refused the service account/i.test(wrong.data.error ?? '') && !fs.existsSync(path.join(dir, 'analytics.json')), JSON.stringify(wrong.data))
+    interface AView { analytics: { connected: boolean; how: string; account: string; lastRun: { ok: boolean; detail: string } | null; syncing: boolean; streams: { key: string; platform: string; app: string | null }[] }; streamsFound?: number }
+    const ok = await api<AView>('POST', '/api/app-store/analytics', { serviceAccount: keyFile(real.privateKey) })
+    check('the service account connects, its app streams are listed (not the website), and both match Sudoku Zen by bundle id',
+      ok.status === 200 && ok.data.analytics.connected && ok.data.analytics.how === 'service' && ok.data.streamsFound === 2
+      && ok.data.analytics.streams.length === 2 && ok.data.analytics.streams.every(st => st.app === '1000000001'), JSON.stringify(ok.data.analytics ?? ok.data))
+    check('the key stays on the volume, readable by the server only, and never reaches the browser',
+      (fs.statSync(path.join(dir, 'analytics.json')).mode & 0o777) === 0o600 && !JSON.stringify((await api('GET', '/api/app-store')).data).includes('PRIVATE KEY'))
+    let av!: AView
+    await waitFor('the Firebase read', async () => { av = (await api<AView>('GET', '/api/app-store')).data; return !!av.analytics?.lastRun && !av.analytics.syncing })
+    check('the Firebase read succeeds, one stream at a time', av.analytics.lastRun?.ok === true && /Sudoku iOS: 90 install days/.test(av.analytics.lastRun.detail) && /Sudoku Android/.test(av.analytics.lastRun.detail), av.analytics.lastRun?.detail)
+
+    const gaTo = isoDaysAgo(1)
+    const both = (d: string) => gaUsers('901', d) + gaUsers('902', d)
+    const bothKept = (d: string, n: number) => gaActive('901', d, n) + gaActive('902', d, n)
+    const zen1 = (await api<RDetail>('GET', '/api/app-store/apps/1000000001/detail')).data
+    const gaD1 = expect(gaTo, 1, both, bothKept), gaD7 = expect(gaTo, 7, both, bothKept)
+    check('with Firebase, its numbers win: every player on both stores, day 1 and day 7 as Firebase counted them',
+      zen1.retention?.source === 'firebase' && zen1.retention.to === gaTo && near(point(zen1.retention, 1)!, gaD1!, 0.0005) && near(point(zen1.retention, 7)!, gaD7!, 0.0005),
+      `${JSON.stringify(zen1.retention?.points)} vs ${gaD1} ${gaD7}`)
+    check('…and Apple\'s figure is still offered beside it', zen1.retentionOthers.join() === 'apple')
+    check('the stretch before is there to compare with, and the curve runs to day 30', (zen1.retention?.prev.find(x => x.day === 1)?.rate ?? null) !== null && zen1.retention?.curve.length === 31)
+    const apple = (await api<{ retention: Ret }>('GET', '/api/app-store/retention?apps=1000000001&source=apple')).data.retention
+    check('asking for Apple\'s gives Apple\'s', apple.source === 'apple' && near(point(apple, 1)!, appleD1!, 0.0005))
+    type SumRow = { id: string; retention: { d1: number | null; d7: number | null; source: string } | null }
+    const rows = (await api<{ apps: SumRow[] }>('GET', '/api/app-store/summary')).data.apps
+    check('the summary row carries day 1 and day 7 from the best source', near(rows.find(r => r.id === '1000000001')?.retention?.d1 ?? -1, gaD1!, 0.0005) && rows.find(r => r.id === '1000000002')?.retention?.source === 'apple',
+      JSON.stringify(rows.map(r => [r.id, r.retention])))
+
+    const android = ok.data.analytics.streams.find(st => st.platform === 'android')!
+    await api('POST', '/api/app-store/analytics/link', { stream: android.key, app: '' })
+    const iosOnly = (await api<RDetail>('GET', '/api/app-store/apps/1000000001/detail')).data
+    check('a stream can be left out by hand, and the numbers follow', near(point(iosOnly.retention, 1)!, expect(gaTo, 1, d => gaUsers('901', d), (d, n) => gaActive('901', d, n))!, 0.0005),
+      JSON.stringify(iosOnly.retention?.points))
+    await api('POST', '/api/app-store/analytics/link', { stream: android.key, app: null })
+    const calls = gaCalls
+    await api('POST', '/api/app-store/sync')
+    await waitFor('the second Firebase read', async () => { const v = (await api<AView>('GET', '/api/app-store')).data; return gaCalls > calls && !v.analytics.syncing })
+    check('a later read asks only for the install days still filling in, not all ninety again', gaCalls - calls <= 2 * Math.ceil(31 / 10) + 2, `${gaCalls - calls} calls`)
+    const gone = await api<AView>('DELETE', '/api/app-store/analytics')
+    check('Firebase can be disconnected; Apple\'s figure takes over again', !gone.data.analytics.connected
+      && (await api<RDetail>('GET', '/api/app-store/apps/1000000001/detail')).data.retention?.source === 'apple')
+    const gs = await fetch(`${base}/api/app-store/analytics/oauth/start`, { redirect: 'manual' })
+    const gloc = new URL(gs.headers.get('location') ?? 'http://x')
+    check('the other way in is a Google sign-in for Analytics, read-only, back through the AdMob address',
+      gloc.searchParams.get('scope') === 'https://www.googleapis.com/auth/analytics.readonly' && /\/api\/app-store\/admob\/oauth\/callback$/.test(gloc.searchParams.get('redirect_uri') ?? ''))
+    const gback = await api<string>('GET', `/api/app-store/admob/oauth/callback?code=good-code&state=${gloc.searchParams.get('state')}`)
+    const gv = (await api<AView>('GET', '/api/app-store')).data
+    check('…and that callback connects Google Analytics, not AdMob', gback.status === 200 && /Google Analytics connected/.test(String(gback.data)) && gv.analytics.connected && gv.analytics.how === 'signin', String(gback.data).slice(0, 300))
     }
 
     console.log('\nWhat is kept')

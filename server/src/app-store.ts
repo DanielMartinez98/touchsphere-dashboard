@@ -400,6 +400,14 @@ export interface DayStats {
   installVersions?: Record<string, number>
   /** First-time downloads by where they came from ("App Store Downloads"): search, browse, another app, the web. */
   dlSources?:  Record<string, number>
+  /**
+   * The devices that opened the app this day, by the day it was downloaded
+   * onto them ("App Sessions", its App Download Date column, which Apple fills
+   * for downloads in the 30 days before). This day's entry under its own date
+   * is that day's new players; the same date's entry N days later is how many
+   * of them came back. retention.ts reads the curve out of it.
+   */
+  cohort?:     Record<string, number>
 }
 
 /** One country's share of a day's ledger. Short keys: there is one of these per app, day and country. */
@@ -571,10 +579,21 @@ const REPORTS: ReportSpec[] = [
   },
   {
     name: 'App Sessions',
-    fields: ['sessions', 'activeDevices'],
+    // 3: the App Download Date column is kept as well, for retention.
+    rev: 3,
+    fields: ['sessions', 'activeDevices', 'cohort'],
     apply: (d, row) => {
       if ('sessions' in row) d.sessions = (d.sessions ?? 0) + num(row['sessions'])
-      if ('unique devices' in row) d.activeDevices = (d.activeDevices ?? 0) + num(row['unique devices'])
+      if (!('unique devices' in row)) return
+      const n = num(row['unique devices'])
+      d.activeDevices = (d.activeDevices ?? 0) + n
+      const dl = isoDate(row['app download date'] ?? '')
+      const date = isoDate(row['date'] ?? '')
+      // A device on the same day under two rows (it updated mid-day) is counted twice; rare enough to accept.
+      if (n && dl && (!date || dl <= date)) {
+        const by = d.cohort ?? (d.cohort = {})
+        by[dl] = (by[dl] ?? 0) + n
+      }
     },
   },
   {

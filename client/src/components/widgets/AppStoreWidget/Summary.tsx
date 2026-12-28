@@ -232,6 +232,9 @@ export function Summary({ s, store, colors, onReport, onApp }: {
                   {([
                     a.perDownload !== null ? ['Per download', cash(a.perDownload)] : null,
                     a.adsPerSession !== null ? ['Ads a session', `about ${a.adsPerSession}`] : null,
+                    a.retention && a.retention.d1 !== null
+                      ? ['Come back', `${Math.round(a.retention.d1 * 100)}% day 1${a.retention.d7 !== null ? ` · ${Math.round(a.retention.d7 * 100)}% day 7` : ''}`]
+                      : null,
                     a.best ? ['Best day', `${cash(a.best.revenue)} · ${shortDay(a.best.date)}`] : null,
                     a.lifetime ? [`Since ${shortDay(a.lifetime.since)}`, `${cash(a.lifetime.revenue)} · ${compact(a.lifetime.downloads)} dl`] : ['So far', 'no figures yet'],
                   ].filter(Boolean) as [string, string][]).map(([k, v]) => (

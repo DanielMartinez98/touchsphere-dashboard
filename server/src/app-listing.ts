@@ -27,6 +27,7 @@ import {
   asc, jsonOf, errorOf, readStats, readPrefs, latestDay, addDays, afterSync,
   type AppStoreConfig, type AppInfo, type Resource,
 } from './app-store'
+import { retentionFor, retentionSources, type Retention, type RetentionSource } from './retention'
 
 /** ITUNES_API exists for tests only. */
 const LOOKUP = (process.env['ITUNES_API'] ?? '').trim() || 'https://itunes.apple.com'
@@ -429,6 +430,9 @@ export interface AppDetail {
   crashes:     { version: string; crashes: number; installs: number }[] | null
   problems:    string[]
   checkedAt:   string | null
+  /** Do people come back: the best source's numbers, plus which other source has some. */
+  retention:   Retention | null
+  retentionOthers: RetentionSource[]
 }
 
 export function appDetail(appId: string, days = 30): AppDetail | null {
@@ -488,6 +492,8 @@ export function appDetail(appId: string, days = 30): AppDetail | null {
     crashes: haveCrashes ? Object.entries(crashes).map(([version, n]) => ({ version, crashes: n, installs: installsBy[version] ?? 0 })).sort((a, b) => b.crashes - a.crashes).slice(0, 8) : null,
     problems: l.problems,
     checkedAt: l.checkedAt,
+    retention: retentionFor([appId], { days: Math.min(span, 90) }),
+    retentionOthers: retentionSources([appId]).slice(1),
   }
 }
 
