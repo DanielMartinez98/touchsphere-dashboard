@@ -96,9 +96,12 @@ export function useNudges({ voice, panelOpen, enabled }: {
   useEffect(() => {
     if (!enabled) return
     let reported = 0
+    const tz = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return undefined } })()
+    // The server's clock is UTC; quiet hours and "good morning" are ours.
+    void post('/api/nudges/activity', { touch: false, tz }).catch(() => {})
     const on = () => {
       touchedAt.current = Date.now()
-      if (Date.now() - reported > 60_000) { reported = Date.now(); void post('/api/nudges/activity').catch(() => {}) }
+      if (Date.now() - reported > 60_000) { reported = Date.now(); void post('/api/nudges/activity', { tz }).catch(() => {}) }
     }
     window.addEventListener('pointerdown', on, { passive: true })
     return () => window.removeEventListener('pointerdown', on)
@@ -130,7 +133,11 @@ export function useNudges({ voice, panelOpen, enabled }: {
       const n = pending
       if (Date.now() > n.expiresAt) { done(n, lastReason.current ? 'busy' : 'expired', lastReason.current || undefined); return }
       if (n.source === 'break' && focus.status === 'running') { done(n, 'dropped', 'the focus timer is running'); return }
-      const why = busyReason({ voiceBusy, panelOpen, overlayOpen, touchedAgoMs: Date.now() - touchedAt.current })
+      // "Try one now" is tapped from Settings, so the panel is open and the
+      // screen was just touched: waiting for a free moment meant it never came.
+      const why = n.source === 'test'
+        ? (voiceBusy ? 'already talking' : null)
+        : busyReason({ voiceBusy, panelOpen, overlayOpen, touchedAgoMs: Date.now() - touchedAt.current })
       lastReason.current = why ?? ''
       if (!why) { void say(n); return }
       // Never spoken over a busy screen; an urgent one becomes a quiet banner.

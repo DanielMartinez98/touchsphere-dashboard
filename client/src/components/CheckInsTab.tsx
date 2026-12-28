@@ -18,12 +18,14 @@ interface View {
   status: { ok: boolean; why: string }
   urgentStatus: { ok: boolean; why: string }
   there: { there: boolean; how: string }
+  timeZone?: string
+  localTime?: string
   log: LogEntry[]
 }
 
 const LEVELS: { id: Level; label: string; about: string }[] = [
   { id: 'off',       label: 'Off',       about: 'She only speaks when spoken to.' },
-  { id: 'important', label: 'Important', about: 'Welcome back with what is new, meeting heads-ups, Claude waiting on you.' },
+  { id: 'important', label: 'Important', about: 'Welcome back with what is new (in rest mode too), meeting heads-ups, Claude waiting on you.' },
   { id: 'helpful',   label: 'Helpful',   about: 'Also break suggestions, rain warnings, and "anything I can do?" when there is nothing to report.' },
 ]
 
@@ -115,6 +117,7 @@ export function CheckInsTab() {
           </p>
           {!view.status.ok && view.urgentStatus.ok && <Hint>Urgent ones (a meeting about to start) can still come through.</Hint>}
           <Hint>Presence: {view.there.how}.</Hint>
+          {view.timeZone && <Hint>Her clock: {view.localTime} ({view.timeZone.replace(/_/g, ' ')}), which is what quiet hours go by.</Hint>}
           <div className="flex flex-wrap gap-2">
             {s.snoozeUntil
               ? <button type="button" onClick={() => void snooze(0)} className="min-h-11 px-4 rounded-xl bg-white/10 text-white text-[14px] active:bg-white/20">Lift the snooze (until {time(Date.parse(s.snoozeUntil))})</button>
@@ -124,7 +127,7 @@ export function CheckInsTab() {
                   </button>
                 ))}
             <button type="button" disabled={trying} onClick={tryOne} className="min-h-11 px-4 rounded-xl bg-cyan-500/30 text-cyan-50 text-[14px] active:bg-cyan-500/45 disabled:opacity-50">
-              {trying ? 'Sent to the kiosk…' : 'Try one now'}
+              {trying ? 'Speaking on the kiosk…' : 'Try one now'}
             </button>
           </div>
           <Hint>Or say "not now", "be quiet for an hour" or "stop checking in".</Hint>

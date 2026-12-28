@@ -156,7 +156,7 @@ export function writeNudgeSettings(patch: Partial<NudgeSettings>): NudgeSettings
   writeAtomic(settingsFile(), next)
   console.log(`[nudges] settings: level=${next.level} quiet=${next.quietFrom}-${next.quietTo}${next.snoozeUntil ? ` snoozed until ${next.snoozeUntil}` : ''}`)
   // A level or snooze change can make the waiting check-in wrong.
-  if (pending && !gate(pending.urgency, Date.now()).ok) dropPending('settings changed')
+  if (pending && !gate(pending.urgency, Date.now(), readNudgeSettings(), pending.source).ok) dropPending('settings changed')
   broadcastView()
   return next
 }
@@ -169,10 +169,10 @@ export function snoozeNudges(minutes: number): NudgeSettings {
 
 // What survives a restart: when she last spoke, what she has already said,
 // and the log Settings shows. Small on purpose.
-interface RunState { lastSaidAt: number; said: Record<string, number>; log: NudgeLogEntry[]; arrivalDay: string }
+interface RunState { lastSaidAt: number; said: Record<string, number>; log: NudgeLogEntry[]; arrivalDay: string; tz: string }
 const DEDUPE_MS = 24 * 3600_000
 const LOG_MAX = 60
-let run: RunState = { lastSaidAt: 0, said: {}, log: [], arrivalDay: '' }
+let run: RunState = { lastSaidAt: 0, said: {}, log: [], arrivalDay: '', tz: '' }
 let loaded = false
 function loadRun(): void {
   if (loaded) return
@@ -184,6 +184,7 @@ function loadRun(): void {
       said: raw.said && typeof raw.said === 'object' ? raw.said : {},
       log: Array.isArray(raw.log) ? raw.log.slice(-LOG_MAX) : [],
       arrivalDay: typeof raw.arrivalDay === 'string' ? raw.arrivalDay : '',
+      tz: typeof raw.tz === 'string' && validTz(raw.tz) ? raw.tz : '',
     }
   } catch { /* first run */ }
 }
@@ -196,7 +197,35 @@ function saveRun(): void {
 
 // ── time helpers ────────────────────────────────────────────────────────────
 
-const minutesOfDay = (d: Date) => d.getHours() * 60 + d.getMinutes()
+// The server's clock is UTC in its container, but quiet hours, "good morning",
+// "today" and "at 3 PM" are the person's. Their time zone is the kiosk's: the
+// browser knows it and reports it (POST /api/nudges/activity {tz}), kept in the
+// run state so a restart remembers it. TZ in the env wins when set.
+function validTz(tz: string): boolean {
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true } catch { return false }
+}
+export function nudgeTimeZone(): string {
+  loadRun()
+  const env = process.env['TZ']
+  if (env && validTz(env)) return env
+  return run.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+}
+export function noteTimeZone(tz: unknown): void {
+  if (typeof tz !== 'string' || !tz || tz.length > 64 || !validTz(tz)) return
+  loadRun()
+  if (run.tz !== tz) { run.tz = tz; saveRun() }
+}
+/** The wall clock in the person's time zone. */
+export function localParts(d: Date = new Date()): { y: number; mo: number; day: number; h: number; m: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: nudgeTimeZone(), hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }).formatToParts(d)
+  const get = (t: string) => Number(parts.find(p => p.type === t)?.value ?? 0)
+  return { y: get('year'), mo: get('month'), day: get('day'), h: get('hour') % 24, m: get('minute') }
+}
+
+const minutesOfDay = (d: Date) => { const p = localParts(d); return p.h * 60 + p.m }
 const parseHHMM = (s: string) => { const [h, m] = s.split(':').map(Number); return (h ?? 0) * 60 + (m ?? 0) }
 
 export function inQuietHours(s: Pick<NudgeSettings, 'quietFrom' | 'quietTo'>, at = new Date()): boolean {
@@ -206,12 +235,12 @@ export function inQuietHours(s: Pick<NudgeSettings, 'quietFrom' | 'quietTo'>, at
 }
 
 function dayKey(d = new Date()): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const p = localParts(d)
+  return `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`
 }
 
 function clock(iso: string): string {
-  const d = new Date(iso)
-  const h = d.getHours(), m = d.getMinutes()
+  const { h, m } = localParts(new Date(iso))
   const h12 = h % 12 === 0 ? 12 : h % 12
   return m === 0 ? `${h12} ${h < 12 ? 'AM' : 'PM'}` : `${h12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
 }
@@ -236,7 +265,10 @@ function appMode(): 'work' | 'rest' | 'locked' {
 
 /** The last time the kiosk saw a touch, reported by it (no sensor needed). */
 let touchedAt = 0
-export function noteActivity(): void { touchedAt = Date.now() }
+export function noteActivity(touch = true, tz?: unknown): void {
+  if (touch) touchedAt = Date.now()
+  noteTimeZone(tz)
+}
 
 /** Is someone at the kiosk? The sensor when it is live, else a recent touch. */
 export function someoneThere(now = Date.now()): { there: boolean; how: string } {
@@ -246,14 +278,16 @@ export function someoneThere(now = Date.now()): { there: boolean; how: string } 
   return { there: false, how: 'no sensor reading and no recent touch' }
 }
 
-export function gate(urgency: NudgeUrgency, now = Date.now(), s = readNudgeSettings()): { ok: boolean; why: string } {
+export function gate(urgency: NudgeUrgency, now = Date.now(), s = readNudgeSettings(), source?: Nudge['source']): { ok: boolean; why: string } {
   loadRun()
   if (s.level === 'off') return { ok: false, why: 'Check-ins are off.' }
   if (s.snoozeUntil && Date.parse(s.snoozeUntil) > now) return { ok: false, why: `Snoozed until ${clock(s.snoozeUntil)}.` }
   if (inQuietHours(s, new Date(now))) return { ok: false, why: `Quiet hours (${s.quietFrom} to ${s.quietTo}).` }
   const mode = appMode()
   if (mode === 'locked') return { ok: false, why: 'The screen is locked.' }
-  if (mode === 'rest' && urgency !== 'urgent') return { ok: false, why: 'Rest mode: only urgent things.' }
+  // Rest mode keeps work things (breaks, Claude) quiet, but a welcome back is
+  // for whenever you sit down.
+  if (mode === 'rest' && urgency !== 'urgent' && source !== 'arrival') return { ok: false, why: 'Rest mode: only urgent things and the welcome back.' }
   if (kioskCount() === 0) return { ok: false, why: 'No kiosk is connected.' }
   const who = someoneThere(now)
   if (!who.there) return { ok: false, why: `Nobody there (${who.how}).` }
@@ -282,7 +316,7 @@ async function todaysEvents(): Promise<CalEvent[] | null> {
 
 interface TaskLite { done: boolean; due: string | null; mine?: boolean }
 async function myTaskCounts(): Promise<{ overdue: number; today: number } | null> {
-  const j = await localGet<{ tasks?: TaskLite[] }>('/api/notion/tasks', 15_000)
+  const j = await localGet<{ tasks?: TaskLite[] }>('/api/notion/tasks', 8000)
   if (!j?.tasks) return null
   const today = dayKey()
   const mine = j.tasks.filter(t => !t.done && t.mine !== false && t.due)
@@ -293,7 +327,7 @@ async function myTaskCounts(): Promise<{ overdue: number; today: number } | null
 }
 
 async function primaryUnread(): Promise<number | null> {
-  const j = await localGet<{ accounts?: { unread: number; error?: string }[] }>('/api/mail/unread', 15_000)
+  const j = await localGet<{ accounts?: { unread: number; error?: string }[] }>('/api/mail/unread', 8000)
   if (!j?.accounts || j.accounts.length === 0) return null
   return j.accounts.filter(a => !a.error).reduce((n, a) => n + (a.unread || 0), 0)
 }
@@ -337,9 +371,17 @@ export async function buildArrival(awayMin: number, s = readNudgeSettings(), now
   const morning = run.arrivalDay !== dayKey(now)
   const bits: string[] = []
   const why: string[] = [morning ? 'first time at the desk today' : `back after ${duration(awayMin)} away`]
+  // Asked all at once: one after the other, a slow Notion or Gmail made the
+  // welcome (and "Try one now") take most of a minute.
+  const [evP, taskP, mailP, rainP] = [
+    s.sources.calendar ? todaysEvents() : Promise.resolve(null),
+    s.sources.tasks ? myTaskCounts() : Promise.resolve(null),
+    s.sources.mail ? primaryUnread() : Promise.resolve(null),
+    s.level === 'helpful' && s.sources.weather ? rainSoon() : Promise.resolve(null),
+  ]
 
   if (s.sources.calendar) {
-    const ev = await todaysEvents()
+    const ev = await evP
     const upcoming = (ev ?? []).filter(e => !e.allDay && Date.parse(e.start) > now.getTime()).sort((a, b) => a.start.localeCompare(b.start))
     if (upcoming.length) {
       const first = upcoming[0]!
@@ -351,7 +393,7 @@ export async function buildArrival(awayMin: number, s = readNudgeSettings(), now
     }
   }
   if (s.sources.tasks) {
-    const t = await myTaskCounts()
+    const t = await taskP
     if (t && (t.overdue || t.today)) {
       const parts = [t.overdue ? `${plural(t.overdue, 'task')} overdue` : '', t.today ? `${t.today} due today` : ''].filter(Boolean)
       bits.push(`You have ${parts.join(' and ')}.`)
@@ -359,7 +401,7 @@ export async function buildArrival(awayMin: number, s = readNudgeSettings(), now
     }
   }
   if (s.sources.mail) {
-    const n = await primaryUnread()
+    const n = await mailP
     if (n && n > 0) { bits.push(`${plural(n, 'unread email')} in Primary.`); why.push(`${n} unread in Primary`) }
   }
   if (s.sources.claude) {
@@ -370,23 +412,23 @@ export async function buildArrival(awayMin: number, s = readNudgeSettings(), now
     }
   }
   if (s.level === 'helpful' && s.sources.weather) {
-    const r = await rainSoon()
+    const r = await rainP
     if (r) { bits.push(r.inMin < 45 ? 'Rain is coming soon, if you are heading out.' : `Rain is likely in about ${duration(Math.round(r.inMin / 15) * 15)}.`); why.push('rain likely within 3 h') }
   }
 
-  const hello = morning ? (now.getHours() < 12 ? 'Good morning.' : 'Hi.') : 'Welcome back.'
+  const hello = morning ? (localParts(now).h < 12 ? 'Good morning.' : (localParts(now).h >= 18 ? 'Good evening.' : 'Hi.')) : 'Welcome back.'
   if (bits.length === 0) {
     // Nothing to report: on the helpful level she still asks, once.
     if (s.level !== 'helpful') return null
     return make({
-      key: `arrival:${dayKey(now)}:${Math.floor(now.getHours() / 2)}`, source: 'arrival', urgency: 'normal',
+      key: `arrival:${dayKey(now)}:${Math.floor(localParts(now).h / 2)}`, source: 'arrival', urgency: 'normal',
       text: `${hello} Anything I can do for you?`, short: hello, why: why.join('; ') + '; nothing new to report',
       followUp: true, expiresAt: now.getTime() + 10 * 60_000,
     })
   }
   const shown = bits.slice(0, 4)
   return make({
-    key: `arrival:${dayKey(now)}:${now.getHours()}`, source: 'arrival', urgency: 'normal',
+    key: `arrival:${dayKey(now)}:${localParts(now).h}`, source: 'arrival', urgency: 'normal',
     text: `${hello} ${shown.join(' ')} Want me to go through any of it?`,
     short: `${hello} ${shown[0]}`,
     why: why.join('; '), followUp: true, expiresAt: now.getTime() + 10 * 60_000,
@@ -467,7 +509,7 @@ export function offer(n: Nudge, opts: { force?: boolean } = {}): boolean {
   loadRun()
   if (!opts.force) {
     if (run.said[n.key]) return false
-    const g = gate(n.urgency)
+    const g = gate(n.urgency, Date.now(), readNudgeSettings(), n.source)
     if (!g.ok) return false
     // An urgent one replaces a waiting ordinary one; otherwise first come.
     if (pending && !(n.urgency === 'urgent' && pending.urgency !== 'urgent')) return false
@@ -519,6 +561,8 @@ export function nudgesView() {
     status: gate('normal', Date.now(), s),
     urgentStatus: gate('urgent', Date.now(), s),
     there: someoneThere(),
+    timeZone: nudgeTimeZone(),
+    localTime: (() => { const p = localParts(); return `${String(p.h).padStart(2, '0')}:${String(p.m).padStart(2, '0')}` })(),
     log: [...run.log].reverse().slice(0, 30),
   }
 }
@@ -543,7 +587,15 @@ async function tick(): Promise<void> {
     currentNudge()
     const s = readNudgeSettings()
     if (!gate('urgent', Date.now(), s).ok) return
-    for (const n of await buildTick(s)) if (offer(n)) break
+    for (const n of await buildTick(s)) if (offer(n)) return
+    // The day's first welcome. It used to need the sensor to see you sit down,
+    // which never happens when you were already there (or the server had just
+    // restarted and had no "before" to compare with), so a whole day could pass
+    // without one.
+    if (run.arrivalDay !== dayKey() && !pending && someoneThere().there && gate('normal', Date.now(), s, 'arrival').ok) {
+      const n = await buildArrival(0, s)
+      if (n && offer(n)) { run.arrivalDay = dayKey(); saveRun() }
+    }
   } catch (err) {
     console.error('[nudges] tick failed:', err)
   } finally { ticking = false }
@@ -558,7 +610,7 @@ async function arrived(awayMs: number): Promise<void> {
   // Give the reader a moment: sitting down is not the same as settling in, and
   // a greeting the instant a chair moves is a jump scare.
   await new Promise(r => setTimeout(r, 8_000))
-  if (!someoneThere().there || !gate('normal').ok) return
+  if (!someoneThere().there || !gate('normal', Date.now(), s, 'arrival').ok) return
   const n = await buildArrival(awayMin, s)
   if (n && offer(n)) { run.arrivalDay = dayKey(); saveRun() }
 }
