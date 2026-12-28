@@ -445,6 +445,7 @@ async function fake(self: () => string) {
       if (req.headers.authorization !== 'Bearer meta-system-user-token-abcd') { json(400, { error: { message: 'Invalid OAuth access token - Cannot parse access token', type: 'OAuthException', code: 190 } }); return }
       const route = p.slice('/v26.0'.length)
       if (route === '/me/adaccounts') { json(200, { data: [{ account_id: '1049', id: 'act_1049', name: 'Dangood Games' }] }); return }
+      if (route === '/act_55555') { json(400, { error: { message: '(#200) Ad account owner has NOT grant ads_management or ads_read permission', type: 'OAuthException', code: 200, error_subcode: 1815694 } }); return }
       if (route === '/act_1049') { json(200, { name: 'Dangood Games', currency: 'MXN', timezone_name: 'America/Mexico_City', account_status: 1, id: 'act_1049' }); return }
       if (route === '/act_1049/campaigns') { json(200, { data: META.map(c => ({ id: c.id, name: c.name, effective_status: 'ACTIVE', objective: 'OUTCOME_APP_PROMOTION' })) }); return }
       if (route === '/act_1049/adsets') { json(200, { data: META.map(c => ({ campaign_id: c.id, promoted_object: { application_id: c.fbApp, ...(c.store ? { object_store_url: c.store } : {}) } })) }); return }
@@ -597,6 +598,9 @@ async function main(): Promise<void> {
 
     const badMeta = await api<{ error?: string }>('POST', '/api/app-store/meta-ads', { token: 'meta-wrong-token-0000000000' })
     check('a wrong Meta token is refused with a sentence', badMeta.status === 400 && /did not accept the token/i.test(badMeta.data.error ?? ''), JSON.stringify(badMeta.data))
+    const metaRefused = await api<{ error?: string }>('POST', '/api/app-store/meta-ads', { token: 'meta-system-user-token-abcd', adAccountId: 'act_55555' })
+    check('an ad account the token may not read is refused with Meta\'s own words and the accounts it can see',
+      metaRefused.status === 400 && /may not read that ad account/.test(metaRefused.data.error ?? '') && /NOT grant/.test(metaRefused.data.error ?? '') && /code 200\/1815694/.test(metaRefused.data.error ?? '') && /act_1049/.test(metaRefused.data.error ?? ''), JSON.stringify(metaRefused.data))
     const meta = await api<{ metaAds: { connected: boolean; adAccountId: string; adAccountName: string; currency: string; tokenTail: string } }>('POST', '/api/app-store/meta-ads', { token: 'meta-system-user-token-abcd', adAccountId: 'act_1049' })
     check('the right Meta token connects the ad account, and only its tail is sent back',
       meta.status === 200 && meta.data.metaAds.connected && meta.data.metaAds.adAccountId === '1049' && meta.data.metaAds.currency === 'MXN' && meta.data.metaAds.tokenTail === 'abcd' && !JSON.stringify(meta.data).includes('system-user-token'), JSON.stringify(meta.data).slice(0, 300))

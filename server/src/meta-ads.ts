@@ -103,10 +103,17 @@ export function accountIdOf(text: string): string {
 
 interface GraphError { error?: { message?: string; code?: number; error_subcode?: number; type?: string } }
 
+/** Meta's own sentence and codes, so a refusal can be told apart from the others like it. */
+function metaSays(e: GraphError['error'] | undefined): string {
+  if (!e?.message && e?.code == null) return ''
+  const codes = [e?.code, e?.error_subcode].filter(c => c != null).join('/')
+  return ` Meta said: "${(e?.message ?? '').slice(0, 300)}"${codes ? ` (code ${codes})` : ''}.`
+}
+
 function explain(status: number, e: GraphError['error'] | undefined): string {
   const code = e?.code
   if (code === 190) return 'Meta did not accept the token (it may have expired or been revoked). Make a system user token with ads_read in Business Settings and paste it again.'
-  if (code === 200 || code === 10 || code === 270) return 'This token may not read that ad account. In Business Settings → Users → System users, give the system user the ad account as an asset (View performance is enough).'
+  if (code === 200 || code === 10 || code === 270) return `This token may not read that ad account. In Business Settings, give the system user the ad account (Ad accounts → the account → Assign people, View performance is enough), check the account is owned by that business, and that the app is connected to it.${metaSays(e)}`
   if (code === 4 || code === 17 || code === 32 || code === 613 || code === 80000 || code === 80004) return 'Meta says too many requests for now; the next read will try again.'
   if (code === 100 && /act_/.test(e?.message ?? '')) return 'Meta has no ad account with that id, or this token cannot see it. The id is the number after act= in Ads Manager\'s address.'
   return `Meta: ${e?.message || `HTTP ${status}`}`
@@ -163,7 +170,17 @@ export async function setMetaAdsConfig(input: { token?: string; adAccountId?: st
   }
   const wanted = accountIdOf(input.adAccountId ?? '') || cur.adAccountId || accounts[0]?.id || ''
   if (!wanted) throw new Error('Signed in, but this token sees no ad account. Give the system user the ad account as an asset, or paste the account id (the number after act= in Ads Manager).')
-  const acct = await graph<{ name?: string; currency?: string; timezone_name?: string; account_status?: number }>(token, `/act_${wanted}`, { fields: 'name,currency,timezone_name,account_status' })
+  let acct: { name?: string; currency?: string; timezone_name?: string; account_status?: number }
+  try {
+    acct = await graph<typeof acct>(token, `/act_${wanted}`, { fields: 'name,currency,timezone_name,account_status' })
+  } catch (err) {
+    // Say which accounts the token CAN see: that is most of the diagnosis.
+    const seen = accounts.filter(a => a.id !== wanted)
+    const also = seen.length
+      ? ` This token can see: ${seen.slice(0, 5).map(a => `${a.name || 'unnamed'} (act_${a.id})`).join(', ')}.`
+      : accounts.length ? '' : ' This token sees no ad account at all, so the system user has none assigned yet.'
+    throw new Error(`${(err as Error).message}${also}`)
+  }
   const next: MetaAdsConfig = {
     token, adAccountId: wanted, adAccountName: acct.name || wanted,
     currency: acct.currency || 'USD', timezone: acct.timezone_name || '',
