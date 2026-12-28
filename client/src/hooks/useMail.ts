@@ -297,12 +297,18 @@ export function useMailbox(open: boolean) {
       // reader offering "Mark read" on the message you just opened is wrong.
       setBody(m.unread ? { ...m, unread: false } : m)
       if (m.unread) {
-        setMessages(prev => prev.map(x => (x.id === id ? { ...x, unread: false } : x)))
+        // The whole conversation goes read, as it does on Gmail's side (see
+        // setFlags on the server), so every row of it un-bolds together.
+        const inThread = (x: { id: string; threadId: string }) => x.id === id || (!!m.threadId && x.threadId === m.threadId)
+        setMessages(prev => prev.map(x => (inThread(x) ? { ...x, unread: false } : x)))
         setLabels(prev => prev.map(l => (m.labels.includes(l.id) ? { ...l, unread: Math.max(0, l.unread - 1) } : l)))
-        void fetch(`/api/mail/messages/${id}/flags`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ account, read: true }),
-        }).catch(() => { /* the next refresh tells the truth */ })
+        void postFlags(id, { account, read: true, threadId: m.threadId }).then(err => {
+          if (!err) return
+          // Gmail refused: say so and put the row back, rather than showing
+          // read here while the Gmail app still shows it unread.
+          setMessages(prev => prev.map(x => (x.id === id ? { ...x, unread: true } : x)))
+          setError(`Couldn't mark it read in Gmail: ${err}`)
+        })
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'could not open that message')
@@ -324,21 +330,25 @@ export function useMailbox(open: boolean) {
       ...(flags.read !== undefined ? { unread: !flags.read } : {}),
       ...(flags.starred !== undefined ? { starred: flags.starred } : {}),
     } : b))
-    try {
-      await fetch(`/api/mail/messages/${id}/flags`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ account, ...flags }),
-      })
-    } catch { /* optimistic; refresh corrects it */ }
-  }, [account])
+    const row = messages.find(m => m.id === id)
+    const err = await postFlags(id, { account, ...flags, threadId: row?.threadId })
+    if (err) {
+      setError(`Gmail didn't take that change: ${err}`)
+      refresh()
+    }
+  }, [account, messages, refresh])
 
   const markAllRead = useCallback(async () => {
     setMessages(prev => prev.map(m => ({ ...m, unread: false })))
     try {
-      await fetch('/api/mail/read-all', {
+      const r = await fetch('/api/mail/read-all', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ account, label }),
       })
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({})) as { error?: string }
+        setError(`Couldn't mark them read in Gmail: ${j.error || `HTTP ${r.status}`}`)
+      }
     } catch { /* refresh corrects it */ }
     refresh()
   }, [account, label, refresh])
@@ -354,6 +364,26 @@ export function useMailbox(open: boolean) {
     body, bodyLoading, openMessage, closeMessage,
     setFlag, markAllRead,
     reply, canSend,
+  }
+}
+
+/**
+ * POST a flag change; answers null when Gmail took it, else the reason. A 502
+ * from the server is not a rejected fetch, so without reading the status a
+ * refused change (an expired sign-in, a missing scope) looked like success
+ * here while Gmail still had the message unread.
+ */
+async function postFlags(id: string, body: { account: string; read?: boolean; starred?: boolean; threadId?: string }): Promise<string | null> {
+  try {
+    const r = await fetch(`/api/mail/messages/${encodeURIComponent(id)}/flags`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (r.ok) return null
+    const j = await r.json().catch(() => ({})) as { error?: string }
+    return j.error || `HTTP ${r.status}`
+  } catch (e) {
+    return e instanceof Error ? e.message : 'no connection to the dashboard'
   }
 }
 

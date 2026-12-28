@@ -664,28 +664,69 @@ export async function sendReply(email: string, id: string, text: string): Promis
   }
 }
 
-/** Read/unread and starred are both labels, so both are the same call. */
+/**
+ * Read is marked on the whole CONVERSATION, not on the one message.
+ *
+ * The list here is messages, but Gmail's own apps show conversations, and a
+ * conversation stays bold while any message in it still carries UNREAD. So
+ * removing UNREAD from the newest message alone left every thread with an
+ * earlier unread message (a reply chain, a second notice from the same
+ * sender) unread in the Gmail app, which read as "marking read does nothing".
+ * Gmail's own "mark as read" acts on the thread for the same reason.
+ *
+ * Unread and starred stay per message: Gmail marks a conversation unread by
+ * flagging its latest message, and stars a message, not a thread.
+ */
+async function threadOf(email: string, id: string): Promise<string> {
+  const m = await api<{ threadId?: string }>(email, `/messages/${encodeURIComponent(id)}?format=minimal`)
+  return m.threadId || ''
+}
+
+/** Remove UNREAD from every message of a thread; answers the ids it touched. */
+async function readThread(email: string, threadId: string): Promise<string[]> {
+  const t = await api<{ messages?: { id: string }[] }>(email, `/threads/${encodeURIComponent(threadId)}/modify`, {
+    method: 'POST',
+    body: JSON.stringify({ removeLabelIds: ['UNREAD'] }),
+  })
+  return (t.messages ?? []).map(m => m.id)
+}
+
+/** Read/unread and starred are both labels, so both are label calls. */
 export async function setFlags(
-  email: string, id: string, flags: { read?: boolean; starred?: boolean },
+  email: string, id: string, flags: { read?: boolean; starred?: boolean }, threadId?: string,
 ): Promise<void> {
   const add: string[] = []
   const remove: string[] = []
-  if (flags.read === true)  remove.push('UNREAD')
   if (flags.read === false) add.push('UNREAD')
   if (flags.starred === true)  add.push('STARRED')
   if (flags.starred === false) remove.push('STARRED')
-  if (!add.length && !remove.length) return
-  await api(email, `/messages/${encodeURIComponent(id)}/modify`, {
-    method: 'POST',
-    body: JSON.stringify({ addLabelIds: add, removeLabelIds: remove }),
-  })
+  let ids = [id]
+  if (flags.read === true) {
+    const tid = threadId || await threadOf(email, id)
+    if (tid) {
+      ids = await readThread(email, tid)
+      if (!ids.includes(id)) ids.push(id)
+    } else {
+      remove.push('UNREAD')
+    }
+  }
+  if (add.length || remove.length) {
+    await api(email, `/messages/${encodeURIComponent(id)}/modify`, {
+      method: 'POST',
+      body: JSON.stringify({ addLabelIds: add, removeLabelIds: remove }),
+    })
+  }
   // Every open screen — the kiosk, a phone — gets the same frame, so a message
   // read on one is not still bold on the other. The flags ride along so a
   // list can flip its row without a refetch; the counts refetch regardless.
-  broadcast('mail', { account: email, kind: 'flags', ids: [id], ...flags })
+  broadcast('mail', { account: email, kind: 'flags', ids, ...flags })
 }
 
-/** Mark every message a filter matches, for "mark all read" on a label. */
+/**
+ * Mark every message a filter matches, for "mark all read" on a label — and,
+ * as with one message, the rest of each one's conversation, or the Gmail app
+ * keeps those threads bold.
+ */
 export async function markAllRead(email: string, labelIds: string[]): Promise<number> {
   const { messages } = await listMessages(email, { labelIds, q: 'is:unread', limit: 50 })
   if (messages.length === 0) return 0
@@ -693,7 +734,16 @@ export async function markAllRead(email: string, labelIds: string[]): Promise<nu
     method: 'POST',
     body: JSON.stringify({ ids: messages.map(m => m.id), removeLabelIds: ['UNREAD'] }),
   })
-  broadcast('mail', { account: email, kind: 'flags', ids: messages.map(m => m.id), read: true })
+  const ids = new Set(messages.map(m => m.id))
+  const threads = [...new Set(messages.map(m => m.threadId).filter(Boolean))]
+  // A few at a time: Gmail counts per-user concurrency, and fifty at once is
+  // how a 429 happens. A thread that fails keeps its other messages unread,
+  // which the next refresh shows; it does not undo the batch above.
+  for (let i = 0; i < threads.length; i += 8) {
+    const done = await Promise.allSettled(threads.slice(i, i + 8).map(t => readThread(email, t)))
+    for (const r of done) if (r.status === 'fulfilled') r.value.forEach(x => ids.add(x))
+  }
+  broadcast('mail', { account: email, kind: 'flags', ids: [...ids], read: true })
   return messages.length
 }
 
