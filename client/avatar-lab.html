@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Avatar lab (dev only)</title>
+    <!-- Dev only: served by `npm run dev`, not a build input, so it never
+         reaches dist. See scripts/avatar-lab/README.md.
+         The two classes are the only Tailwind the Avatar's own root uses; the
+         lab does not load the app's stylesheet. -->
+    <style>
+      html, body { margin: 0; background: #808080; }
+      .absolute { position: absolute; }
+      .inset-0 { inset: 0; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/lab/avatarLab.tsx"></script>
+  </body>
+</html>

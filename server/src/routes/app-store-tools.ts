@@ -13,6 +13,7 @@ import { metaAdsConfigured } from '../meta-ads'
 import { buildReport, type Measures, type Report } from '../app-report'
 import { appSummary } from '../app-summary'
 import { appDetail } from '../app-listing'
+import { retentionFor } from '../retention'
 
 export const APP_STORE_TOOLS = [
   {
@@ -25,7 +26,7 @@ export const APP_STORE_TOOLS = [
         'one app or all, one country or all. Use for "how is Sudoku doing", "how many downloads did my apps get this week", ' +
         '"what did my apps earn last month", "how are the ads doing", "which countries download it most", ' +
         '"how did it do in Mexico", and with about="changes" for "what changed", "why did it drop", "anything I should know about my apps", ' +
-        '"am I on track this month", with about="spend" for "are my ads paying off", "what did I spend on Apple Ads or Meta", "what is my ROI", "what does an install cost", and with about="reviews" for "what are people saying about Sudoku", "what is its rating", "any new reviews", "is the update approved yet", "how many people uninstall it". The numbers run a day behind (Apple publishes each day the next morning), so "today" means yesterday.',
+        '"am I on track this month", with about="spend" for "are my ads paying off", "what did I spend on Apple Ads or Meta", "what is my ROI", "what does an install cost", and with about="reviews" for "what are people saying about Sudoku", "what is its rating", "any new reviews", "is the update approved yet", "how many people uninstall it", and with about="retention" for "do people keep playing Sudoku", "what is its day 1 retention", "how many come back after a week". The numbers run a day behind (Apple publishes each day the next morning), so "today" means yesterday.',
       parameters: {
         type: 'object',
         properties: {
@@ -38,8 +39,8 @@ export const APP_STORE_TOOLS = [
           to:      { type: 'string', description: 'Last day as YYYY-MM-DD.' },
           country: { type: 'string', description: 'A country name or two-letter code if they asked about one country; empty for all.' },
           about:   {
-            type: 'string', enum: ['overview', 'changes', 'ads', 'spend', 'countries', 'reviews'],
-            description: 'overview (the default): the figures. changes: what moved this week and why, anything that stopped reporting, and the month\'s pace. ads: what the ads inside the apps earned, by network. spend: what Apple Ads and Meta campaigns cost against what the apps earned (profit, ROI, cost per install, by campaign). countries: the top countries. reviews: the star rating, the newest reviews, which version is live and where the next one stands with App Review, and installs against uninstalls.',
+            type: 'string', enum: ['overview', 'changes', 'ads', 'spend', 'countries', 'reviews', 'retention'],
+            description: 'overview (the default): the figures. changes: what moved this week and why, anything that stopped reporting, and the month\'s pace. ads: what the ads inside the apps earned, by network. spend: what Apple Ads and Meta campaigns cost against what the apps earned (profit, ROI, cost per install, by campaign). countries: the top countries. reviews: the star rating, the newest reviews, which version is live and where the next one stands with App Review, and installs against uninstalls. retention: how many players came back 1, 7 and 30 days after installing, from Firebase or the App Store.',
           },
         },
       },
@@ -125,6 +126,23 @@ function changes(): string {
 }
 
 /** The store page of each app in words: stars, the version, the newest reviews, uninstalls. */
+function retention(list: { id: string; name: string }[]): string {
+  const lines: string[] = []
+  const pct = (r: number | null) => (r === null ? null : `${Math.round(r * 100)}%`)
+  for (const { id, name } of list.slice(0, 6)) {
+    const r = retentionFor([id])
+    if (!r) { lines.push(`${name}: no retention figures yet (connect Firebase in Settings → App Store, or wait for Apple's session files).`); continue }
+    const parts = r.points.filter(p => p.rate !== null && [1, 7, 30].includes(p.day))
+      .map(p => `day ${p.day} ${pct(p.rate)} (${p.kept.toLocaleString('en-US')} of ${p.of.toLocaleString('en-US')})`)
+    const prev1 = r.prev.find(p => p.day === 1)
+    const now1 = r.points.find(p => p.day === 1)
+    const trend = prev1?.rate != null && now1?.rate != null && Math.abs(now1.rate - prev1.rate) >= 0.03
+      ? ` Day 1 was ${pct(prev1.rate)} for the installs the 30 days before.` : ''
+    lines.push(`${name}, players who installed ${r.from} to ${r.to}, from ${r.label}: ${parts.join(', ') || 'too new to say yet'}.${trend}${r.thin ? ' Few players, so these can swing by luck.' : ''}`)
+  }
+  return lines.join('\n') || 'No app to report on.'
+}
+
 function reviews(ids: string[]): string {
   const lines: string[] = []
   const one = ids.length === 1
@@ -214,6 +232,7 @@ export function runAppStoreTool(name: string, args: Record<string, unknown>): st
   const cash = (v: number) => `${v.toFixed(2)} ${report.currency}`
   const lines: string[] = []
   if (about === 'reviews') return reviews(apps.map(a => a.id))
+  if (about === 'retention') return retention(apps.map(a => ({ id: a.id, name: a.name })))
   if (about === 'ads') {
     if (report.ads.byNetwork.length === 0) lines.push('No ads were shown in that stretch, or no ad network is connected.')
     for (const s of report.ads.byNetwork) {

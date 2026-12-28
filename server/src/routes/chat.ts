@@ -37,6 +37,8 @@ import { IMAGE_TOOLS, imagePromptGuidance, runImageTool } from './image-tools'
 import { PLEX_TOOLS, runPlexTool } from './plex-tools'
 import { APP_STORE_TOOLS, runAppStoreTool } from './app-store-tools'
 import { CLAUDE_TOOLS, runClaudeTool } from './claude-tools'
+import { NUDGE_TOOLS, runNudgeTool } from './nudge-tools'
+import { nudgesForPrompt } from '../nudges'
 import { addMemory, formatForPrompt as formatMemoryForPrompt } from '../memory'
 import { presenceForPrompt } from '../presence'
 import {
@@ -133,8 +135,8 @@ const ASSISTANT_CORE = (
   "BODY LANGUAGE: you have an animated on-screen body and face. You may embed hidden stage cues in square brackets, " +
   "placed at the exact point in the sentence where the action should happen \u2014 they are invisible and silent, the system " +
   "strips them before display and speech and performs them instead. " +
-  "Gestures: [wave] [nod] [shake] [bow] [cheer] [think] [jump] [peace] [pose] [show] [shoot]. " +
-  "Faces: [happy] [excited] [shy] [wink] [sad] [angry] [surprised] [calm] [shocked]. " +
+  "Gestures: [wave] [nod] [shake] [bow] [cheer] [think] [jump] [peace] [pose] [show] [shoot] [leek]. " +
+  "Faces: [happy] [excited] [shy] [wink] [sad] [angry] [surprised] [calm] [shocked] [love] [smug] [dizzy]. " +
   "Use 0-2 cues per reply, only where they feel natural \u2014 a [wave] on a greeting, a [think] before a tricky answer, " +
   "a [cheer] for good news. Only these exact words in brackets; never invent new ones, never mention the cues aloud. " +
   "Never put a TOOL NAME in brackets, braces or code: that is not a tool call, it does nothing at all — " +
@@ -330,6 +332,7 @@ export function assistantSystemPrompt(): string {
   const memoryBlock = formatMemoryForPrompt()
   return buildSystemPrompt(getSelectedProfile())
     + presenceForPrompt()
+    + nudgesForPrompt()
     + (memoryBlock ? `\n${memoryBlock}` : '')
 }
 
@@ -558,7 +561,7 @@ const TURN_CONTROL_TOOLS = [
 // a picture machine is configured — unlike TTS there is no fallback renderer, so
 // a model that can see the tool would promise a picture no configured box can
 // draw. Per request, because that machine can be picked in Settings after boot.
-const STATIC_TOOLS = [...DASHBOARD_TOOLS, ...BROWSE_TOOLS, ...GUIDE_VIEW_TOOLS, ...PLEX_TOOLS, ...APP_STORE_TOOLS, ...CLAUDE_TOOLS, ...TURN_CONTROL_TOOLS, ...WEB_TOOLS]
+const STATIC_TOOLS = [...DASHBOARD_TOOLS, ...BROWSE_TOOLS, ...GUIDE_VIEW_TOOLS, ...PLEX_TOOLS, ...APP_STORE_TOOLS, ...CLAUDE_TOOLS, ...NUDGE_TOOLS, ...TURN_CONTROL_TOOLS, ...WEB_TOOLS]
 function toolsNow(): (typeof STATIC_TOOLS[number] | typeof IMAGE_TOOLS[number])[] {
   return imagesEnabled() ? [...STATIC_TOOLS, ...IMAGE_TOOLS] : STATIC_TOOLS
 }
@@ -638,6 +641,8 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
   if (appStore !== null) return appStore
   const claude = await runClaudeTool(name, args)
   if (claude !== null) return claude
+  const nudge = runNudgeTool(name, args)
+  if (nudge !== null) return nudge
   const dashboard = await runDashboardTool(name, args)
   if (dashboard !== null) return dashboard
   return `Unknown tool: ${name}`
@@ -946,7 +951,7 @@ router.post('/', async (req: Request, res: Response) => {
   // Whether they are at the desk right now, from the sensor on the Pi — one
   // line, per request, since it changes between one question and the next.
   const systemContent =
-    basePrompt + presenceForPrompt() + (memoryBlock ? `\n${memoryBlock}` : '') + (carry ? `\n${carry.note}` : '')
+    basePrompt + presenceForPrompt() + nudgesForPrompt() + (memoryBlock ? `\n${memoryBlock}` : '') + (carry ? `\n${carry.note}` : '')
   const messages: ChatMessage[] = [
     { role: 'system', content: systemContent },
     ...(carry?.turns ?? []),

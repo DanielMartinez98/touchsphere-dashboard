@@ -12,6 +12,7 @@
 //   versions   each version's state in words, and what changed lately
 //   reviews    the stars, Apple's own summary when it wrote one, then the
 //              reviews themselves, low ones and unanswered ones a chip away
+//   come back  retention: day 1, 7 and 30, the curve, a row per install day
 //   kept       installs against uninstalls on the devices that share analytics
 //   found      first downloads by where they came from
 //   crashes    by version
@@ -23,6 +24,7 @@ import { useMemo, useState } from 'react'
 import { ArrowLeft, BarChart3, CornerDownRight, Star } from 'lucide-react'
 import { useAppDetail, type AppDetail, type AppReview, type ListingBrief, type SummaryApp, type VersionTone } from '../../../hooks/useAppStore'
 import { Chip, LineChart, SectionCard, ShareBar } from './parts'
+import { RetentionCard } from './RetentionCard'
 import { ago, change, compact, countryName, money, prettyDay, revenueOf, shortDay } from './format'
 
 const STAR = '#f5b83d'
@@ -251,6 +253,7 @@ export function AppPage({ app, color, currency, days, onBack, onReport }: {
   const c = change(revenueOf(app.week), revenueOf(app.weekPrev))
   const cd = change(app.week.downloads, app.weekPrev.downloads)
   const missing = useMemo(() => !d ? [] : [
+    d.retention ? null : 'who comes back (or connect Firebase in Settings → App Store)',
     d.installs ? null : 'installs and uninstalls',
     d.sources ? null : 'where downloads came from',
     d.crashes ? null : 'crashes by version',
@@ -313,6 +316,7 @@ export function AppPage({ app, color, currency, days, onBack, onReport }: {
             <Reviews d={d} />
           </div>
           <div className="space-y-3 min-w-0">
+            {d.retention && <RetentionCard appId={d.id} main={d.retention} others={d.retentionOthers ?? []} color={color} days={Math.min(days, 90)} />}
             <Kept d={d} />
             {d.sources && d.sources.length > 0 && (
               <SectionCard title="Where downloads came from" note="First-time downloads over the last 30 days, by where the person was when they tapped Get.">

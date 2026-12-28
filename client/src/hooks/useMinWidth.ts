@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
 
-/** True from `px` wide up, following resizes and rotation. */
-export function useMinWidth(px: number): boolean {
-  const query = `(min-width: ${px}px)`
+/** True while a media query matches, following resizes and rotation. */
+export function useMedia(query: string): boolean {
   const [on, setOn] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches)
   useEffect(() => {
     const m = window.matchMedia(query)
@@ -12,4 +11,9 @@ export function useMinWidth(px: number): boolean {
     return () => m.removeEventListener('change', change)
   }, [query])
   return on
+}
+
+/** True from `px` wide up, following resizes and rotation. */
+export function useMinWidth(px: number): boolean {
+  return useMedia(`(min-width: ${px}px)`)
 }

@@ -38,7 +38,7 @@ import { scrollToInPanel } from './util'
 
 // ── the pill ────────────────────────────────────────────────────────────────
 
-const PILL_LINE = 'text-[14px] leading-snug text-right [overflow-wrap:anywhere]'
+const PILL_LINE = 'text-[14px] leading-snug text-left [overflow-wrap:anywhere]'
 
 /** Open project threads, one dim line under whatever else the pill says. */
 function ThreadsLine({ view }: { view: AgentsView }) {
@@ -58,8 +58,8 @@ function PillBody({ view, now }: { view: AgentsView; now: number }) {
       <>
         <span className="self-stretch -mx-1 rounded-xl px-3 py-1.5 text-black flex items-baseline justify-between gap-2 agents-needs"
               style={{ background: AGENTS_ACCENT }}>
-          <span className="text-[14px] font-semibold opacity-70 tabular-nums">{waited === 'just now' ? 'now' : waited}</span>
           <span className="font-bold text-[17px] leading-tight">{waiting.length} need{waiting.length === 1 ? 's' : ''} you</span>
+          <span className="text-[14px] font-semibold opacity-70 tabular-nums">{waited === 'just now' ? 'now' : waited}</span>
         </span>
         <span className={`${PILL_LINE} text-white/90 font-medium line-clamp-2`}>{shortName(s)}</span>
         <span className={`${PILL_LINE} text-white/70 line-clamp-2`}>{wantLine(s)}</span>
@@ -72,7 +72,7 @@ function PillBody({ view, now }: { view: AgentsView; now: number }) {
     const u = unseen[0]
     return (
       <>
-        <span className="text-[17px] font-bold leading-tight text-right" style={{ color: u.state === 'done' ? YOUR_TURN : FAILED }}>
+        <span className="text-[17px] font-bold leading-tight text-left" style={{ color: u.state === 'done' ? YOUR_TURN : FAILED }}>
           {u.state === 'done' ? 'Claude answered' : 'A chat failed'}
         </span>
         <span className={`${PILL_LINE} text-white/75 line-clamp-2`}>
@@ -133,17 +133,16 @@ function PillBody({ view, now }: { view: AgentsView; now: number }) {
       </>
     )
   }
-  return <span className="text-[15px] text-ink-dim leading-tight text-right">{view.seen || view.machines.length ? 'All quiet' : 'Not set up yet'}</span>
+  return <span className="text-[15px] text-ink-dim leading-tight text-left">{view.seen || view.machines.length ? 'All quiet' : 'Not set up yet'}</span>
 }
 
 export function AgentsCollapsed({ agents }: { agents: AgentsState }) {
   const { view, offline, now } = agents
   return (
     <>
-      <span className="text-[14px] font-medium uppercase tracking-[0.14em]" style={{ color: `${AGENTS_ACCENT}cc` }}>Claude</span>
       {offline
         // Also once it HAS loaded: what it last said is not what is true now.
-        ? <span className="text-[15px] text-ink-dim leading-tight text-right">Server offline</span>
+        ? <span className="text-[15px] text-ink-dim leading-tight text-left">Server offline</span>
         : view
           ? <PillBody view={view} now={now} />
           : <span className="w-4 h-4 rounded-full border-2 border-white/20 animate-spin" style={{ borderTopColor: AGENTS_ACCENT }} />}

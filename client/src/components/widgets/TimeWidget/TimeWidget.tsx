@@ -35,24 +35,27 @@ function WeatherLine({ justify }: { justify: string }) {
         <img src={ICON_URL(weather.icon)} alt="" className="w-7 h-7 -my-1.5 shrink-0" onError={() => setIconError(true)} />
       )}
       <span className="text-sm font-semibold tabular-nums text-white">{Math.round(weather.temp)}°</span>
-      <span className="text-[13px] text-ink-dim capitalize truncate">{weather.description}</span>
+      <span className="text-[14px] text-ink-dim capitalize truncate">{weather.description}</span>
     </span>
   )
 }
 import { formatRemaining, formatClock, type TimersApi } from '../../../hooks/useTimers'
 import { formatStopwatch, type StopwatchApi } from '../../../hooks/useStopwatch'
 
-export function TimeCollapsed({ timers, stopwatch, align = 'end' }: {
+export function TimeCollapsed({ timers, stopwatch, align = 'end', big = false }: {
   timers?: TimersApi
   stopwatch?: StopwatchApi
-  /** 'end' for a right-hand corner, 'center' for the top-centre hub it lives in now. */
-  align?: 'end' | 'center'
+  /** 'end' for a right-hand corner, 'center' for the hub's capsule on a
+   *  computer, 'start' for the full-width header on a portrait screen. */
+  align?: 'end' | 'center' | 'start'
+  /** The header's clock: large enough to read from across the room. */
+  big?: boolean
 }) {
-  const justify = align === 'center' ? 'justify-center' : 'justify-end'
+  const justify = align === 'center' ? 'justify-center' : align === 'start' ? 'justify-start' : 'justify-end'
   const now = useClock()
   const { events, error } = useCalendar()
 
-  const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const time = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
   const date = now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
 
   const upcoming = events.filter(e => new Date(e.end) > now)
@@ -72,23 +75,37 @@ export function TimeCollapsed({ timers, stopwatch, align = 'end' }: {
 
   return (
     <>
-      <span className="text-3xl font-bold font-display tracking-tight tabular-nums text-white">{time}</span>
-      <span className="text-sm text-ink-mid">{date}</span>
-      <WeatherLine justify={justify} />
+      {big ? (
+        <>
+          <span className="text-[58px] font-bold font-display tracking-tight tabular-nums text-white leading-[0.95]">{time}</span>
+          <span className="flex items-center gap-2 w-full mt-1">
+            <span className="text-[16px] text-white/75 shrink-0">{date}</span>
+            <WeatherLine justify="justify-start" />
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="text-3xl font-bold font-display tracking-tight tabular-nums text-white">{time}</span>
+          <span className="text-sm text-ink-mid">{date}</span>
+          <WeatherLine justify={justify} />
+        </>
+      )}
 
       {/* The agenda line. Deliberately one line and truncated — the pill is a
           glance, and the full day is one tap away in the Calendar tab. */}
       <span className={`mt-1 flex items-center gap-1.5 w-full ${justify}`}>
         <CalendarDays size={15} className="text-yellow-300/80 shrink-0" />
         {error ? (
-          <span className="text-[13px] text-red-400">Calendar unavailable</span>
+          <span className="text-[14px] text-red-400">Calendar unavailable</span>
         ) : next ? (
-          <span className={`text-[13px] text-cyan-300 font-semibold truncate ${align === 'center' ? 'text-center' : 'text-right'}`}>
-            {new Date(next.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          <span className={`text-[14px] text-cyan-300 font-semibold truncate ${align === 'center' ? 'text-center' : align === 'start' ? 'text-left' : 'text-right'}`}>
+            {/* numeric, not 2-digit: "1:00 PM", as the phone's Today card and
+                every calendar write it, rather than "01:00 PM". */}
+            {next.allDay ? 'All day' : new Date(next.start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
             {' · '}{next.title}
           </span>
         ) : (
-          <span className="text-[13px] text-ink-dim">Nothing left today</span>
+          <span className="text-[14px] text-ink-dim">Nothing left today</span>
         )}
       </span>
 

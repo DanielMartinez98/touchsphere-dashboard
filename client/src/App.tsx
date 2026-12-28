@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react'
+import { Asterisk, Brush, ChartColumn, Clapperboard, ClipboardCheck, ListChecks, Mail } from 'lucide-react'
 import Widget from './components/widgets/Widget'
 import ParticleSphere from './components/ParticleSphere/ParticleSphere'
 import TimeExpanded from './components/widgets/TimeWidget/TimeExpanded'
-import { PlexCollapsed, usePlexSummary } from './components/widgets/PlexWidget/PlexWidget'
-import { Companion } from './components/Companion'
+import { PlexBadge, PlexCollapsed, usePlexSummary } from './components/widgets/PlexWidget/PlexWidget'
+import { Companion, type CornerTile } from './components/Companion'
 import { useClientRole } from './hooks/useClientRole'
 import { usePresence } from './hooks/usePresence'
 import PlexExpanded from './components/widgets/PlexWidget/PlexExpanded'
@@ -29,6 +30,8 @@ import { useServerEvent } from './hooks/useServerEvents'
 import { useNotion } from './hooks/useNotion'
 import { useAppMode } from './hooks/useAppMode'
 import { useVoice } from './hooks/useVoice'
+import { useNudges } from './hooks/useNudges'
+import { NudgeBanner } from './components/NudgeBanner'
 import { useWakeWord } from './hooks/useWakeWord'
 import { useTimers } from './hooks/useTimers'
 import { useStopwatch } from './hooks/useStopwatch'
@@ -37,7 +40,7 @@ import { LockScreen } from './components/LockScreen'
 import { SettingsPanel } from './components/SettingsPanel'
 import { FocusTimer } from './components/FocusTimer'
 import { useFocusTimer, isResting } from './hooks/useFocusTimer'
-import { MicMuteButton } from './components/MicMuteButton'
+import { HomeDock } from './components/HomeDock'
 import { VoiceInterface } from './components/VoiceInterface'
 import { BedtimeBanner } from './components/BedtimeBanner'
 import { TimersOverlay } from './components/TimersOverlay'
@@ -50,7 +53,7 @@ import { onDrawPanelRequest } from './hooks/useImagePrompt'
 import { useImages, type Orientation } from './hooks/useImages'
 import { useAutoMode } from './hooks/useAutoSchedule'
 import { useMuted } from './hooks/useMuted'
-import { useAvatarEnabled, useAvatarRuntime, useAvatarFraming, useAvatarModelOverride, setAvatarRuntime, setAvatarFps, loadAvatarFramingFromServer } from './hooks/useAvatar'
+import { useAvatarEnabled, useAvatarRuntime, useAvatarFraming, useAvatarModelOverride, setAvatarRuntime, noteAvatarFps, useAvatarQuality, loadAvatarFramingFromServer } from './hooks/useAvatar'
 import { loadAssistantFromServer, useAssistant, getAvatarModel } from './config/assistant'
 import { loadVoicePitchFromServer } from './hooks/useVoicePitch'
 import { playStartupSound } from './utils/sound'
@@ -168,6 +171,7 @@ function App() {
   // Framing is keyed by MODEL, not assistant: it describes how that particular
   // model sits in frame, so two assistants wearing the same face share it.
   const avatarFraming = useAvatarFraming(avatarModel.id)
+  const avatarQuality = useAvatarQuality()
   const showAvatar    = avatarEnabled && avatarSpec.kind !== 'sphere'
   const timers = useTimers()
   const stopwatch = useStopwatch()
@@ -266,6 +270,10 @@ function App() {
     if (mode !== 'work' && open === 'apps')    setOpen(null)
   }, [mode])
 
+  // Check-ins: the assistant speaking first. The server proposes; this
+  // decides when, from what only the kiosk can see (is the screen in use).
+  const nudges = useNudges({ voice, panelOpen: open !== null, enabled: !companion && mode !== 'locked' })
+
   const isRest = mode === 'rest' || mode === 'locked'
   // The work/rest timer under the sphere turns the backdrop green from the
   // alarm that ends a work round until the rest after it is over.
@@ -295,6 +303,40 @@ function App() {
     if (voice.isListening) voice.stopListening()
     else voice.startListening()
   }
+
+  // What each corner says when collapsed. Built once and shown twice: in the
+  // corner pills on the wall, and as the tiles on the phone's home screen, so
+  // the phone answers "how is it going" in exactly the wall's words.
+  const mailPill  = <MailCollapsed counts={mail.counts} total={mail.total} enabled={mail.enabled} />
+  const plexPill  = <PlexCollapsed status={plexStatus} summary={plexSummary} />
+  const plexBadge = <PlexBadge summary={plexSummary} />
+  const appsPill  = <AppStoreCollapsed view={appStore.view} error={appStore.error} />
+  const drawPill  = (
+    <ImageCollapsed
+      images={images}
+      enabled={imagesEnabled}
+      busy={imageBusy}
+      queued={Math.max(0, imageQueue.length - 1)}
+      etaMs={imageEtaMs}
+      elapsedMs={imageElapsedMs}
+    />
+  )
+  const drawBadge = images.length > 0 ? <span className="text-[14px] text-ink-dim tabular-nums">{images.length}</span> : undefined
+  const tasksPill = <NotionCollapsed tasks={notionTasks} boards={notionBoards} loading={notionLoading} error={notionError} errorKind={notionErrorKind} />
+  const listPill  = <MediaCollapsed nextItem={nextItem} guide={nextItem ? guides[nextItem.id] : undefined} />
+  const ICON = { size: 20, strokeWidth: 2.25 }
+  const tiles: CornerTile[] = mode === 'work'
+    ? [
+        { id: 'mail',   title: 'Mail',    icon: <Mail {...ICON} />,           accent: ACCENT.mail,   body: mailPill },
+        { id: 'notion', title: 'Tasks',   icon: <ClipboardCheck {...ICON} />, accent: ACCENT.notion, body: tasksPill },
+        { id: 'apps',   title: 'Apps',    icon: <ChartColumn {...ICON} />,    accent: ACCENT.apps,   body: appsPill },
+      ]
+    : [
+        { id: 'plex',   title: 'Plex',    icon: <Clapperboard {...ICON} />,   accent: ACCENT.plex,   body: plexPill, badge: plexBadge },
+        { id: 'images', title: 'Draw',    icon: <Brush {...ICON} />,          accent: ACCENT.images, body: drawPill, badge: drawBadge },
+        // Last, so it gets the full-width row: a poster and a title need it.
+        { id: 'media',  title: 'Up next', icon: <ListChecks {...ICON} />,     accent: ACCENT.media,  body: listPill },
+      ]
 
   return (
     // h-dvh, not h-screen: on iOS Safari 100vh counts the URL bar as visible
@@ -347,11 +389,12 @@ function App() {
               zoom={avatarFraming.zoom}
               offsetY={avatarFraming.offsetY}
               onStatus={setAvatarRuntime}
-              onFps={setAvatarFps}
+              onFps={noteAvatarFps}
             />
           ) : (
             <Avatar
-              key={avatarSpec.model}
+              key={`${avatarSpec.model}:${avatarQuality}`}
+              quality={avatarQuality}
               mode={mode}
               voiceListening={voice.isListening}
               voiceSpeaking={voice.isSpeaking}
@@ -362,7 +405,7 @@ function App() {
               zoom={avatarFraming.zoom}
               offsetY={avatarFraming.offsetY}
               onStatus={setAvatarRuntime}
-              onFps={setAvatarFps}
+              onFps={noteAvatarFps}
             />
           )}
         </Suspense>
@@ -404,18 +447,23 @@ function App() {
           pill={!companion}
           position="top-left"
           accent={ACCENT.mail}
+          title="Mail"
+          icon={<Mail size={20} strokeWidth={2.25} />}
           isOpen={open === 'mail'}
           onToggle={() => toggle('mail')}
-          collapsed={<MailCollapsed counts={mail.counts} total={mail.total} enabled={mail.enabled} />}
+          collapsed={mailPill}
           expanded={<MailExpanded open={open === 'mail'} />}
         />
       ) : (<Widget
           pill={!companion}
           position="top-left"
           accent={ACCENT.plex}
+          title="Plex"
+          icon={<Clapperboard size={20} strokeWidth={2.25} />}
+          badge={plexBadge}
           isOpen={open === 'plex'}
           onToggle={() => toggle('plex')}
-          collapsed={<PlexCollapsed status={plexStatus} summary={plexSummary} />}
+          collapsed={plexPill}
           expanded={<PlexExpanded status={plexStatus} />}
         />)}
 
@@ -441,6 +489,8 @@ function App() {
         pill={!companion}
         position="top-right"
         accent={ACCENT.agents}
+        title="Claude"
+        icon={<Asterisk size={20} strokeWidth={2.25} />}
         isOpen={open === 'agents'}
         onToggle={() => toggle('agents')}
         collapsed={<AgentsCollapsed agents={agents} />}
@@ -457,9 +507,11 @@ function App() {
           pill={!companion}
           position="bottom-left"
           accent={ACCENT.apps}
+          title="Apps"
+          icon={<ChartColumn size={20} strokeWidth={2.25} />}
           isOpen={open === 'apps'}
           onToggle={() => toggle('apps')}
-          collapsed={<AppStoreCollapsed view={appStore.view} error={appStore.error} />}
+          collapsed={appsPill}
           expanded={<AppStoreExpanded store={appStore} />}
         />
       ) : (
@@ -467,18 +519,12 @@ function App() {
           pill={!companion}
           position="bottom-left"
           accent={ACCENT.images}
+          title="Draw"
+          icon={<Brush size={20} strokeWidth={2.25} />}
+          badge={drawBadge}
           isOpen={open === 'images'}
           onToggle={() => toggle('images')}
-          collapsed={
-            <ImageCollapsed
-              images={images}
-              enabled={imagesEnabled}
-              busy={imageBusy}
-              queued={Math.max(0, imageQueue.length - 1)}
-              etaMs={imageEtaMs}
-              elapsedMs={imageElapsedMs}
-            />
-          }
+          collapsed={drawPill}
           expanded={
             <ImageExpanded
               images={images}
@@ -526,9 +572,11 @@ function App() {
           pill={!companion}
           position="bottom-right"
           accent={ACCENT.notion}
+          title="Tasks"
+          icon={<ClipboardCheck size={20} strokeWidth={2.25} />}
           isOpen={open === 'notion'}
           onToggle={() => toggle('notion')}
-          collapsed={<NotionCollapsed tasks={notionTasks} boards={notionBoards} loading={notionLoading} error={notionError} errorKind={notionErrorKind} />}
+          collapsed={tasksPill}
           expanded={
             <NotionExpanded
               schema={notionSchema}
@@ -555,16 +603,18 @@ function App() {
           pill={!companion}
           position="bottom-right"
           accent={ACCENT.media}
+          title="Up next"
+          icon={<ListChecks size={20} strokeWidth={2.25} />}
           isOpen={open === 'media'}
           onToggle={() => toggle('media')}
-          collapsed={<MediaCollapsed nextItem={nextItem} guide={nextItem ? guides[nextItem.id] : undefined} />}
+          collapsed={listPill}
           expanded={<MediaListExpanded items={items} addItem={addItem} removeItem={removeItem} markDone={markDone} toggleStar={toggleStar} setStatus={setStatus} setCover={setCover} renameItem={renameItem} guides={guides} />}
         />
       )}
 
       {/* The phone's home screen — in place of the sphere, the corners and the
           mode bar, none of which fit or make sense on a remote. */}
-      {companion && <Companion open={open} setOpen={setOpen} plexStatus={plexStatus} plexSummary={plexSummary} mailUnread={mail.counts.reduce((n, c) => n + c.unread, 0)} agents={agents} agent={agentView} setAgent={setAgentView} voice={voice} mode={mode} setMode={setMode} />}
+      {companion && <Companion open={open} setOpen={setOpen} plexStatus={plexStatus} plexSummary={plexSummary} mailUnread={mail.counts.reduce((n, c) => n + c.unread, 0)} tiles={tiles} timersRunning={timers.timers.length + (stopwatch.running ? 1 : 0)} agents={agents} agent={agentView} setAgent={setAgentView} voice={voice} mode={mode} setMode={setMode} />}
 
       {/* Top-Center — the work/rest switch with the clock, date, weather and
           next event under it (beside it in landscape). */}
@@ -583,9 +633,10 @@ function App() {
           and Stop button use the same slot (unless it is ringing). */}
       {!companion && (mode === 'work' || focus.ringing) && (focus.ringing || !(voice.isListening || voice.isThinking || voice.isSpeaking)) && <FocusTimer />}
 
-      {/* Bottom-Center — Settings, with the virtual mic mute beside it */}
-      <SettingsPanel hideButton={companion} />
-      {!companion && <MicMuteButton />}
+      {/* Bottom-Center — the dock: Settings, the mic mute and typing. The
+          settings panel itself opens on the dock's event (and the phone's gear). */}
+      <SettingsPanel hideButton />
+      {!companion && <HomeDock />}
 
       {/* Voice interface — transcript + reply overlays (mic button removed; tap the orb) */}
       {showCentre && <VoiceInterface voice={voice} typing={!companion} />}
@@ -614,8 +665,11 @@ function App() {
         </button>
       )}
 
+      {/* An urgent check-in that met a busy screen, shown instead of spoken */}
+      {nudges.banner && <NudgeBanner nudge={nudges.banner} onHear={nudges.hearBanner} onDismiss={nudges.dismissBanner} />}
+
       {/* Countdown timers & alarms — glanceable pills + ringing banner */}
-      <TimersOverlay timers={timers} stopwatch={stopwatch} />
+      <TimersOverlay timers={timers} stopwatch={stopwatch} pills={!companion} />
 
       {/* Browser window — pages and videos the assistant put on screen. `hold`
           keeps a video paused for as long as she has the floor, so playback and

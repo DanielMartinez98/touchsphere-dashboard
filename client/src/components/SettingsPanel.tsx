@@ -1,14 +1,14 @@
 import { useState, useRef, useEffect, lazy, Suspense, type ReactNode } from 'react'
 import { FocusTimerCard } from './settings/FocusTimerCard'
 import { Check, X as XIcon, RotateCw, ClipboardCopy, MessageSquare, Trash2, Volume2, Download, Pin, ChevronDown, ChevronRight, Star, Plus, Eye, EyeOff, Pencil,
-  Smile, Brain, ScrollText, Keyboard, Clock, Mail, ListChecks, BarChart3, Palette, BookOpen, Cpu, Server, Network, HardDrive, Bug, Sparkles, ChevronLeft } from 'lucide-react'
+  Smile, Brain, ScrollText, Keyboard, Clock, Mail, ListChecks, BarChart3, Palette, BookOpen, Cpu, Server, Network, HardDrive, Bug, Sparkles, ChevronLeft, BellRing } from 'lucide-react'
 import { useAudioDevices } from '../hooks/useAudioDevices'
 import { useDevice } from '../hooks/useDevice'
 import { playSound, playRecordChime } from '../utils/sound'
 import { useVolume, setVolume, getEffectiveGain, type VolumeCategory } from '../hooks/useVolume'
 import { useWakeWordEnabled, setWakeWordEnabled, useWakeWordTranscript, useWakeWordStatus } from '../hooks/useWakeWord'
 import { ASSISTANT_PROFILES, ASSISTANT_ORDER, AVATAR_MODELS, getAvatarModel, setAssistantId, useAssistant, type AssistantId, type AvatarSpec } from '../config/assistant'
-import { useAvatarEnabled, setAvatarEnabled, useAvatarRuntime, useAvatarFps, useAvatarFraming, setAvatarFraming, resetAvatarFraming, useAvatarModelOverride, setAvatarModelId, ZOOM_MIN, ZOOM_MAX, OFFSET_MIN, OFFSET_MAX, type AvatarStatus } from '../hooks/useAvatar'
+import { useAvatarEnabled, setAvatarEnabled, useAvatarRuntime, useAvatarFps, useAvatarFraming, setAvatarFraming, resetAvatarFraming, useAvatarModelOverride, setAvatarModelId, useAvatarQualityChoice, useAvatarQuality, getAvatarQuality, setAvatarQualityChoice, type AvatarQualityChoice, ZOOM_MIN, ZOOM_MAX, OFFSET_MIN, OFFSET_MAX, type AvatarStatus } from '../hooks/useAvatar'
 import { GESTURE_CUES, FACE_CUES, dispatchCue } from '../utils/avatarCues'
 import { useVoicePitch, setVoicePitch, PITCH_MIN, PITCH_MAX } from '../hooks/useVoicePitch'
 import { playVoicePreview } from '../utils/voicePreview'
@@ -36,16 +36,17 @@ import { AiModelsTab } from './AiModelsTab'
 import { KeyboardCard } from './KeyboardCard'
 import { AppStoreTab } from './AppStoreTab'
 import { PromptsTab } from './PromptsTab'
+import { CheckInsTab } from './CheckInsTab'
 import { Card, Hint, Section, Switch, SwitchRow } from './settings/ui'
 import { SettingsNav, PageTile, type NavPage } from './settings/SettingsNav'
 import { useMinWidth } from '../hooks/useMinWidth'
 import { btn } from './settings/buttons'
 
-type Tab = 'assistant' | 'vtuber' | 'sounds' | 'hardware' | 'schedule' | 'memory' | 'guides' | 'drawing' | 'prompts' | 'mail' | 'notion' | 'apps' | 'system' | 'aibox' | 'devices' | 'models' | 'server' | 'debug'
+type Tab = 'assistant' | 'checkins' | 'vtuber' | 'sounds' | 'hardware' | 'schedule' | 'memory' | 'guides' | 'drawing' | 'prompts' | 'mail' | 'notion' | 'apps' | 'system' | 'aibox' | 'devices' | 'models' | 'server' | 'debug'
 
 const TAB_GROUPS = ['Assistant', 'This screen', 'Corners', 'Machines'] as const
 type TabDef = NavPage<Tab> & { group: typeof TAB_GROUPS[number] }
-const TAB_IDS: Tab[] = ['assistant', 'vtuber', 'sounds', 'hardware', 'schedule', 'memory', 'guides', 'drawing', 'prompts', 'mail', 'notion', 'apps', 'system', 'aibox', 'devices', 'models', 'server', 'debug']
+const TAB_IDS: Tab[] = ['assistant', 'checkins', 'vtuber', 'sounds', 'hardware', 'schedule', 'memory', 'guides', 'drawing', 'prompts', 'mail', 'notion', 'apps', 'system', 'aibox', 'devices', 'models', 'server', 'debug']
 
 /** The page last open on this device, so a computer reopens where it was. */
 function savedTab(): Tab {
@@ -425,6 +426,8 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
   // assistants wearing the same face share the same good framing.
   const avatarFraming   = useAvatarFraming(avatarModel.id)
   const avatarFps       = useAvatarFps()
+  const avatarQualityChoice = useAvatarQualityChoice()
+  const avatarQuality       = useAvatarQuality()
   const [previewingId, setPreviewingId] = useState<AssistantId | null>(null)
 
   // Select an assistant AND play a short in-character clip so the user hears the
@@ -468,6 +471,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
   // the settings below it do.
   const TABS: TabDef[] = [
     { id: 'assistant', group: 'Assistant', label: 'Assistant', icon: MessageSquare, tint: '#0ea5e9', words: 'wake word name personality voice profile jarvis martin', about: 'Who answers: name, personality and voice together, and the wake word that calls them.' },
+    { id: 'checkins',  group: 'Assistant', label: 'Check-ins', icon: BellRing, tint: '#f97316', words: 'proactive speak first welcome back reminders nudge interrupt quiet hours snooze privacy', about: 'When the assistant may speak first: welcome back, meeting heads-ups, breaks. Quiet hours and privacy.' },
     { id: 'vtuber',    group: 'Assistant', label: 'VTuber',    icon: Smile, tint: '#ec4899', words: 'avatar character live2d',         about: 'The animated character that can stand in for the orb, with a live preview.' },
     { id: 'memory',    group: 'Assistant', label: 'Memory',    icon: Brain, tint: '#8b5cf6', words: 'facts remember forget',         about: 'What the assistant knows about you. Correct, pin or forget anything here.' },
     { id: 'prompts',   group: 'Assistant', label: 'Prompts',   icon: ScrollText, tint: '#6366f1', words: 'instructions system prompt improver negative model llm',    about: 'Every instruction a model is given, and the text added to every picture prompt. All editable.' },
@@ -498,7 +502,8 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
   return (
     <>
       {/* Settings gear button — bottom center, enlarged. Offset half a slot left
-          so the gear + mic-mute pair reads as centered (see MicMuteButton). */}
+          so the gear + mic-mute pair reads as centered. The home screen opens
+          Settings from its dock (HomeDock) instead, and always passes hideButton. */}
       {!hideButton && <button
         onClick={() => setOpen(true)}
         onPointerDown={gearPointerDown}
@@ -1097,6 +1102,39 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
                     </div>
                   )}
 
+                  {/* Render quality, per device: only a slow screen should pay
+                      for being slow. */}
+                  {avatarEnabled && !avatarIsSphere && avatarSpec.kind === 'vrm' && (
+                    <div className="space-y-2 pt-1">
+                      <span className="text-white/40 text-xs">Quality on this screen</span>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(['auto', 'full', 'light'] as AvatarQualityChoice[]).map(q => (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => setAvatarQualityChoice(q)}
+                            className={`rounded-xl px-3 py-3 text-sm border ${
+                              avatarQualityChoice === q
+                                ? 'bg-cyan-500/20 border-cyan-400/50 text-white'
+                                : 'bg-white/5 border-white/10 text-white/60'
+                            }`}
+                          >
+                            {q === 'auto' ? 'Auto' : q === 'full' ? 'Full' : 'Light'}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-white/40 text-xs leading-relaxed">
+                        {avatarQualityChoice === 'auto'
+                          ? avatarQuality === 'light'
+                            ? 'Auto chose Light here, because this screen has a slow graphics chip.'
+                            : 'Auto chose Full here. It switches to Light only on a slow graphics chip, such as the kiosk’s Raspberry Pi.'
+                          : avatarQualityChoice === 'light'
+                            ? 'Light: no ink outline, smaller textures, 30 frames a second. Saved for this screen only.'
+                            : 'Full: everything on, on this screen only.'}
+                      </p>
+                    </div>
+                  )}
+
                   {/* Live framerate — the honest answer to "can the Pi run this?".
                       Anything below ~25 means turn it back off. */}
                   {avatarEnabled && !avatarIsSphere && avatarRuntime.status === 'ready' && (
@@ -1462,6 +1500,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
 
             {/* Memory tab — what the assistant knows about you */}
             {tab === 'memory' && <MemoryTab />}
+            {tab === 'checkins' && <CheckInsTab />}
 
             {/* Guides tab — what the guide researcher is doing, and why */}
             {tab === 'guides' && <GuidesTab />}
@@ -4469,6 +4508,7 @@ function VTuberPreview({ spec, enabled, zoom, offsetY }: VTuberPreviewProps) {
           ) : spec.kind === 'vrm' ? (
             <AvatarRenderer
               key={spec.model}
+              quality={getAvatarQuality()}
               mode="work"
               voiceListening={false}
               voiceSpeaking={false}

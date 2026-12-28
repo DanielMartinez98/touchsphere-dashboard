@@ -28,6 +28,9 @@ import { adsStatus, readAds } from './ads'
 import { listingBrief, listingNotes, type ListingBrief } from './app-listing'
 import { appleAdsStatus, readAppleAds } from './apple-ads'
 import { metaAdsStatus, readMetaAds } from './meta-ads'
+import { retentionBrief } from './retention'
+
+type RetentionBrief = NonNullable<ReturnType<typeof retentionBrief>>
 import { NETWORK_NAME, add, buildReport, daysBetween, tidy, zero, type Measures, type Report } from './app-report'
 
 export type NoteTone = 'warn' | 'bad' | 'good'
@@ -56,6 +59,8 @@ export interface AppRow {
   lifetime: { since: string; downloads: number; revenue: number } | null
   /** Its store page (stars, the version on sale, the one in review). Null for an app only an ad network knows. */
   listing:  ListingBrief | null
+  /** Day 1 and day 7 retention over the last 30 days of installs, from Firebase or else Apple. Null with neither. */
+  retention: RetentionBrief | null
 }
 
 export interface AppSummary {
@@ -232,6 +237,7 @@ export function appSummary(): AppSummary {
       best,
       lifetime: f <= t ? { since: addDays(start, f), downloads: life.downloads, revenue: round2(revenueOf(life)) } : null,
       listing: stats.apps[a.id] ? listingBrief(a.id) : null,
+      retention: retentionBrief(a.id),
     }
   }).sort((a, b) => revenueOf(b.week) - revenueOf(a.week) || b.week.downloads - a.week.downloads || a.name.localeCompare(b.name))
 

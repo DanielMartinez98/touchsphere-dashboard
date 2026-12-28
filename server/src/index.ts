@@ -32,6 +32,8 @@ import plexRouter from './routes/plex'
 import hostRouter from './routes/host'
 import deployRouter from './routes/deploy'
 import presenceRouter from './routes/presence'
+import nudgesRouter from './routes/nudges'
+import { startNudges } from './nudges'
 import agentsRouter, { agentsPublicRouter } from './routes/agents'
 import aiBoxRouter from './routes/ai-box'
 import aiDevicesRouter from './routes/ai-devices'
@@ -44,6 +46,7 @@ import { startAiBoxProbe } from './ai-box'
 import { startAppStoreSync } from './app-store'
 import { startAgentsSweep, flushAgents } from './agents'
 import { startAdsSync } from './ads'
+import { startRetentionSync } from './retention'
 import { startAppleAdsSync } from './apple-ads'
 import { startMetaAdsSync } from './meta-ads'
 import { SEARCH_PROVIDERS } from './research'
@@ -139,10 +142,12 @@ startAiBoxProbe()
 // App Store Connect, hourly: a no-op until a key is saved in Settings → App Store.
 startAppStoreSync()
 startAdsSync()
+startRetentionSync()
 startAppleAdsSync()
 startMetaAdsSync()
 // Claude Code sessions reported by hooks: mark quiet ones, expire ended ones.
 startAgentsSweep()
+startNudges()
 // Keep the last few seconds of agent state across a restart.
 for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { flushAgents(); process.exit(0) })
 
@@ -272,6 +277,7 @@ app.use('/api/deploy', deployRouter)
 // The desk sensor on the Pi reports here (a change, plus a heartbeat every
 // 30 s) and the screen and the assistant read from it.
 app.use('/api/presence', dataLimiter, presenceRouter)
+app.use('/api/nudges', dataLimiter, nudgesRouter)
 // The Agents corner. Hooks post an event per tool call from every Claude Code
 // session on every machine, so a busy minute is hundreds of posts: its own
 // budget, well above the corners' 60.

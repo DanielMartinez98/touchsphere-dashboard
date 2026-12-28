@@ -23,8 +23,8 @@ export interface AvatarCue {
 
 // Canonical vocabulary. Keep it small: a local model uses a dozen cues
 // reliably, but hallucinates freely inside a huge one.
-export const GESTURE_CUES = ['wave', 'nod', 'shake', 'bow', 'cheer', 'think', 'jump', 'peace', 'pose', 'show', 'shoot'] as const
-export const FACE_CUES    = ['happy', 'excited', 'shy', 'wink', 'sad', 'angry', 'surprised', 'calm', 'shocked'] as const
+export const GESTURE_CUES = ['wave', 'nod', 'shake', 'bow', 'cheer', 'think', 'jump', 'peace', 'pose', 'show', 'shoot', 'leek'] as const
+export const FACE_CUES    = ['happy', 'excited', 'shy', 'wink', 'sad', 'angry', 'surprised', 'calm', 'shocked', 'love', 'smug', 'dizzy'] as const
 
 export type GestureName = (typeof GESTURE_CUES)[number]
 export type FaceName    = (typeof FACE_CUES)[number]
@@ -80,6 +80,14 @@ const ALIASES: Record<string, { kind: 'gesture' | 'face'; name: string }> = {
   gun:     { kind: 'gesture', name: 'shoot' },
   fingergun: { kind: 'gesture', name: 'shoot' },
   'finger gun': { kind: 'gesture', name: 'shoot' },
+  // the leek, her prop (a model without one waves instead)
+  negi:    { kind: 'gesture', name: 'leek' },
+  'leek spin': { kind: 'gesture', name: 'leek' },
+  heart:   { kind: 'face', name: 'love' },
+  hearts:  { kind: 'face', name: 'love' },
+  smirk:   { kind: 'face', name: 'smug' },
+  grin:    { kind: 'face', name: 'smug' },
+  confused: { kind: 'face', name: 'dizzy' },
 }
 
 function resolveCue(word: string): { kind: 'gesture' | 'face'; name: string } | null {
