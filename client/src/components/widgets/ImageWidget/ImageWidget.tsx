@@ -6,7 +6,7 @@
 // proof the GPU box is alive.
 
 import { useEffect, useState } from 'react'
-import { ImageIcon, Sparkles } from 'lucide-react'
+import { Sparkles } from 'lucide-react'
 import type { StoredImage } from '../../../hooks/useImages'
 
 export function ImageCollapsed({
@@ -29,20 +29,12 @@ export function ImageCollapsed({
 
   return (
     <>
-      <div className="flex items-center gap-2 w-full">
-        <ImageIcon size={22} className="text-pink-300/80 shrink-0" />
-        <span className="text-sm font-semibold text-white">Draw</span>
-        {images.length > 0 && (
-          <span className="ml-auto text-[13px] text-ink-dim tabular-nums">{images.length}</span>
-        )}
-      </div>
-
       {enabled === false ? (
         // The GPU box being off is the expected state half the time — say so
         // plainly here rather than letting the tap open a panel that can't work.
-        <span className="text-[13px] text-ink-dim">Image server offline</span>
+        <span className="text-[15px] text-ink-dim">Image server offline</span>
       ) : busy ? (
-        <span className="flex items-center gap-1.5 text-pink-300 text-[13px]">
+        <span className="flex items-center gap-1.5 text-pink-300 text-[15px]">
           <Sparkles size={14} className="animate-pulse" />
           {/* The time left, when there is a real estimate behind it. This corner
               is read at walking speed from across a room, and "about a minute"
@@ -64,12 +56,12 @@ export function ImageCollapsed({
             alt=""
             className="w-11 h-11 rounded-lg object-cover border border-hairline shrink-0"
           />
-          <span className="text-[13px] text-ink-dim leading-tight line-clamp-2 text-left">
+          <span className="text-[15px] text-ink-dim leading-tight line-clamp-2">
             {last.prompt}
           </span>
         </div>
       ) : (
-        <span className="text-[13px] text-ink-dim">Tap to make a picture</span>
+        <span className="text-[15px] text-ink-dim">Tap to make a picture</span>
       )}
     </>
   )

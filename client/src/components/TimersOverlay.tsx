@@ -38,14 +38,23 @@ function StopwatchIcon() {
   )
 }
 
-export function TimersOverlay({ timers, stopwatch }: { timers: TimersApi; stopwatch?: StopwatchApi }) {
+export function TimersOverlay({ timers, stopwatch, pills = true }: {
+  timers: TimersApi
+  stopwatch?: StopwatchApi
+  /**
+   * The countdown column on the left edge. Off on the phone, where it sat on
+   * top of the home screen's cards; the Today card says how many are running
+   * and opens the Clock. Ringing banners show either way.
+   */
+  pills?: boolean
+}) {
   const { timers: pending, ringing, now, cancel, dismiss, snooze } = timers
   const showStopwatch = !!stopwatch?.running
 
   return (
     <>
       {/* ── Glanceable countdown pills (left edge, vertically centered) ── */}
-      {(pending.length > 0 || showStopwatch) && (
+      {pills && (pending.length > 0 || showStopwatch) && (
         <div className="absolute left-3 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-2 pointer-events-none">
           {pending.map(t => {
             const isAlarm = t.kind === 'alarm'
@@ -61,9 +70,9 @@ export function TimersOverlay({ timers, stopwatch }: { timers: TimersApi; stopwa
                     {isAlarm ? formatClock(t.fireAt) : formatRemaining(remaining)}
                   </div>
                   {t.label
-                    ? <div className="text-white/45 text-[10px] mt-0.5 truncate">{t.label}</div>
+                    ? <div className="text-white/55 text-[13px] mt-0.5 truncate">{t.label}</div>
                     : isAlarm
-                      ? <div className="text-white/45 text-[10px] mt-0.5">{t.repeatDays?.length ? formatRepeatDays(t.repeatDays) : 'alarm'}</div>
+                      ? <div className="text-white/55 text-[13px] mt-0.5">{t.repeatDays?.length ? formatRepeatDays(t.repeatDays) : 'alarm'}</div>
                       : null}
                 </div>
                 <button
