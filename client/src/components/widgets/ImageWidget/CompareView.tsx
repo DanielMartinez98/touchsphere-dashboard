@@ -8,24 +8,34 @@
 // you watch, a tap picks the winner of a row, names can stay hidden until the
 // picks are in, a model can be added to a board later with the same seeds,
 // and the sheet can still be saved as one picture.
+//
+// A board can also compare ANIMATORS (kind 'video'): one picture from the
+// gallery is the first frame of every clip, each animator gets the same motion,
+// length and seed, and the board plays the clips side by side, restarted
+// together, with the sound of whichever one is chosen.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AlertTriangle, ArrowLeft, Check, ChevronRight, Download, Eye, EyeOff, ImagePlus, Loader2, Pause, Play,
-  Plus, RotateCcw, Trash2, Trophy, Wand2, X, Columns3,
+  AlertTriangle, ArrowLeft, Check, ChevronRight, Clapperboard, Download, Eye, EyeOff, ImagePlus, Loader2, Pause, Play,
+  Plus, RotateCcw, Trash2, Trophy, Volume2, VolumeX, Wand2, X, Columns3,
 } from 'lucide-react'
 import { TouchInput } from '../../TouchInput'
 import { openImage } from '../../../hooks/useImageOverlay'
 import { useKeyboardMode } from '../../../hooks/useKeyboardMode'
 import { SIZES, styleUsable, type ImageStyle, type Orientation, type StoredImage } from '../../../hooks/useImages'
 import {
-  cellUrl, progress, remainingMs, tally, useCompare,
+  cellUrl, cellVideoUrl, isVideoBoard, progress, remainingMs, tally, useCompare,
   type CompareCell, type CompareRequest, type Comparison,
 } from '../../../hooks/useCompare'
 import { renderSheet } from './boardSheet'
 import { styleName } from './styleName'
 
 const MAX_CELLS = 64
+/** Mirrors MAX_CLIPS in server/src/image-compare.ts. */
+const MAX_CLIPS = 16
+/** Lengths every animator draws in one pass (H3's floor is 4 s, its ceiling 10). */
+const CLIP_LENGTHS = [4, 5, 8, 10]
+const MOTION_IDEAS = ['waves at the camera', 'smiles and blinks', 'hair moves in the wind', 'says "hello" softly in English']
 
 function minutes(ms: number): string {
   if (ms <= 0) return 'a moment'
@@ -60,12 +70,13 @@ interface Props {
 
 export default function CompareView(props: Props) {
   const store = useCompare(true)
-  const [screen, setScreen] = useState<{ kind: 'list' } | { kind: 'new'; from?: Comparison } | { kind: 'board'; id: string }>({ kind: 'list' })
+  const [screen, setScreen] = useState<{ kind: 'list' } | { kind: 'new'; video: boolean; from?: Comparison } | { kind: 'board'; id: string }>({ kind: 'list' })
   const board = screen.kind === 'board' ? store.boards.find(b => b.id === screen.id) : undefined
 
   if (screen.kind === 'new') {
+    const Form = screen.video ? VideoSetup : Setup
     return (
-      <Setup
+      <Form
         {...props}
         from={screen.from}
         onCancel={() => setScreen({ kind: 'list' })}
@@ -85,7 +96,7 @@ export default function CompareView(props: Props) {
         store={store}
         onUpload={props.onUpload}
         onBack={() => setScreen({ kind: 'list' })}
-        onAgain={() => setScreen({ kind: 'new', from: board })}
+        onAgain={() => setScreen({ kind: 'new', video: isVideoBoard(board), from: board })}
       />
     )
   }
@@ -93,12 +104,19 @@ export default function CompareView(props: Props) {
     <div className="flex flex-col gap-3">
       <p className="text-[14px] text-white/60 leading-relaxed">
         Draw the same prompt with several models — same seeds, same size — and pick the winners yourself.
-        Each model draws all of its pictures in one go, so it only loads once.
+        Each model draws all of its pictures in one go, so it only loads once. Or animate one picture with
+        several animators and watch the clips side by side.
       </p>
-      <button type="button" onClick={() => setScreen({ kind: 'new' })}
-        className="h-16 rounded-2xl flex items-center justify-center gap-2 text-[16px] font-semibold bg-pink-500/25 border border-pink-400/40 text-white active:scale-[0.98]">
-        <Plus size={20} />New comparison
-      </button>
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" onClick={() => setScreen({ kind: 'new', video: false })}
+          className="h-16 rounded-2xl flex items-center justify-center gap-2 text-[16px] font-semibold bg-pink-500/25 border border-pink-400/40 text-white active:scale-[0.98]">
+          <Plus size={20} />Compare pictures
+        </button>
+        <button type="button" onClick={() => setScreen({ kind: 'new', video: true })}
+          className="h-16 rounded-2xl flex items-center justify-center gap-2 text-[16px] font-semibold bg-violet-500/25 border border-violet-400/40 text-white active:scale-[0.98]">
+          <Clapperboard size={20} />Compare videos
+        </button>
+      </div>
       {store.loaded && store.boards.length === 0 && (
         <p className="text-[14px] text-white/40 text-center py-6">No comparisons yet.</p>
       )}
@@ -112,10 +130,11 @@ function BoardCard({ board, onOpen }: { board: Comparison; onOpen: () => void })
   const lead = tally(board).filter(t => t.wins > 0)
   const thumbs = board.cells.filter(c => c.row === 0)
   const names = board.revealed
+  const video = isVideoBoard(board)
   const status = board.status === 'running'
-    ? `Drawing ${p.done} of ${p.total} · ${minutes(remainingMs(board))} left`
+    ? `${video ? 'Animating' : 'Drawing'} ${p.done} of ${p.total} · ${minutes(remainingMs(board))} left`
     : board.status === 'paused' ? `Paused at ${p.done} of ${p.total}`
-    : `${p.total} pictures${p.failed ? ` · ${p.failed} failed` : ''}`
+    : `${p.total} ${video ? 'clips' : 'pictures'}${p.failed ? ` · ${p.failed} failed` : ''}`
   return (
     <button type="button" onClick={onOpen}
       className="w-full rounded-2xl bg-white/5 border border-hairline p-3 flex flex-col gap-2.5 text-left active:bg-white/10">
@@ -124,7 +143,8 @@ function BoardCard({ board, onOpen }: { board: Comparison; onOpen: () => void })
           <div className="text-[15px] font-semibold text-white line-clamp-2">{board.name}</div>
           <div className="text-[13px] text-white/50 mt-0.5 flex items-center gap-1.5">
             {board.status === 'running' && <Loader2 size={13} className="animate-spin text-pink-300" />}
-            {status} · {board.styles.length} models · {ago(board.createdAt)}
+            {video && <Clapperboard size={13} className="text-violet-300" />}
+            {status} · {board.styles.length} {video ? 'animators' : 'models'} · {ago(board.createdAt)}
           </div>
         </div>
         <ChevronRight size={18} className="text-white/35 shrink-0 mt-1" />
@@ -137,6 +157,7 @@ function BoardCard({ board, onOpen }: { board: Comparison; onOpen: () => void })
             <div key={c.id} className="relative w-14 shrink-0 rounded-lg overflow-hidden bg-white/5" style={{ aspectRatio: `${board.width} / ${board.height}` }}>
               {u && <img src={u} alt="" className="absolute inset-0 w-full h-full object-cover" loading="lazy" />}
               <span className="absolute left-0.5 top-0.5 text-[11px] font-bold bg-black/70 text-white rounded px-1">{st?.letter}</span>
+              {c.video && <span className="absolute right-0.5 bottom-0.5 text-[10px] bg-black/70 text-white rounded px-1">▶</span>}
             </div>
           )
         })}
@@ -321,6 +342,179 @@ function Setup({ styles, images, draft, improveDefault, promptChoices, activePro
   )
 }
 
+/**
+ * A video board: one picture, the motion, which animators, how long. Every
+ * animator animates the same picture with the same motion, length and seed,
+ * so what differs between the clips is the animator.
+ */
+function VideoSetup({ styles, images, from, onCancel, onStart, estimate }: Props & {
+  from?: Comparison
+  onCancel: () => void
+  onStart: (req: CompareRequest) => Promise<void>
+  estimate: (styles: string[], pictures: number, improve: boolean) => Promise<number>
+}) {
+  const animators = styles.filter(s => s.animates && styleUsable(s))
+  // Pictures only: a clip's poster is its own first frame, and a comparison's
+  // pictures belong to their board.
+  const pictures = useMemo(() => images.filter(i => !i.video && !i.compare).slice(0, 40), [images])
+  const [source, setSource] = useState(() => from?.source ?? pictures[0]?.id ?? '')
+  const [text, setText] = useState(() => from ? from.prompts.join('\n') : '')
+  const [chosen, setChosen] = useState<string[]>(() => from ? from.styles.map(s => s.id).filter(id => animators.some(a => a.id === id)) : animators.map(a => a.id))
+  const [seeds, setSeeds] = useState(() => from ? Math.max(1, Math.round(from.rows.length / Math.max(1, from.prompts.length))) : 1)
+  const [seconds, setSeconds] = useState(from?.seconds ?? 5)
+  const [improve, setImprove] = useState<boolean>(() => {
+    if (from) return from.improve
+    try { return localStorage.getItem('animate.improve') !== '0' } catch { return true }
+  })
+  const [blind, setBlind] = useState(from?.blind ?? false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [eta, setEta] = useState(0)
+
+  const motions = text.split('\n').map(s => s.trim()).filter(Boolean).slice(0, 6)
+  const rows = Math.max(1, motions.length) * seeds
+  const total = rows * chosen.length
+  const picture = images.find(i => i.id === source)
+
+  useEffect(() => {
+    if (chosen.length === 0) return
+    let cancelled = false
+    const t = setTimeout(() => {
+      // The estimate is per 5 s clip; a longer clip takes longer in proportion.
+      estimate(chosen, rows, improve).then(ms => { if (!cancelled) setEta(Math.round(ms * Math.max(4, seconds) / 5)) }).catch(() => undefined)
+    }, 250)
+    return () => { cancelled = true; clearTimeout(t) }
+  }, [chosen, rows, improve, seconds, estimate])
+
+  const toggle = (id: string) => setChosen(c => c.includes(id) ? c.filter(x => x !== id) : [...c, id])
+  const ready = !!picture && chosen.length >= 2 && total <= MAX_CLIPS && !busy
+  const why = !picture ? 'Pick the picture to animate.'
+    : animators.length < 2 ? 'Only one animator is installed on the GPU box, so there is nothing to compare it with.'
+    : chosen.length < 2 ? 'Pick at least two animators.'
+    : total > MAX_CLIPS ? `That is ${total} clips; a video board holds ${MAX_CLIPS}.` : ''
+
+  async function start() {
+    if (!ready || !picture) return
+    setBusy(true); setError('')
+    try {
+      await onStart({
+        kind: 'video', source: picture.id, seconds, prompts: motions, styles: chosen, seeds,
+        orientation: picture.width > picture.height ? 'landscape' : picture.width === picture.height ? 'square' : 'portrait',
+        width: picture.width, height: picture.height, improve, blind,
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'could not start the comparison')
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex items-center gap-2">
+        <button type="button" onClick={onCancel} className="h-11 pl-2 pr-3 rounded-xl bg-white/5 text-white/70 text-[14px] font-semibold flex items-center gap-1.5 active:scale-95">
+          <ArrowLeft size={16} />Comparisons
+        </button>
+        <h3 className="text-[17px] font-semibold text-white">{from ? 'Run it again' : 'Compare videos'}</h3>
+      </div>
+
+      <section className="flex flex-col gap-2">
+        <Label n={1} text="Picture to animate" hint="It is the first frame of every clip." />
+        {pictures.length === 0 ? (
+          <span className="text-[14px] text-white/45">Draw or add a picture first.</span>
+        ) : (
+          <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+            {pictures.map(img => (
+              <button key={img.id} type="button" onClick={() => setSource(img.id)} aria-pressed={source === img.id}
+                aria-label={img.prompt || 'Picture'}
+                className={`relative shrink-0 w-24 rounded-xl overflow-hidden border-2 active:scale-95 ${source === img.id ? 'border-violet-400' : 'border-transparent opacity-70'}`}
+                style={{ aspectRatio: `${img.width} / ${img.height}` }}>
+                <img src={img.url} alt="" className="absolute inset-0 w-full h-full object-cover" loading="lazy" />
+                {source === img.id && <span className="absolute right-1 top-1 w-6 h-6 rounded-full bg-violet-400 text-black flex items-center justify-center"><Check size={14} /></span>}
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <Label n={2} text="What should move" hint="One motion per line, up to six. Every animator animates every line. Empty means gentle natural motion." />
+        <TouchInput value={text} onChange={setText} multiline rows={3}
+          placeholder={'she waves at the camera\nshe says softly in English: "Want to stay a little longer?"'}
+          ariaLabel="Motions to compare, one per line"
+          className="w-full bg-white/10 text-white rounded-2xl px-4 py-3 text-[15px] leading-relaxed placeholder:text-white/30 border border-hairline" />
+        {text.trim() === '' && (
+          <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+            {MOTION_IDEAS.map(m => (
+              <button key={m} type="button" onClick={() => setText(m)}
+                className="shrink-0 h-11 px-3 rounded-xl bg-white/5 border border-hairline text-[13px] text-white/65 whitespace-nowrap active:bg-white/15">
+                + {m}
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <Label n={3} text={`Animators · ${chosen.length} picked`} />
+        <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))' }}>
+          {animators.map(st => {
+            const on = chosen.includes(st.id)
+            const letter = on ? String.fromCharCode(65 + chosen.indexOf(st.id)) : ''
+            return (
+              <button key={st.id} type="button" onClick={() => toggle(st.id)} aria-pressed={on}
+                className={`min-h-[52px] rounded-xl px-3 flex items-center gap-2.5 text-left border active:scale-[0.98] ${
+                  on ? 'bg-violet-500/20 border-violet-400/45 text-white' : 'bg-white/5 border-transparent text-white/65'}`}>
+                <span className={`w-7 h-7 shrink-0 rounded-lg flex items-center justify-center text-[13px] font-bold ${
+                  on ? 'bg-violet-400 text-black' : 'border border-white/20'}`}>{on ? (blind ? <Check size={15} /> : letter) : ''}</span>
+                <span className="min-w-0 text-[14px] font-semibold leading-tight">{styleName(st)}</span>
+              </button>
+            )
+          })}
+        </div>
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <Label n={4} text="How long, and how many" hint="Each extra clip is another seed, the same seed for every animator." />
+        <div className="flex gap-2">
+          {CLIP_LENGTHS.map(n => (
+            <button key={n} type="button" onClick={() => setSeconds(n)} className={`${chip(seconds === n)} flex-1`}>{n} s</button>
+          ))}
+        </div>
+        <div className="flex gap-2">
+          {[1, 2, 3, 4].map(n => (
+            <button key={n} type="button" onClick={() => setSeeds(n)} className={`${chip(seeds === n)} flex-1`}>{n} clip{n > 1 ? 's' : ''}</button>
+          ))}
+        </div>
+      </section>
+
+      <section className="flex flex-col gap-2">
+        <Label n={5} text="How" />
+        <Toggle on={improve} onChange={setImprove} icon={<Wand2 size={15} />} title="Improve my prompt"
+          hint={improve ? 'For each animator it looks at the picture and writes the motion out the way that animator follows best, as Animate does.' : 'Every animator gets exactly the words above.'} />
+        <Toggle on={blind} onChange={setBlind} icon={<EyeOff size={15} />} title="Hide the animator names"
+          hint={blind ? 'Clips show only a shuffled letter until you reveal them.' : 'Each clip shows its letter and animator name.'} />
+      </section>
+
+      <div className="sticky z-10 flex flex-col gap-2 rounded-2xl bg-[#0d0d12] border border-hairline p-3 shadow-[0_-8px_24px_rgba(0,0,0,0.7)]"
+        style={{ bottom: 'calc(var(--ts-keyboard-h, 0px) + 8px)' }}>
+        <div className="text-[14px] text-white/75">
+          {chosen.length > 0
+            ? <>{chosen.length} animators × {Math.max(1, motions.length)} motion{motions.length > 1 ? 's' : ''} × {seeds} = <b className="text-white">{total} clips</b> of {seconds} s{eta > 0 && ` · ${minutes(eta)}`}</>
+            : 'Pick the animators'}
+        </div>
+        {why && <div className="text-[13px] text-amber-300/90">{why}</div>}
+        {error && <div className="text-[13px] text-red-300">{error}</div>}
+        <button type="button" onClick={() => void start()} disabled={!ready}
+          className={`h-14 rounded-2xl flex items-center justify-center gap-2 text-[16px] font-semibold ${
+            ready ? 'bg-[#2e1a4a] border border-violet-400/45 text-white active:scale-[0.98]' : 'bg-[#18181d] border border-hairline text-white/30'}`}>
+          {busy ? <Loader2 size={18} className="animate-spin" /> : <Clapperboard size={18} />}
+          Start the comparison
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function Label({ n, text, hint }: { n: number; text: string; hint?: string }) {
   return (
     <div className="flex flex-col gap-0.5">
@@ -384,6 +578,17 @@ function Board({ board, styles, store, onUpload, onBack, onAgain }: {
   const [note, setNote] = useState('')
   const scores = tally(board)
   const picked = Object.keys(board.picks).length
+  const video = isVideoBoard(board)
+  const unit = video ? 'clip' : 'picture'
+  // Video: which clip is heard (one at a time; the rest play muted), and every
+  // clip's element by row, so a row can be restarted together.
+  const [listening, setListening] = useState<string | null>(null)
+  const players = useRef(new Map<string, HTMLVideoElement>())
+  const together = (ri: number) => {
+    const els = board.cells.filter(c => c.row === ri).map(c => players.current.get(c.id)).filter((v): v is HTMLVideoElement => !!v)
+    for (const v of els) { v.pause(); v.currentTime = 0 }
+    for (const v of els) void v.play().catch(() => undefined)
+  }
   const act = async (f: () => Promise<unknown>) => { setNote(''); try { await f() } catch (err) { setNote(err instanceof Error ? err.message : 'that did not work') } }
 
   async function sheet(to: 'download' | 'gallery') {
@@ -418,7 +623,9 @@ function Board({ board, styles, store, onUpload, onBack, onAgain }: {
         </button>
         <div className="min-w-0 flex-1 pt-0.5">
           <h3 className="text-[17px] font-semibold text-white leading-snug line-clamp-2">{board.name}</h3>
-          <div className="text-[13px] text-white/50">{board.styles.length} models · {board.rows.length} row{board.rows.length > 1 ? 's' : ''} · {ago(board.createdAt)}{board.improve ? ' · improved per model' : ' · prompt as typed'}</div>
+          <div className="text-[13px] text-white/50">
+            {board.styles.length} {video ? 'animators' : 'models'} · {board.rows.length} row{board.rows.length > 1 ? 's' : ''}{video && board.seconds ? ` · ${board.seconds} s clips` : ''} · {ago(board.createdAt)}{board.improve ? ' · improved per model' : ' · prompt as typed'}
+          </div>
         </div>
       </div>
 
@@ -428,9 +635,9 @@ function Board({ board, styles, store, onUpload, onBack, onAgain }: {
           <div className="flex items-center gap-2 text-[14px] text-white/80">
             {board.status === 'running' ? <Loader2 size={16} className="animate-spin text-pink-300" /> : board.status === 'paused' ? <Pause size={16} className="text-amber-300" /> : <AlertTriangle size={16} className="text-amber-300" />}
             <span className="flex-1">
-              {board.status === 'running' ? `Drawing ${p.done} of ${p.total} · ${minutes(remainingMs(board))} left`
+              {board.status === 'running' ? `${video ? 'Animating' : 'Drawing'} ${p.done} of ${p.total} · ${minutes(remainingMs(board))} left`
                 : board.status === 'paused' ? `Paused at ${p.done} of ${p.total}`
-                : `${p.failed} picture${p.failed > 1 ? 's' : ''} failed`}
+                : `${p.failed} ${unit}${p.failed > 1 ? 's' : ''} failed`}
             </span>
             {board.status === 'running'
               ? <button type="button" onClick={() => void act(() => store.stop(board.id))} className="h-10 px-3 rounded-xl bg-white/10 text-[13px] font-semibold text-white/80 flex items-center gap-1.5 active:scale-95"><Pause size={14} />Stop</button>
@@ -439,7 +646,7 @@ function Board({ board, styles, store, onUpload, onBack, onAgain }: {
           <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
             <div className="h-full bg-pink-400/80 transition-all" style={{ width: `${Math.round(100 * (p.done / Math.max(1, p.total)))}%` }} />
           </div>
-          {board.status === 'running' && <span className="text-[12px] text-white/40">Model by model, two at a time in the queue, so your own pictures can still slip in.</span>}
+          {board.status === 'running' && <span className="text-[12px] text-white/40">Model by model, two at a time in the queue, so your own {video ? 'clips and pictures' : 'pictures'} can still slip in.</span>}
         </div>
       )}
 
@@ -473,13 +680,26 @@ function Board({ board, styles, store, onUpload, onBack, onAgain }: {
           </p>
           {rows.map(({ r, ri }, k) => (
             <div key={ri} className="flex flex-col gap-2">
-              {rows.length > 1 && <span className="text-[12px] text-white/40">Picture {k + 1} · seed {r.seed}</span>}
+              {(rows.length > 1 || video) && (
+                <div className="flex items-center gap-2">
+                  {rows.length > 1 && <span className="text-[12px] text-white/40">{video ? 'Clip' : 'Picture'} {k + 1} · seed {r.seed}</span>}
+                  {video && board.cells.some(c => c.row === ri && c.video) && (
+                    <button type="button" onClick={() => together(ri)}
+                      className="ml-auto h-10 px-3 rounded-xl bg-violet-500/20 border border-violet-400/35 text-[13px] font-semibold text-white flex items-center gap-1.5 active:scale-95">
+                      <RotateCcw size={14} />Play together
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
                 {board.styles.map(st => {
                   const c = board.cells.find(x => x.row === ri && x.style === st.id)
                   return c ? (
                     <Cell key={c.id} board={board} cell={c} letter={st.letter} name={names ? st.label : ''}
                       picked={board.picks[String(ri)] === st.id}
+                      heard={listening === c.id}
+                      onHear={() => setListening(l => (l === c.id ? null : c.id))}
+                      onPlayer={el => { if (el) players.current.set(c.id, el); else players.current.delete(c.id) }}
                       onPick={() => void act(() => store.pick(board.id, ri, board.picks[String(ri)] === st.id ? null : st.id))} />
                   ) : null
                 })}
@@ -494,14 +714,14 @@ function Board({ board, styles, store, onUpload, onBack, onAgain }: {
 
       {/* Everything else that can be done with a board. */}
       <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))' }}>
-        <button type="button" onClick={() => setAdding(true)} className={chip(false)}><Plus size={16} />Add a model</button>
+        <button type="button" onClick={() => setAdding(true)} className={chip(false)}><Plus size={16} />{video ? 'Add an animator' : 'Add a model'}</button>
         <button type="button" onClick={onAgain} className={chip(false)}><RotateCcw size={16} />Run it again</button>
-        {native && <button type="button" onClick={() => void sheet('download')} className={chip(false)}><Download size={16} />Save the sheet</button>}
-        <button type="button" onClick={() => void sheet('gallery')} className={chip(false)}><ImagePlus size={16} />Sheet to the gallery</button>
+        {native && !video && <button type="button" onClick={() => void sheet('download')} className={chip(false)}><Download size={16} />Save the sheet</button>}
+        {!video && <button type="button" onClick={() => void sheet('gallery')} className={chip(false)}><ImagePlus size={16} />Sheet to the gallery</button>}
         {deleting ? (
           <button type="button" onClick={() => { void store.remove(board.id); onBack() }} onBlur={() => setDeleting(false)}
             className="min-h-[48px] rounded-2xl bg-red-600/85 text-white text-[14px] font-semibold active:scale-95">
-            Delete it and its {p.done} pictures?
+            Delete it and its {p.done} {unit}s?
           </button>
         ) : (
           <button type="button" onClick={() => { setDeleting(true); setTimeout(() => setDeleting(false), 4000) }} className={chip(false)}><Trash2 size={16} />Delete</button>
@@ -516,19 +736,26 @@ function Board({ board, styles, store, onUpload, onBack, onAgain }: {
   )
 }
 
-function Cell({ board, cell, letter, name, picked, onPick }: {
+function Cell({ board, cell, letter, name, picked, onPick, heard, onHear, onPlayer }: {
   board: Comparison; cell: CompareCell; letter: string; name: string; picked: boolean; onPick: () => void
+  heard?: boolean; onHear?: () => void; onPlayer?: (el: HTMLVideoElement | null) => void
 }) {
   const u = cellUrl(cell)
+  const v = cellVideoUrl(cell)
   return (
     <div className={`flex flex-col rounded-2xl overflow-hidden border ${picked ? 'border-pink-400 ring-2 ring-pink-400/60' : 'border-hairline'} bg-white/[0.03]`}>
       <button type="button" disabled={!u}
         onClick={() => u && openImage(cell.imageId!, cell.drawn ?? board.prompts[board.rows[cell.row]!.prompt]!, u)}
         className="relative w-full bg-white/5" style={{ aspectRatio: `${board.width} / ${board.height}` }}>
-        {u && <img src={u} alt={`Model ${letter}`} className="absolute inset-0 w-full h-full object-cover" loading="lazy" />}
+        {v ? (
+          // Plays on its own, looped and muted unless it is the one being
+          // heard; a tap still opens it in the viewer.
+          <video ref={onPlayer} src={v} poster={u ?? undefined} muted={!heard} autoPlay loop playsInline preload="metadata"
+            aria-label={`Clip ${letter}`} className="absolute inset-0 w-full h-full object-cover" />
+        ) : u && <img src={u} alt={`Model ${letter}`} className="absolute inset-0 w-full h-full object-cover" loading="lazy" />}
         {!u && (
           <span className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-[13px] text-white/45 p-2 text-center">
-            {cell.status === 'running' ? <><Loader2 size={20} className="animate-spin text-pink-300" />Drawing…</>
+            {cell.status === 'running' ? <><Loader2 size={20} className="animate-spin text-pink-300" />{isVideoBoard(board) ? 'Animating…' : 'Drawing…'}</>
               : cell.status === 'queued' ? <><Loader2 size={18} className="animate-spin text-white/40" />Next up</>
               : cell.status === 'failed' || cell.status === 'cancelled' ? <><X size={18} className="text-red-300" /><span className="line-clamp-4">{cell.error ?? 'Failed'}</span></>
               : 'Waiting'}
@@ -539,6 +766,12 @@ function Cell({ board, cell, letter, name, picked, onPick }: {
       </button>
       <div className="flex items-center gap-1 p-1.5">
         <span className="min-w-0 flex-1 px-1 text-[13px] text-white/80 font-semibold leading-tight line-clamp-2">{name || `Model ${letter}`}</span>
+        {v && onHear && (
+          <button type="button" onClick={onHear} aria-pressed={heard} aria-label={heard ? `Mute clip ${letter}` : `Hear clip ${letter}`}
+            className={`w-11 h-11 shrink-0 rounded-xl flex items-center justify-center active:scale-95 ${heard ? 'bg-violet-500 text-white' : 'bg-white/10 text-white/70'}`}>
+            {heard ? <Volume2 size={17} /> : <VolumeX size={17} />}
+          </button>
+        )}
         {u && (
           <button type="button" onClick={onPick} aria-pressed={picked} aria-label={picked ? 'Take back the pick' : `Pick model ${letter} for this row`}
             className={`h-11 px-3 shrink-0 rounded-xl text-[13px] font-semibold flex items-center gap-1 active:scale-95 ${picked ? 'bg-pink-500 text-white' : 'bg-white/10 text-white/75'}`}>
@@ -553,14 +786,15 @@ function Cell({ board, cell, letter, name, picked, onPick }: {
 function AddModels({ styles, board, onAdd, onClose }: {
   styles: ImageStyle[]; board: Comparison; onAdd: (ids: string[]) => Promise<void>; onClose: () => void
 }) {
-  const offer = styles.filter(s => !s.edits && !s.upscales && !s.animates && styleUsable(s) && !board.styles.some(b => b.id === s.id))
+  const video = isVideoBoard(board)
+  const offer = styles.filter(s => (video ? !!s.animates : !s.edits && !s.upscales && !s.animates) && styleUsable(s) && !board.styles.some(b => b.id === s.id))
   const [chosen, setChosen] = useState<string[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   return (
     <div className="rounded-2xl bg-white/5 border border-pink-400/30 p-3 flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <span className="text-[14px] font-semibold text-white flex-1">Add models to this board</span>
+        <span className="text-[14px] font-semibold text-white flex-1">Add {video ? 'animators' : 'models'} to this board</span>
         <button type="button" onClick={onClose} aria-label="Close" className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-white/70"><X size={16} /></button>
       </div>
       <span className="text-[13px] text-white/50">They draw the same rows with the same seeds, so they line up with the rest.</span>
@@ -581,7 +815,7 @@ function AddModels({ styles, board, onAdd, onClose }: {
       <button type="button" disabled={chosen.length === 0 || busy}
         onClick={async () => { setBusy(true); try { await onAdd(chosen) } catch (err) { setError(err instanceof Error ? err.message : 'could not add them'); setBusy(false) } }}
         className={`h-12 rounded-xl text-[14px] font-semibold ${chosen.length ? 'bg-pink-500/30 border border-pink-400/45 text-white' : 'bg-white/5 text-white/30'}`}>
-        Add {chosen.length || ''} and draw {chosen.length * board.rows.length || ''} pictures
+        Add {chosen.length || ''} and {video ? 'animate' : 'draw'} {chosen.length * board.rows.length || ''} {video ? 'clips' : 'pictures'}
       </button>
     </div>
   )

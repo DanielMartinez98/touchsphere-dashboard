@@ -26,6 +26,8 @@ function animatorLabel(id: string): string {
   if (id === 'wf:anisora-v3.2') return 'AniSora'
   if (id === 'wf:minimax-h3') return 'MiniMax H3'
   if (id === 'wf:minimax-h3-turbo') return 'H3 Turbo'
+  if (id === 'wf:minimax-h3-fast') return 'FastH3'
+  if (id === 'wf:minimax-h3-dasiwa') return 'DaSiWa'
   return id.replace(/^wf:/, '')
 }
 

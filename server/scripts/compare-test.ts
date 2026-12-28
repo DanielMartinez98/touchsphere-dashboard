@@ -145,10 +145,17 @@ async function fakeComfy(files: string[], ckpts: string[]): Promise<{ url: strin
         const id = decodeURIComponent(url.slice('/history/'.length))
         const s = sent.find(x => x.id === id)
         if (!s || Date.now() < s.readyAt) return json({})
-        return json({ [id]: { outputs: { '9': { images: [{ filename: `${id}.png`, subfolder: '', type: 'output' }] } }, status: { completed: true, status_str: 'success' } } })
+        // An animator's graph saves a clip and its poster, the way SaveVideo reports one.
+        const clip = Object.values(s.graph).some(n => n.class_type === 'SaveVideo')
+        return json({ [id]: { outputs: {
+          '9': { images: [{ filename: `${id}.png`, subfolder: '', type: 'output' }] },
+          ...(clip ? { '15': { images: [{ filename: `${id}.mp4`, subfolder: '', type: 'output' }], animated: [true] } } : {}),
+        }, status: { completed: true, status_str: 'success' } } })
       }
       if (url.startsWith('/view')) {
         const q = new URL(url, 'http://x').searchParams
+        const clip = sent.find(x => `${x.id}.mp4` === q.get('filename'))
+        if (clip) { res.setHeader('Content-Type', 'video/mp4'); return res.end(Buffer.from(`fake clip ${clip.model} ${clip.seed}`)) }
         const s = sent.find(x => `${x.id}.png` === q.get('filename'))
         if (!s) { res.statusCode = 404; return res.end() }
         // Drawn at a quarter of the asked size: a board is about telling models apart.
@@ -335,6 +342,42 @@ async function main(): Promise<void> {
     check('deleting a board deletes its pictures', del.json.ok && picsBefore === 8 && picsAfter === 0, `${picsBefore} → ${picsAfter}`)
     const list = await api<{ boards: Board[] }>('/api/image/compare')
     check('…and it leaves the list', !list.json.boards.some(x => x.id === id))
+
+    console.log('\nA video board: animators on one picture')
+    const animators = models.json.styles.filter(s => !s.missing.length && s.animates).map(s => s.id)
+    const h3s = animators.filter(a => a.startsWith('wf:minimax-h3-'))
+    check('FastH3 and DaSiWa are offered as animators', animators.includes('wf:minimax-h3-fast') && animators.includes('wf:minimax-h3-dasiwa'), animators.join(', '))
+    const up = await fetch(`${base}/api/image/upload`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: picture(512, 768, 'upload', 1) })
+    const src = await up.json() as { id: string }
+    const painter = await api<{ error?: string }>('/api/image/compare', { body: { kind: 'video', source: src.id, prompts: ['she waves'], styles: [pick3[0], pick3[1]], seeds: 1 } })
+    check('a video board refuses drawing styles', painter.status === 400, `${painter.status} ${painter.json.error ?? ''}`)
+    const nosrc = await api<{ error?: string }>('/api/image/compare', { body: { kind: 'video', prompts: ['she waves'], styles: h3s.slice(0, 2), seeds: 1 } })
+    check('…and needs a picture to start from', nosrc.status === 400, `${nosrc.status} ${nosrc.json.error ?? ''}`)
+    const sentBefore = sent.length
+    const vid = await api<Board & { kind?: string; source?: string; seconds?: number; width: number; height: number; error?: string }>('/api/image/compare', {
+      body: { kind: 'video', source: src.id, seconds: 4, prompts: ['she waves'], styles: ['wf:minimax-h3-fast', 'wf:minimax-h3-dasiwa'], seeds: 1, improve: false },
+    })
+    check('POST /compare makes a video board the shape of its picture',
+      vid.status === 202 && vid.json.kind === 'video' && vid.json.source === src.id && vid.json.seconds === 4 && vid.json.width === 512 && vid.json.height === 768,
+      `${vid.status} ${vid.json.error ?? ''} ${vid.json.kind} ${vid.json.width}x${vid.json.height}`)
+    const vdone = await waitFor(vid.json.id, b => b.status === 'done', 120_000)
+    const vcells = vdone.cells as (Cell & { video?: string })[]
+    check('every clip lands with its video', vcells.length === 2 && vcells.every(c => c.status === 'ready' && /\.mp4$/.test(c.video ?? '')), JSON.stringify(vcells.map(c => [c.status, c.video, c.error])))
+    const graphs = sent.slice(sentBefore).map(x => x.graph).filter(g => Object.values(g).some(n => n.class_type === 'MiniMaxH3ImageToVideo'))
+    const i2v = graphs.map(g => Object.values(g).find(n => n.class_type === 'MiniMaxH3ImageToVideo')!.inputs)
+    check('both clips start from the board\'s picture, at the same seed', graphs.length === 2 && new Set(graphs.map(seedOf)).size === 1
+      && graphs.every(g => Object.values(g).some(n => n.class_type === 'LoadImage' && n.inputs['image'] === 'src.png')), `${graphs.length} graphs, seeds ${graphs.map(seedOf)}`)
+    check('…at 4 s (107 frames, 17k + 5)', i2v.every(x => x['length'] === 107), JSON.stringify(i2v.map(x => x['length'])))
+    const fastG = graphs.find(g => modelOf(g).startsWith('fastvideo_fasth3'))
+    const vsa = fastG && Object.values(fastG).find(n => n.class_type === 'BlockSparseAttention')
+    const sched = fastG && Object.values(fastG).find(n => n.class_type === 'BasicScheduler')
+    check('FastH3 runs through sparse attention at 8 steps', !!vsa && vsa.inputs['selection'] === 'vsa' && sched?.inputs['steps'] === 8
+      && JSON.stringify(sched?.inputs['model']) === JSON.stringify(['23', 0]), JSON.stringify([vsa?.inputs, sched?.inputs]))
+    const dasG = graphs.find(g => modelOf(g).startsWith('dasiwa_'))
+    const dasPick = dasG && Object.values(dasG).find(n => n.class_type === 'KSamplerSelect')
+    check('DaSiWa samples with euler', dasPick?.inputs['sampler_name'] === 'euler', JSON.stringify(dasPick?.inputs))
+    const clipRes = await fetch(`${base}/api/image/file/${vcells[0]!.video}`)
+    check('a clip cell\'s video is served', clipRes.ok, String(clipRes.status))
   } finally {
     if (!SERVE) server.kill()
   }

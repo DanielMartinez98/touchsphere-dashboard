@@ -473,7 +473,7 @@ export default function ImageExpanded({
   // The gallery's delete buttons live behind "Select": a trash can on every
   // thumbnail was the loudest thing in the grid and the easiest mis-tap on it.
   const [selecting, setSelecting] = useState(false)
-  // Draw or Compare models, remembered per device like the other panel state.
+  // Draw or Compare, remembered per device like the other panel state.
   const [tab, setTabState] = useState<'draw' | 'compare'>(() => {
     try { return localStorage.getItem('image.tab') === 'compare' ? 'compare' : 'draw' } catch { return 'draw' }
   })
@@ -579,13 +579,13 @@ export default function ImageExpanded({
       }}
     >
       {/* Title and the two things this corner does. Draw is one picture;
-          Compare models is the same prompt through several models, as a board
+          Compare is the same prompt through several models (or one picture through several animators), as a board
           to pick winners from. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 shrink-0 pr-14">
         <Sparkles size={20} className="text-pink-300" />
-        <h2 className="text-lg font-semibold text-white mr-auto">{tab === 'compare' ? 'Compare models' : source ? 'Change a picture' : 'Draw a picture'}</h2>
+        <h2 className="text-lg font-semibold text-white mr-auto">{tab === 'compare' ? 'Compare' : source ? 'Change a picture' : 'Draw a picture'}</h2>
         <div role="tablist" aria-label="Draw or compare" className="flex p-1 rounded-2xl bg-white/5 border border-hairline">
-          {([['draw', 'Draw', <Sparkles key="d" size={15} />], ['compare', 'Compare models', <Columns3 key="c" size={15} />]] as const).map(([id, label, icon]) => (
+          {([['draw', 'Draw', <Sparkles key="d" size={15} />], ['compare', 'Compare', <Columns3 key="c" size={15} />]] as const).map(([id, label, icon]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
               className={`h-11 px-4 rounded-xl text-[14px] font-semibold flex items-center gap-1.5 transition-colors ${
                 tab === id ? 'bg-pink-500/25 text-white border border-pink-400/40' : 'text-white/55 border border-transparent'}`}>

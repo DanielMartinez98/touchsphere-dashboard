@@ -449,6 +449,7 @@ router.post('/plan/:id/cancel', (req: Request, res: Response) => {
 // GET  /compare                    every board, newest first
 // POST /compare/estimate           { styles, pictures, improve } → { ms } before anything is queued
 // POST /compare                    { prompts[], styles[], seeds, width, height, orientation, improve, promptOption, blind, name }
+//                                  kind 'video' + source (a gallery id) + seconds: animators on one picture
 // GET  /compare/:id
 // POST /compare/:id/pick           { row, style|null }
 // POST /compare/:id/reveal         { revealed }
@@ -478,6 +479,9 @@ router.post('/compare', async (req: Request, res: Response) => {
   const o = body?.['orientation']
   try {
     const b = await createBoard({
+      ...(body?.['kind'] === 'video' ? { kind: 'video' as const } : {}),
+      ...(typeof body?.['source'] === 'string' && /^[a-f0-9]{32}$/.test(body['source']) ? { source: body['source'] } : {}),
+      ...(num('seconds') !== undefined ? { seconds: num('seconds')! } : {}),
       prompts: strList(body?.['prompts'], 6),
       styles: strList(body?.['styles']),
       seeds: num('seeds') ?? 1,
