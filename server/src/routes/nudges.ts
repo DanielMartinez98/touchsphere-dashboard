@@ -33,8 +33,11 @@ router.post('/snooze', (req: Request, res: Response) => {
 
 // POST /api/nudges/activity — the kiosk saw a touch. Only "someone touched
 // the screen", never what was touched; it stands in for the desk sensor.
-router.post('/activity', (_req: Request, res: Response) => {
-  noteActivity()
+// { touch: false } only reports the kiosk's time zone ({ tz }), which is what
+// quiet hours and "good morning" are measured in.
+router.post('/activity', (req: Request, res: Response) => {
+  const b = (req.body ?? {}) as { touch?: unknown; tz?: unknown }
+  noteActivity(b.touch !== false, b.tz)
   res.json({ ok: true })
 })
 
