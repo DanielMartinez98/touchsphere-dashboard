@@ -94,6 +94,51 @@
   -webkit-touch-callout: default;
 }
 
+/* A made clip's scrub bar (ClipControls in ClipVideo.tsx). Taller than the
+   weather's: it is dragged with a fingertip at arm's length, and the whole
+   40px row is the target even though the track is 8px. */
+.clip-scrub {
+  height: 40px;
+  outline: none;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  touch-action: none;
+}
+.clip-scrub::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    #f472b6 var(--scrub-val, 0%),
+    rgba(255, 255, 255, 0.18) var(--scrub-val, 0%)
+  );
+}
+.clip-scrub::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 4px rgba(244, 114, 182, 0.55);
+  margin-top: -10px;
+}
+.clip-scrub::-moz-range-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.18);
+}
+.clip-scrub::-moz-range-progress { height: 8px; border-radius: 9999px; background: #f472b6; }
+.clip-scrub::-moz-range-thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 4px rgba(244, 114, 182, 0.55);
+  border: none;
+}
+
 /* Time scrubber slider */
 .time-scrubber {
   height: 6px;

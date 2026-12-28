@@ -29,7 +29,7 @@
 // belong here rather than in the gallery grid, because looking at a render full
 // size is the moment you decide it's nearly right and want another go at it.
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   X, AlertTriangle, RefreshCw, ChevronLeft, ChevronRight, Copy, Check, Wand2, Brush, Info, Lasso, GitBranch, Sparkles, Clapperboard} from 'lucide-react'
@@ -40,7 +40,8 @@ import { redrawImage, reuseImagePrompt } from '../hooks/useImagePrompt'
 import { animatorStyles, enhanceImage, upscalerStyle } from '../hooks/useImages'
 import { onServerEvent } from '../hooks/useServerEvents'
 import type { ImproverOutcome, StoredImage } from '../hooks/useImages'
-import { ClipSoundButton, ClipVideo } from './ClipVideo'
+import { ClipControls, ClipVideo } from './ClipVideo'
+import { useKeyboardMode } from '../hooks/useKeyboardMode'
 import AnimateSheet from './widgets/ImageWidget/AnimateSheet'
 
 /**
@@ -157,6 +158,18 @@ export function ImageOverlay() {
   // the poster. From the gallery entry for a re-shown one, from the job for
   // one that has just finished under the frame.
   const videoUrl = entry?.videoUrl ?? job?.videoUrl
+  // The <video> on screen, for the clip controls beside it and the space bar.
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null)
+  // The made clips either side of this one, skipping pictures, for the clip
+  // bar's ⏮ / ⏭: the side arrows page through everything, these only through
+  // clips, which is what "the next video" means.
+  const prevClip = index > 0 ? [...gallery.slice(0, index)].reverse().find(g => g.videoUrl) : undefined
+  const nextClip = index >= 0 ? gallery.slice(index + 1).find(g => g.videoUrl) : undefined
+  // Download only where there is somewhere to keep the file: the kiosk has none.
+  const canDownload = useKeyboardMode() === 'native'
+  const clipDownload = videoUrl && canDownload
+    ? { href: videoUrl, name: clipFileName(target?.prompt ?? '', target?.jobId ?? '') }
+    : undefined
 
   const show = useCallback((entry: GalleryEntry) => {
     // Paging inside full screen stays in full screen: the next open's seq is
@@ -170,12 +183,57 @@ export function ImageOverlay() {
   useEffect(() => {
     if (!target) return
     const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      // A focused scrub bar takes the arrows for itself (a few seconds back
+      // or forward); a field keeps its own keys.
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
       if (e.key === 'ArrowLeft'  && prev) show(prev)
       if (e.key === 'ArrowRight' && next) show(next)
+      // Space pauses a clip, as in every video player.
+      if (e.key === ' ' && videoEl) {
+        e.preventDefault()
+        if (videoEl.paused) void videoEl.play().catch(() => {})
+        else videoEl.pause()
+      }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [target, prev, next, show])
+  }, [target, prev, next, show, videoEl])
+
+  // A sideways swipe over the picture pages to the one either side, like the
+  // arrows. The controls bar opts out (data-noswipe), so dragging the scrub
+  // bar never turns the page, and the click a swipe ends with is swallowed so
+  // it does not also fill the screen.
+  const swipe = useRef<{ x: number; y: number; id: number } | null>(null)
+  const swallowClick = useRef(false)
+  const onSwipeStart = (e: ReactPointerEvent) => {
+    if ((e.target as HTMLElement).closest('[data-noswipe]')) { swipe.current = null; return }
+    swipe.current = { x: e.clientX, y: e.clientY, id: e.pointerId }
+  }
+  const onSwipeEnd = (e: ReactPointerEvent) => {
+    const s0 = swipe.current
+    swipe.current = null
+    if (!s0 || s0.id !== e.pointerId) return
+    const dx = e.clientX - s0.x
+    const dy = e.clientY - s0.y
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+    const to = dx < 0 ? next : prev
+    if (!to) return
+    swallowClick.current = true
+    window.setTimeout(() => { swallowClick.current = false }, 400)
+    show(to)
+  }
+  const swipeHandlers = {
+    // Vertical drags stay with the browser; sideways ones are ours, or the
+    // browser would claim them and cancel the pointer before it lifts.
+    style: { touchAction: 'pan-y' as const },
+    onPointerDown: onSwipeStart,
+    onPointerUp: onSwipeEnd,
+    onPointerCancel: () => { swipe.current = null },
+    onClickCapture: (e: { preventDefault(): void; stopPropagation(): void }) => {
+      if (swallowClick.current) { e.preventDefault(); e.stopPropagation(); swallowClick.current = false }
+    },
+  }
 
   const retry = useCallback(() => {
     if (!target) return
@@ -203,7 +261,7 @@ export function ImageOverlay() {
   // arrows. Only the close button — the picture, and the way out.
   if (filled && url) {
     return createPortal(
-      <div className="fixed inset-0 z-[9400] bg-black flex items-center justify-center">
+      <div className="fixed inset-0 z-[9400] bg-black flex items-center justify-center" {...swipeHandlers}>
         <button
           type="button"
           onClick={() => setFill({ on: false, seq })}
@@ -211,10 +269,21 @@ export function ImageOverlay() {
           className="w-full h-full flex items-center justify-center"
         >
           {videoUrl
-            ? <ClipVideo src={videoUrl} poster={url} className="max-w-full max-h-full object-contain" />
+            ? <ClipVideo src={videoUrl} poster={url} onElement={setVideoEl} className="max-w-full max-h-full object-contain" />
             : <img src={url} alt={target.prompt} className="max-w-full max-h-full object-contain" />}
         </button>
-        {videoUrl && <ClipSoundButton className="left-1/2 -translate-x-1/2" style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }} />}
+        {/* A clip keeps its controls in full screen: pausing is the one
+            thing everybody needs while looking at it. */}
+        {videoUrl && (
+          <ClipControls
+            video={videoEl}
+            onPrev={prevClip ? () => show(prevClip) : undefined}
+            onNext={nextClip ? () => show(nextClip) : undefined}
+            download={clipDownload}
+            className="absolute left-1/2 -translate-x-1/2 w-[min(640px,calc(100%-1.5rem))]"
+            style={{ bottom: 'max(1rem, env(safe-area-inset-bottom))' }}
+          />
+        )}
         {/* Only the way out. No arrows here: full screen is for looking at
             one picture, and the framed view a tap away still pages through
             them (the arrow keys still work from here on a keyboard). */}
@@ -291,8 +360,9 @@ export function ImageOverlay() {
         </div>
 
         {/* ── The picture ── */}
-        <div className="min-w-0 min-h-0 flex items-center justify-center px-3 pb-2 relative
-                        lg:col-start-1 lg:row-start-1 lg:row-span-2 lg:p-3">
+        <div className={`min-w-0 min-h-0 flex ${videoUrl && url ? 'flex-col gap-2' : ''} items-center justify-center px-3 pb-2 relative
+                        lg:col-start-1 lg:row-start-1 lg:row-span-2 lg:p-3`}
+             {...swipeHandlers}>
           {url ? (
             // The picture is a button: tapping it is how the frame gets out of
             // the way (see `filled` above). `contain` rather than `cover`: a
@@ -307,12 +377,12 @@ export function ImageOverlay() {
               type="button"
               onClick={() => setFill({ on: true, seq })}
               aria-label="Show the picture full screen"
-              className="w-full h-full min-h-0 flex items-center justify-center"
+              className="w-full flex-1 h-full min-h-0 flex items-center justify-center"
             >
               {videoUrl
                 // Looping: a few seconds of motion is meant to be watched more
                 // than once. Sound follows the speaker button (ClipVideo.tsx).
-                ? <ClipVideo src={videoUrl} poster={url} className="w-full h-full object-contain" />
+                ? <ClipVideo src={videoUrl} poster={url} onElement={setVideoEl} className="w-full h-full object-contain" />
                 : <img src={url} alt={target.prompt} className="w-full h-full object-contain" />}
             </button>
           ) : failed ? (
@@ -337,7 +407,17 @@ export function ImageOverlay() {
             />
           )}
 
-          {url && videoUrl && <ClipSoundButton className="bottom-4 left-1/2 -translate-x-1/2" />}
+          {/* Under the clip rather than over it, so no part of the picture
+              is hidden behind the bar. */}
+          {url && videoUrl && (
+            <ClipControls
+              video={videoEl}
+              onPrev={prevClip ? () => show(prevClip) : undefined}
+              onNext={nextClip ? () => show(nextClip) : undefined}
+              download={clipDownload}
+              className="w-full max-w-[640px] shrink-0"
+            />
+          )}
 
           {/* Stepping between pictures. Over the image rather than in a row under
               it, because the image is sized to fill whatever is left and a row
@@ -1004,4 +1084,10 @@ function ImproverLine({ outcome }: { outcome: ImproverOutcome | undefined }) {
       <span className="min-w-0 break-words">{text}</span>
     </p>
   )
+}
+
+/** A file name for a downloaded clip: the first words of its prompt. */
+function clipFileName(prompt: string, id: string): string {
+  const words = prompt.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean).slice(0, 6).join('-')
+  return `${words || 'clip'}-${id.slice(0, 6) || 'video'}.mp4`
 }
