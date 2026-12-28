@@ -800,11 +800,12 @@ async function callOllama(messages: ChatMessage[]): Promise<OllamaResponse> {
     && (OLLAMA_FALLBACK_URL !== OLLAMA_URL || OLLAMA_FALLBACK_MODEL !== chatModel())
     // Its GPU box switched off (Settings → AI box): nothing to wait 120 s for.
     && !aiBoxDown(OLLAMA_FALLBACK_URL)
-  // 429 is a quota, 5xx is the service; a network failure comes back as 0.
-  // 4xx other than 429 is our request being wrong, which the fallback would
-  // get wrong too.
+  // 429 is a quota, 401/402/403 a key or a bill (Ollama's cloud answers 402
+  // when the account is out of credit), 5xx is the service; a network failure
+  // comes back as 0. Any other 4xx is our request being wrong, which the
+  // fallback would get wrong too.
   const chatPlace = placeOf(ollamaUrlFor('chat'), boxNameFor)
-  if (first.status === 200 || !canFallBack || (first.status !== 429 && first.status !== 0 && first.status < 500)) {
+  if (first.status === 200 || !canFallBack || (![0, 401, 402, 403, 429].includes(first.status) && first.status < 500)) {
     noteUse('chat', { model: chatModel(), backup: false, ok: first.status === 200, where: chatPlace, ...(first.status === 200 ? {} : { why: `answered ${first.status || 'nothing'}` }) })
     return first
   }

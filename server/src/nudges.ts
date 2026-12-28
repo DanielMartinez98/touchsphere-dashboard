@@ -64,6 +64,8 @@ export interface NudgeSettings {
   sources: { calendar: boolean; tasks: boolean; mail: boolean; claude: boolean; weather: boolean; breaks: boolean }
   /** ISO time until which nothing is said; null = not snoozed. */
   snoozeUntil: string | null
+  /** IANA zone the clocks go by; '' = the one the screens report. */
+  timeZone: string
 }
 
 export interface Nudge {
@@ -98,6 +100,7 @@ export const DEFAULT_NUDGE_SETTINGS: NudgeSettings = {
   meetingLeadMin: 10,
   sources: { calendar: true, tasks: true, mail: true, claude: true, weather: true, breaks: true },
   snoozeUntil: null,
+  timeZone: '',
 }
 
 // ── storage ─────────────────────────────────────────────────────────────────
@@ -142,6 +145,7 @@ export function cleanSettings(raw: Partial<NudgeSettings> | null | undefined, d:
       claude: bool(src.claude, d.sources.claude), weather: bool(src.weather, d.sources.weather), breaks: bool(src.breaks, d.sources.breaks),
     },
     snoozeUntil: snooze && Date.parse(snooze) > Date.now() ? snooze : null,
+    timeZone: r.timeZone === '' ? '' : typeof r.timeZone === 'string' && r.timeZone.length <= 64 && validTz(r.timeZone) ? r.timeZone : d.timeZone,
   }
 }
 
@@ -201,6 +205,7 @@ function saveRun(): void {
 // "today" and "at 3 PM" are the person's. Their time zone is the kiosk's: the
 // browser knows it and reports it (POST /api/nudges/activity {tz}), kept in the
 // run state so a restart remembers it. TZ in the env wins when set.
+const isUtc = (tz: string) => /^(Etc\/)?(UTC|UCT|GMT|Universal|Zulu)([+-]?0)?$/i.test(tz)
 function validTz(tz: string): boolean {
   try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true } catch { return false }
 }
@@ -208,11 +213,16 @@ export function nudgeTimeZone(): string {
   loadRun()
   const env = process.env['TZ']
   if (env && validTz(env)) return env
+  const chosen = readNudgeSettings().timeZone
+  if (chosen) return chosen
   return run.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 }
 export function noteTimeZone(tz: unknown): void {
   if (typeof tz !== 'string' || !tz || tz.length > 64 || !validTz(tz)) return
   loadRun()
+  // A Pi left on its factory clock says UTC. Once any screen has named a real
+  // zone, a UTC report does not undo it.
+  if (isUtc(tz) && run.tz && !isUtc(run.tz)) return
   if (run.tz !== tz) { run.tz = tz; saveRun() }
 }
 /** The wall clock in the person's time zone. */
