@@ -59,6 +59,17 @@ services:
       COMFYUI_URL: ${COMFYUI_URL:-}
       # The events-only listener above (see .env.example, Claude agents corner).
       AGENTS_FUNNEL_PORT: ${AGENTS_FUNNEL_PORT:-3004}
+      # The local browser that reads pages this server's own fetch cannot
+      # (Cloudflare walls, JavaScript-only pages): what Ollama's hosted search
+      # used to do in the cloud. Empty in .env turns it off.
+      CRAWL4AI_URL: ${CRAWL4AI_URL-http://crawl4ai:11235}
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-touchsphere-crawl4ai-local}
+    # `up -d app` (what the self-update runs) starts this with the app; not
+    # required, so a box where it cannot start still gets the app.
+    depends_on:
+      crawl4ai:
+        condition: service_started
+        required: false
     # host.docker.internal resolves on Docker Desktop but not on Linux unless
     # mapped; this maps it, so the AI stack started on THIS box by
     # scripts/local-ai/install.sh (its own compose project, ports on the host)
@@ -99,6 +110,23 @@ services:
       # for an instance nothing but the app can reach.
       SEARXNG_SECRET: ${SEARXNG_SECRET:-touchsphere-searxng-local}
       SEARXNG_BASE_URL: http://searxng:8080/
+
+  # ── Crawl4AI — a headless browser that reads pages ───────────────────────
+  # SearXNG finds pages but only returns snippets; this reads the whole page
+  # through a real Chromium, so sites that refuse a bare server fetch (every
+  # Fandom wiki, StrategyWiki) and pages that need JavaScript are readable with
+  # no cloud call. Not exposed to the host — only the app talks to it. Since
+  # 0.9 it requires a token; the app sends the same one.
+  crawl4ai:
+    image: unclecode/crawl4ai:0.9.7
+    container_name: touchsphere-crawl4ai
+    restart: unless-stopped
+    expose:
+      - "11235"
+    shm_size: 1g
+    mem_limit: 2g
+    environment:
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-touchsphere-crawl4ai-local}
 
   # ── Kokoro — local neural TTS ─────────────────────────────────────────────
   # Runs the 82M-param Kokoro model on CPU and speaks OpenAI's

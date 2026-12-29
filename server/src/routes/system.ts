@@ -4,7 +4,7 @@ import { sttProviders, sttSummary, whisperUrl } from './stt'
 import { ttsChainSummary } from './tts'
 import { aiBoxView, aiBoxesEnabled, boxUrl } from '../ai-box'
 import { ollamaUrlFor, resolveAll, serviceUrl } from '../ai-devices'
-import { SEARCH_PROVIDERS, SEARCH_LOCAL_FIRST } from '../research'
+import { SEARCH_PROVIDERS, SEARCH_LOCAL_FIRST, BROWSER_READER } from '../research'
 import { buildTime, gitSha, updateHistory } from '../update-history'
 
 const router = Router()
@@ -442,7 +442,8 @@ router.get('/debug', (_req: Request, res: Response) => {
       stt:    sttSummary(),
       tts:    ttsChainSummary(),
       search: SEARCH_PROVIDERS.map(p => p === 'ollama' ? 'ollama hosted (cloud)' : p === 'searxng' ? 'searxng (local)' : p).join(' → ')
-        + (SEARCH_LOCAL_FIRST ? ' (SEARCH_PREFER_LOCAL)' : ''),
+        + (SEARCH_LOCAL_FIRST ? ' (local first)' : '')
+        + (BROWSER_READER ? '; pages it cannot fetch: crawl4ai (local)' : ''),
       chat:   `${env['OLLAMA_MODEL'] ?? 'gemma3 (default)'} at ${ollamaUrlFor('chat')}`
         + (env['OLLAMA_FALLBACK_URL'] ? ` → ${env['OLLAMA_FALLBACK_MODEL'] ?? env['OLLAMA_MODEL'] ?? ''} at ${boxUrl(env['OLLAMA_FALLBACK_URL'])}` : ''),
     },
