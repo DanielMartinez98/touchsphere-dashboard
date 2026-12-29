@@ -353,13 +353,19 @@ let slowSeconds = 0
 let reports = 0
 /** The dashboard's own avatar reports its rate here once a second (not the
  *  Settings preview, which shares the GPU with the one behind it). */
-export function noteAvatarFps(v: number) {
+export function noteAvatarFps(v: number, cost?: { script: number; pose: number; hair: number; draw: number }) {
   setAvatarFps(v)
   // The kiosk's console cannot be read, so its rate goes to the server's log
   // once, after the model has settled.
   // Twice: once the model has settled, and again after the light profile has
   // had time to find its drawing size.
-  if (v > 0 && (++reports === 20 || reports === 90)) clientLog('info', `avatar: ${getAvatarQuality()} quality, ${v} fps, GPU "${gpuRenderer() || 'unknown'}"`)
+  if (v > 0 && (++reports === 20 || reports === 90)) {
+    // The script share says which side is slow: near the whole frame (1000 / fps
+    // ms) and it is this page's own work; a small part of it and the frame is
+    // waiting on the GPU or the compositor.
+    const where = cost ? `, script ${cost.script} ms a frame (pose ${cost.pose}, hair ${cost.hair}, draw call ${cost.draw})` : ''
+    clientLog('info', `avatar: ${getAvatarQuality()} quality, ${v} fps, GPU "${gpuRenderer() || 'unknown'}"${where}`)
+  }
   if (qualityChoice !== 'auto' || autoLight || forcedQuality() || getAvatarQuality() === 'light') return
   if (v <= 0 || document.visibilityState !== 'visible') { slowSeconds = 0; return }
   slowSeconds = v < AUTO_LIGHT_BELOW_FPS ? slowSeconds + 1 : 0

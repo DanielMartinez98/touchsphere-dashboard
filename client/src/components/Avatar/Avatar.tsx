@@ -77,7 +77,8 @@ interface Props {
   /** 'light' is for a slow graphics chip (the kiosk's Pi): see lightweight.ts.
    *  Read once when the scene is built, so change it by remounting (a key). */
   quality?: AvatarQuality
-  onFps?: (fps: number) => void
+  /** Once a second: the rate, and where a frame's script time went (ms). */
+  onFps?: (fps: number, cost?: FrameCost) => void
 }
 
 // Rim-light colours reuse the sphere's state language so the two visuals feel
@@ -128,6 +129,11 @@ const HAIR_MAX_DRAG = 0.55
  *  loses the rest of its time, so the hair can't be flung through her. */
 const PHYSICS_DT = 1 / 60
 const PHYSICS_MAX_STEPS = 3
+/** The light profile steps the hair once a frame. Measured on the Pi 5: at 19
+ *  fps a frame asked for three steps of 244 joints, which made a slow frame
+ *  slower still, and drawing fewer pixels bought nothing. The hair swings a
+ *  little looser at one step; it no longer costs the frame rate. */
+const LIGHT_PHYSICS_MAX_STEPS = 1
 /** An authored clip is fully handed back to the procedural pose by its last frame. */
 const CLIP_FADE_OUT_S = 0.35
 
@@ -345,6 +351,11 @@ function eyeClosers(vrm: VRM): Set<string> {
   }
   return out
 }
+
+/** Milliseconds of script per frame, averaged over a second: all of it, and
+ *  the three parts worth telling apart (posing the body, stepping hair and
+ *  skirt, handing the frame to the GPU). What the GPU then does is not in it. */
+export interface FrameCost { script: number; pose: number; hair: number; draw: number }
 
 export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolume, modelUrl, animUrl, motions, zoom, offsetY, trackPointer = true, viewYaw = 0, cameraMoves = true, quality = 'full', onStatus, onFps }: Props) {
   const mountRef       = useRef<HTMLDivElement>(null)
@@ -792,6 +803,10 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
 
     // FPS sampling.
     let frames = 0
+    // Where a frame's script time goes, for the kiosk's log line: its console
+    // cannot be read. Milliseconds summed over the current second.
+    const cost = { script: 0, pose: 0, hair: 0, draw: 0 }
+    const costAt = [0, 0, 0]
     let fpsWindowStart = performance.now()
 
     // Light only: the search for a buffer size this GPU can draw at the cap.
@@ -839,6 +854,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       }
       const delta = clock.getDelta()
       time += delta
+      costAt[0] = costAt[1] = costAt[2] = performance.now()
       // Frame-rate independent easing: k(rate) moves `rate`-per-second of the gap.
       const k = (rate: number) => 1 - Math.exp(-delta * rate)
 
@@ -1049,12 +1065,15 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         // whole vrm.update, which also poses the raw skeleton the springs
         // hang from; the rest are spring steps alone, and the materials are
         // given the time those took.
-        const physT = Math.min(delta, PHYSICS_MAX_STEPS / 30)
-        const physN = Math.min(PHYSICS_MAX_STEPS, Math.max(1, Math.ceil(physT / PHYSICS_DT - 0.01)))
+        costAt[1] = performance.now()
+        const physMax = light ? LIGHT_PHYSICS_MAX_STEPS : PHYSICS_MAX_STEPS
+        const physT = Math.min(delta, physMax / 30)
+        const physN = Math.min(physMax, Math.max(1, Math.ceil(physT / PHYSICS_DT - 0.01)))
         const physH = physT / physN
         vrm.update(physH)
         for (let i = 1; i < physN; i++) vrm.springBoneManager?.update(physH)
         if (physN > 1) for (const m of vrm.materials ?? []) (m as { update?: (dt: number) => void }).update?.(physT - physH)
+        costAt[2] = performance.now()
 
         // ── The artist's facial expressions ──────────────────────────────────
         // Applied AFTER vrm.update(), because the expression manager writes morph
@@ -1121,13 +1140,20 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       if (toonRims.length) for (const c of toonRims) c.copy(rimColor).multiplyScalar(rimLevel * TOON_RIM_LEVEL)
       else { rim.color.copy(rimColor); rim.intensity = RIM_BASE * rimLevel }
 
+      const drawAt = performance.now()
       renderer.render(scene, camera)
 
       frames++
       const now = performance.now()
+      cost.pose += costAt[1] - costAt[0]
+      cost.hair += costAt[2] - costAt[1]
+      cost.draw += now - drawAt
+      cost.script += now - costAt[0]
       if (now - fpsWindowStart >= 1000) {
         const fps = Math.round((frames * 1000) / (now - fpsWindowStart))
-        onFpsRef.current?.(fps)
+        const per = (ms: number) => Math.round((ms / Math.max(1, frames)) * 10) / 10
+        onFpsRef.current?.(fps, { script: per(cost.script), pose: per(cost.pose), hair: per(cost.hair), draw: per(cost.draw) })
+        cost.script = cost.pose = cost.hair = cost.draw = 0
         if (light) tuneLightScale(fps)
         frames = 0
         fpsWindowStart = now
