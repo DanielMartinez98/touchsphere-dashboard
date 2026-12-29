@@ -353,3 +353,5 @@ device (Settings, Auto by default). Nothing in a gesture needs to know: write
 gestures as before, and film one in the light profile with `--quality light`
 when a face or a prop matters to it.
 
+
+Still under 27 fps in light, the drawing buffer shrinks a step at a time (100, 85, 70, 60 %) while the canvas keeps its size on screen. A step that buys under 2 fps is taken back and the search stops, since the GPU was then not short of pixels. The result is kept per device (`ts_avatar_light_scale`; delete it to search again) and every step is a `[client:kiosk] avatar: drawing at …` line in the server log.

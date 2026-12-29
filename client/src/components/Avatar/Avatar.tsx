@@ -7,6 +7,7 @@ import type { AppMode } from '../../hooks/useAppMode'
 import type { AvatarStatus } from '../../hooks/useAvatar'
 import { getMouthLevel, getMouthShape } from '../../utils/lipsync'
 import { onCue } from '../../utils/avatarCues'
+import { clientLog } from '../../utils/clientLog'
 import { Rig } from './rig'
 import { addMissingSprings, weighLongHair } from './springBones'
 import { hideOutlines, shrinkTextures, trimMorphTargets, type AvatarQuality } from './lightweight'
@@ -94,6 +95,22 @@ const MAX_PIXEL_RATIO = 1.5
  *  between 25 and 45, and leaves the Pi time for the rest of the page. */
 const LIGHT_PIXEL_RATIO = 1
 const LIGHT_FRAME_S = 1 / 30
+/** Light only: when the rate still sits under this, the drawing buffer shrinks
+ *  a step at a time (the canvas keeps its size on screen, so she gets a little
+ *  softer, never smaller). A step that buys under LIGHT_SCALE_GAIN frames is
+ *  taken back and the search ends: the GPU was not short of pixels. The answer
+ *  is kept per device, so the next load starts where this one settled. */
+const LIGHT_SCALE_BELOW_FPS = 27
+const LIGHT_SCALE_STEPS = [1, 0.85, 0.7, 0.6]
+const LIGHT_SCALE_GAIN = 2
+const LIGHT_SCALE_KEY = 'ts_avatar_light_scale'
+function savedLightScale(): { step: number; done: boolean } {
+  try {
+    const v = JSON.parse(localStorage.getItem(LIGHT_SCALE_KEY) ?? 'null') as { step?: unknown; done?: unknown } | null
+    const step = typeof v?.step === 'number' && v.step >= 0 && v.step < LIGHT_SCALE_STEPS.length ? Math.floor(v.step) : 0
+    return { step, done: v?.done === true }
+  } catch { return { step: 0, done: false } }
+}
 
 /** Hair and skirt physics. Many VRChat exports ship spring bones with no
  *  gravity and heavy drag, so the twin-tails hold whatever shape the last
@@ -375,7 +392,9 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
 
     const light = quality === 'light'
     const renderer = new THREE.WebGLRenderer({ antialias: !light, alpha: true })
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, light ? LIGHT_PIXEL_RATIO : MAX_PIXEL_RATIO))
+    const basePixelRatio = Math.min(window.devicePixelRatio, light ? LIGHT_PIXEL_RATIO : MAX_PIXEL_RATIO)
+    const lightScale = light ? savedLightScale() : { step: 0, done: true }
+    renderer.setPixelRatio(basePixelRatio * LIGHT_SCALE_STEPS[lightScale.step])
     renderer.setSize(mount.clientWidth, mount.clientHeight)
     renderer.setClearColor(0x000000, 0)
     mount.appendChild(renderer.domElement)
@@ -775,6 +794,38 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     let frames = 0
     let fpsWindowStart = performance.now()
 
+    // Light only: the search for a buffer size this GPU can draw at the cap.
+    let slowWindows = 0      // seconds in a row under the line
+    let settleWindows = 8    // seconds to ignore after a load or a step
+    let fpsBeforeStep = 0    // the rate the last step has to beat; 0 = no step on trial
+    const setLightStep = (step: number, done: boolean, why: string) => {
+      lightScale.step = step
+      lightScale.done = done
+      renderer.setPixelRatio(basePixelRatio * LIGHT_SCALE_STEPS[step])
+      renderer.setSize(mount.clientWidth, mount.clientHeight)
+      try { localStorage.setItem(LIGHT_SCALE_KEY, JSON.stringify({ step, done })) } catch { /* quota */ }
+      clientLog('info', `avatar: drawing at ${Math.round(LIGHT_SCALE_STEPS[step] * 100)}% size, ${why}`)
+    }
+    const tuneLightScale = (fps: number) => {
+      if (lightScale.done || document.visibilityState !== 'visible') { slowWindows = 0; return }
+      if (settleWindows > 0) { settleWindows--; return }
+      if (fpsBeforeStep > 0) {
+        // A step is on trial: keep it only if it bought frames.
+        if (fps - fpsBeforeStep < LIGHT_SCALE_GAIN) {
+          setLightStep(lightScale.step - 1, true, `a smaller size did not help (${fpsBeforeStep} to ${fps} fps)`)
+          return
+        }
+        fpsBeforeStep = 0
+      }
+      slowWindows = fps < LIGHT_SCALE_BELOW_FPS ? slowWindows + 1 : 0
+      if (slowWindows < 4) return
+      slowWindows = 0
+      if (lightScale.step >= LIGHT_SCALE_STEPS.length - 1) { setLightStep(lightScale.step, true, `still ${fps} fps at the smallest size`); return }
+      fpsBeforeStep = fps
+      settleWindows = 4
+      setLightStep(lightScale.step + 1, false, `${fps} fps was under ${LIGHT_SCALE_BELOW_FPS}`)
+    }
+
     let lastFrameAt = -Infinity
     const animate = () => {
       if (loadFailed) return
@@ -1075,7 +1126,9 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       frames++
       const now = performance.now()
       if (now - fpsWindowStart >= 1000) {
-        onFpsRef.current?.(Math.round((frames * 1000) / (now - fpsWindowStart)))
+        const fps = Math.round((frames * 1000) / (now - fpsWindowStart))
+        onFpsRef.current?.(fps)
+        if (light) tuneLightScale(fps)
         frames = 0
         fpsWindowStart = now
       }

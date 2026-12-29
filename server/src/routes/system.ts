@@ -354,6 +354,9 @@ router.get('/events', (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-cache')
   res.setHeader('Connection', 'keep-alive')
   res.flushHeaders()
+  // Which build this is, on every (re)connection: a page that was loaded from
+  // an older build reloads itself when it hears a different one (useBuildReload).
+  res.write(`event: hello\ndata: ${JSON.stringify({ sha: gitSha() || null })}\n\n`)
 
   // Heartbeat every 25 s to keep the connection alive through proxies.
   const heartbeat = setInterval(() => res.write(': ping\n\n'), 25_000)

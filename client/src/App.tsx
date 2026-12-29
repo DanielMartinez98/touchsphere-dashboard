@@ -31,6 +31,7 @@ import { useNotion } from './hooks/useNotion'
 import { useAppMode } from './hooks/useAppMode'
 import { useVoice } from './hooks/useVoice'
 import { useNudges } from './hooks/useNudges'
+import { useBuildReload } from './hooks/useBuildReload'
 import { NudgeBanner } from './components/NudgeBanner'
 import { useWakeWord } from './hooks/useWakeWord'
 import { useTimers } from './hooks/useTimers'
@@ -236,6 +237,8 @@ function App() {
   // four corners around a sphere it has no room for. The panels the corners
   // open are shared; only the home screen differs. See components/Companion.
   const companion = useClientRole() === 'companion'
+  // A wall screen follows the server onto a new build by itself.
+  useBuildReload(!companion, voice.isListening || voice.isSpeaking || voice.isThinking || voice.isTranscribing || open !== null)
   // The desk sensor: dim the kiosk after a while away. A touch lifts the dim
   // for a couple of minutes on its own, so a sensor pointed the wrong way
   // can never leave someone tapping at a dark screen.
