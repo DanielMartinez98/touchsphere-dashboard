@@ -618,6 +618,25 @@ export async function getMessage(email: string, id: string): Promise<MailBody> {
 }
 
 /**
+ * Several messages' bodies in one answer, for the panel to keep ahead of the
+ * taps: the list is drawn from metadata, then the bodies of what it shows come
+ * down in one request, so opening a message needs no request at all. Gmail is
+ * asked eight at a time; one that fails (deleted meanwhile) is left out rather
+ * than failing the rest, and is fetched on its own if it is opened.
+ */
+export async function getMessages(email: string, ids: string[]): Promise<MailBody[]> {
+  const out: MailBody[] = []
+  const queue = [...new Set(ids)].slice(0, 50)
+  const worker = async (): Promise<void> => {
+    for (let id = queue.shift(); id; id = queue.shift()) {
+      try { out.push(await getMessage(email, id)) } catch { /* opened on its own later */ }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(8, queue.length) }, worker))
+  return out
+}
+
+/**
  * Answer a message. Plain text, threaded onto the original with In-Reply-To
  * and References so Gmail and the other end file it under the same
  * conversation, sent to the Reply-To when there is one and the sender

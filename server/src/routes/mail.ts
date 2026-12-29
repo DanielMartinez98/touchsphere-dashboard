@@ -3,7 +3,7 @@
 import { Router, type Request, type Response } from 'express'
 import crypto from 'crypto'
 import {
-  authUrl, clientIdOnly, completeSignIn, getAttachment, getMessage, listLabels, listMessages,
+  authUrl, clientIdOnly, completeSignIn, getAttachment, getMessage, getMessages, listLabels, listMessages,
   mailAccounts, mailConfigured, mailEnabled, markAllRead, removeAccount, sendReply,
   setClientApp, setFlags, setMuted, unreadCounts,
 } from '../mail'
@@ -172,6 +172,25 @@ router.get('/messages', async (req: Request, res: Response) => {
     })
     res.setHeader('Cache-Control', 'no-store')
     res.json({ account, ...out })
+  } catch (err) {
+    console.warn(`[mail] ${req.method} ${req.path}: ${err instanceof Error ? err.message : String(err)}`)
+    res.status(502).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
+// POST /api/mail/bodies { account, ids } — the bodies of a list's rows in one
+// answer, so the panel can open any of them without asking again.
+router.post('/bodies', async (req: Request, res: Response) => {
+  const b = req.body as { account?: string; ids?: unknown } | undefined
+  const account = b?.account || (mailAccounts()[0]?.email ?? '')
+  if (!account) { res.status(409).json({ error: 'no account signed in' }); return }
+  const ids = Array.isArray(b?.ids)
+    ? b.ids.filter((x): x is string => typeof x === 'string' && /^[0-9a-f]{1,32}$/i.test(x)).slice(0, 50)
+    : []
+  if (ids.length === 0) { res.json({ account, bodies: [] }); return }
+  try {
+    res.setHeader('Cache-Control', 'no-store')
+    res.json({ account, bodies: await getMessages(account, ids) })
   } catch (err) {
     console.warn(`[mail] ${req.method} ${req.path}: ${err instanceof Error ? err.message : String(err)}`)
     res.status(502).json({ error: err instanceof Error ? err.message : String(err) })

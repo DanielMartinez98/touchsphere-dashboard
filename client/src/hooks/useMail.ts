@@ -140,6 +140,29 @@ export function useMailbox(open: boolean) {
   // Bumped by every refetch, so a slow answer for a filter the user has since
   // left cannot overwrite the one they are looking at.
   const seq = useRef(0)
+  // Bodies already down, by account and id, and the batch each one is coming
+  // in. Filled once per list load (see prefetch), so opening a message is drawn
+  // from here with no request. Kept across reloads: a body never changes, and
+  // its flags are taken from the list row when it is shown.
+  const bodies = useRef(new Map<string, MailBody>())
+  const inflight = useRef(new Map<string, Promise<void>>())
+
+  /** Fetch, in one request, the bodies of these rows that are not here yet. */
+  const prefetch = useCallback((who: string, rows: MailSummary[]) => {
+    const want = rows.map(r => r.id).filter(id => !bodies.current.has(`${who}:${id}`) && !inflight.current.has(`${who}:${id}`))
+    if (!who || want.length === 0) return
+    const p = json<{ bodies: MailBody[] }>('/api/mail/bodies', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account: who, ids: want }),
+    }).then(j => {
+      for (const b of j.bodies) bodies.current.set(`${who}:${b.id}`, b)
+      // A kiosk left open for days should not hold every mail it ever showed.
+      const extra = bodies.current.size - 300
+      if (extra > 0) for (const k of [...bodies.current.keys()].slice(0, extra)) bodies.current.delete(k)
+    }).catch(() => { /* opening one fetches it on its own */ })
+      .finally(() => { for (const id of want) inflight.current.delete(`${who}:${id}`) })
+    for (const id of want) inflight.current.set(`${who}:${id}`, p)
+  }, [])
 
   const loadStatus = useCallback(async () => {
     try {
@@ -175,13 +198,13 @@ export function useMailbox(open: boolean) {
       if (q.trim()) qs.set('q', q.trim())
       if (unread) qs.set('unread', '1')
       const j = await json<{ messages: MailSummary[]; nextPageToken?: string }>(`/api/mail/messages?${qs}`)
-      if (mine === seq.current) { setMessages(j.messages); setNextPage(j.nextPageToken ?? '') }
+      if (mine === seq.current) { setMessages(j.messages); setNextPage(j.nextPageToken ?? ''); prefetch(who, j.messages) }
     } catch (e) {
       if (mine === seq.current) { setMessages([]); setError(e instanceof Error ? e.message : 'could not read the mail') }
     } finally {
       if (mine === seq.current) setLoading(false)
     }
-  }, [])
+  }, [prefetch])
 
   /** The next page, appended. Gmail pages by token, so this is the only way down. */
   const loadMore = useCallback(async () => {
@@ -200,13 +223,14 @@ export function useMailbox(open: boolean) {
           return [...prev, ...j.messages.filter(m => !seen.has(m.id))]
         })
         setNextPage(j.nextPageToken ?? '')
+        prefetch(account, j.messages)
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'could not read more mail')
     } finally {
       setLoadingMore(false)
     }
-  }, [account, label, query, unreadOnly, nextPage, loadingMore])
+  }, [account, label, query, unreadOnly, nextPage, loadingMore, prefetch])
 
   useEffect(() => {
     if (!open || !account) return
@@ -248,7 +272,10 @@ export function useMailbox(open: boolean) {
       } : b))
     }
     void loadLabels(account)
-    void loadMessages(account, label, query, unreadOnly)
+    // A flag change names its rows, and they were flipped just above, so the
+    // list is only fetched again when a filter (Unread) may now leave rows out,
+    // or for a sent reply. Before, every opened message reloaded the whole list.
+    if (ev.kind !== 'flags' || !ev.ids?.length || unreadOnly) void loadMessages(account, label, query, unreadOnly)
   }, [open, account, label, query, unreadOnly, loadLabels, loadMessages])
   useServerEvent('mail', onMailEvent)
 
@@ -289,33 +316,50 @@ export function useMailbox(open: boolean) {
    * the tap having missed.
    */
   const openMessage = useCallback(async (id: string) => {
-    setBodyLoading(true)
-    setBody(null)
+    const key = `${account}:${id}`
+    const row = messages.find(x => x.id === id)
     try {
-      const m = await json<MailBody>(`/api/mail/messages/${id}?account=${encodeURIComponent(account)}`)
+      // From the batch the list already fetched when there is one; waiting for
+      // that batch if it is still coming; on its own only as a last resort.
+      let m = bodies.current.get(key)
+      if (!m) {
+        setBodyLoading(true)
+        setBody(null)
+        const pending = inflight.current.get(key)
+        if (pending) await pending
+        m = bodies.current.get(key)
+          ?? await json<MailBody>(`/api/mail/messages/${id}?account=${encodeURIComponent(account)}`)
+        bodies.current.set(key, m)
+      }
+      // The list row's flags are the current ones; the stored body's may be old.
+      const wasUnread = row ? row.unread : m.unread
+      const starred = row ? row.starred : m.starred
+      const threadId = m.threadId || row?.threadId || ''
       // Shown as read at once: it is being marked read just below, and a
       // reader offering "Mark read" on the message you just opened is wrong.
-      setBody(m.unread ? { ...m, unread: false } : m)
-      if (m.unread) {
-        // The whole conversation goes read, as it does on Gmail's side (see
-        // setFlags on the server), so every row of it un-bolds together.
-        const inThread = (x: { id: string; threadId: string }) => x.id === id || (!!m.threadId && x.threadId === m.threadId)
-        setMessages(prev => prev.map(x => (inThread(x) ? { ...x, unread: false } : x)))
-        setLabels(prev => prev.map(l => (m.labels.includes(l.id) ? { ...l, unread: Math.max(0, l.unread - 1) } : l)))
-        void postFlags(id, { account, read: true, threadId: m.threadId }).then(err => {
-          if (!err) return
-          // Gmail refused: say so and put the row back, rather than showing
-          // read here while the Gmail app still shows it unread.
-          setMessages(prev => prev.map(x => (x.id === id ? { ...x, unread: true } : x)))
-          setError(`Couldn't mark it read in Gmail: ${err}`)
-        })
-      }
+      setBody({ ...m, unread: false, starred })
+      // The whole conversation goes read, as it does on Gmail's side (see
+      // setFlags on the server), so every row of it un-bolds together.
+      const inThread = (x: { id: string; threadId: string }) => x.id === id || (!!threadId && x.threadId === threadId)
+      setMessages(prev => prev.map(x => (inThread(x) ? { ...x, unread: false } : x)))
+      if (wasUnread) setLabels(prev => prev.map(l => (m.labels.includes(l.id) ? { ...l, unread: Math.max(0, l.unread - 1) } : l)))
+      // Sent even when the opened message is already read: an older message of
+      // the same conversation can still be unread, and the Gmail app keeps the
+      // whole conversation bold until it is not. Skipping this when the opened
+      // one was read is why reading here left mail unread in Gmail.
+      void postFlags(id, { account, read: true, threadId }).then(err => {
+        if (!err) return
+        // Gmail refused: say so and put the row back, rather than showing
+        // read here while the Gmail app still shows it unread.
+        if (wasUnread) setMessages(prev => prev.map(x => (x.id === id ? { ...x, unread: true } : x)))
+        setError(`Couldn't mark it read in Gmail: ${err}`)
+      })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'could not open that message')
     } finally {
       setBodyLoading(false)
     }
-  }, [account])
+  }, [account, messages])
 
   const closeMessage = useCallback(() => setBody(null), [])
 
