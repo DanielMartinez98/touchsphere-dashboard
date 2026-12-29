@@ -7217,7 +7217,7 @@ async function queuePrompt(graph: ComfyGraph): Promise<string> {
       let where = comfyUrl()
       try { where = new URL(where).hostname } catch { /* keep the raw URL */ }
       throw new Error(`the picture machine (${where}) has no ${missing.join(' / ')} models installed — ` +
-        'its model download has not been run there; download them on that machine or pick another one under Settings → AI box')
+        'its model download has not been run there; download them on that machine or pick another one under Settings → AI devices or AI box')
     }
     throw new Error(`ComfyUI rejected the workflow (${res.status}): ${detail}`)
   }
