@@ -18,6 +18,7 @@ import audioRouter from './routes/audio'
 import ttsRouter, { ttsChainSummary } from './routes/tts'
 import sttRouter, { sttSummary, whisperUrl } from './routes/stt'
 import chatRouter from './routes/chat'
+import aiModelsRouter from './routes/ai-models'
 import promptsRouter from './routes/prompts'
 import browseRouter from './routes/browse'
 import notionRouter from './routes/notion'
@@ -29,7 +30,11 @@ import guidesRouter from './routes/guides'
 import imageRouter from './routes/image'
 import plexRouter from './routes/plex'
 import hostRouter from './routes/host'
+import deployRouter from './routes/deploy'
 import presenceRouter from './routes/presence'
+import nudgesRouter from './routes/nudges'
+import { startNudges } from './nudges'
+import agentsRouter, { agentsPublicRouter } from './routes/agents'
 import aiBoxRouter from './routes/ai-box'
 import aiDevicesRouter from './routes/ai-devices'
 import { describeService, ollamaUrlFor } from './ai-devices'
@@ -39,7 +44,11 @@ import { sweepInterrupted } from './guides'
 import { startPlexWatch } from './plex-watch'
 import { startAiBoxProbe } from './ai-box'
 import { startAppStoreSync } from './app-store'
+import { startAgentsSweep, flushAgents } from './agents'
 import { startAdsSync } from './ads'
+import { startRetentionSync } from './retention'
+import { startAppleAdsSync } from './apple-ads'
+import { startMetaAdsSync } from './meta-ads'
 import { SEARCH_PROVIDERS } from './research'
 
 dotenv.config()
@@ -89,6 +98,9 @@ console.log('[startup] picture-side models   :', `${process.env['OLLAMA_IMAGE_MO
   ` / ${process.env['OLLAMA_VISION_MODEL'] || process.env['OLLAMA_IMAGE_MODEL'] || process.env['OLLAMA_MODEL'] || 'gemma3'} (vision)` +
   ` at ${ollamaUrlFor('image')}` +
   (ollamaUrlFor('image') !== ollamaUrlFor('chat') ? '' : ' (same as chat — set OLLAMA_IMAGE_URL to move them)'))
+console.log('[startup] llama-server          :', process.env['LLAMA_URL']
+  ? `${process.env['LLAMA_MODEL'] || 'qwen4'} at ${process.env['LLAMA_URL']} for ${process.env['LLAMA_JOBS'] || 'vision, guide, writeup'} (Ollama is the fallback)`
+  : '— not set (every language-model job goes to Ollama)')
 console.log('[startup] AI_BOXES              :', process.env['AI_BOXES'] ? `${process.env['AI_BOXES']} (Settings → AI box picks one)` : '— not set (AI URLs are used exactly as given)')
 console.log('[startup] OLLAMA_API_KEY        :', process.env['OLLAMA_API_KEY']       ? '✓ set' : '— not set (no auth header)')
 console.log('[startup] YOUTUBE_API_KEY       :', process.env['YOUTUBE_API_KEY']      ? '✓ set' : '— not set (video search falls back to scraping)')
@@ -110,6 +122,8 @@ void (async () => {
   try {
     const { adoptOrphanImages, dropOrphanPrompts } = await import('./image')
     adoptOrphanImages()
+    const { loadBoards } = await import('./image-compare')
+    loadBoards()
     void dropOrphanPrompts().catch(() => undefined)
   } catch (err) {
     console.warn('[startup] could not check for orphaned pictures:', err instanceof Error ? err.message : err)
@@ -128,6 +142,14 @@ startAiBoxProbe()
 // App Store Connect, hourly: a no-op until a key is saved in Settings → App Store.
 startAppStoreSync()
 startAdsSync()
+startRetentionSync()
+startAppleAdsSync()
+startMetaAdsSync()
+// Claude Code sessions reported by hooks: mark quiet ones, expire ended ones.
+startAgentsSweep()
+startNudges()
+// Keep the last few seconds of agent state across a restart.
+for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { flushAgents(); process.exit(0) })
 
 // Fail fast if the required API key is missing
 if (!process.env['OPENWEATHER_API_KEY']) {
@@ -249,9 +271,24 @@ app.use('/api/guides', dataLimiter, guidesRouter)
 // Settings → Server: updating the host this container runs on. 404s wholesale
 // without HOST_UPDATE_SSH (see host.ts).
 app.use('/api/host', dataLimiter, hostRouter)
+// The deploy door: token-checked "Update the dashboard" for CI. 404 without
+// DEPLOY_TOKEN (see deploy.ts). Also on the Funnel listener below.
+app.use('/api/deploy', deployRouter)
 // The desk sensor on the Pi reports here (a change, plus a heartbeat every
 // 30 s) and the screen and the assistant read from it.
 app.use('/api/presence', dataLimiter, presenceRouter)
+app.use('/api/nudges', dataLimiter, nudgesRouter)
+// The Agents corner. Hooks post an event per tool call from every Claude Code
+// session on every machine, so a busy minute is hundreds of posts: its own
+// budget, well above the corners' 60.
+const agentsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 1800,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests, please try again later.' },
+})
+app.use('/api/agents', agentsLimiter, agentsRouter)
 // Settings → AI box. 404s wholesale without AI_BOXES (see ai-box.ts). No limiter,
 // like /api/system: every answer is in memory, a check shares one probe run, and
 // the 60/min data budget is easily spent by the corners while this tab is open.
@@ -259,6 +296,7 @@ app.use('/api/ai-box', aiBoxRouter)
 // Settings → AI devices: which machine does each AI service. Its own small store;
 // layered over the AI box (see ai-devices.ts).
 app.use('/api/ai-devices', dataLimiter, aiDevicesRouter)
+app.use('/api/ai-models', dataLimiter, aiModelsRouter)
 // Settings → App Store: the user's own apps on the App Store (see app-store.ts).
 // Always mounted — the key is pasted into the tab, so there is no env var to
 // gate on; it answers `configured: false` until then.
@@ -339,6 +377,36 @@ if (isProd) {
       return res.status(404).json({ error: 'not found', path: req.path })
     }
     res.sendFile(path.join(clientDist, 'index.html'))
+  })
+}
+
+// The Agents corner's public door (AGENTS_FUNNEL_PORT): a second listener that
+// carries ONLY the token-checked event post, the reporter scripts and the
+// token-checked deploy door, for
+// Tailscale Funnel to publish, so Claude Code sessions in Anthropic's cloud can
+// report. Same idea as smart-calendar's sign-in-only listener: Funnel publishes
+// a port, never a path, so the port itself must carry nothing else.
+const agentsFunnelPort = Number(process.env['AGENTS_FUNNEL_PORT'] ?? 0)
+if (agentsFunnelPort > 0) {
+  const pub = express()
+  pub.set('trust proxy', 1)
+  pub.disable('x-powered-by')
+  pub.use(helmet())
+  pub.use(rateLimit({
+    windowMs: 60 * 1000,
+    max: 1800,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many requests, please try again later.' },
+  }))
+  pub.use(express.json({ limit: '64kb' }))
+  pub.use('/api/agents', agentsPublicRouter)
+  // Token-checked, one fixed action (see deploy.ts): how GitHub Actions
+  // starts the update after a merge without being on the tailnet.
+  pub.use('/api/deploy', deployRouter)
+  pub.use((_req, res) => { res.status(404).json({ error: 'not found' }) })
+  pub.listen(agentsFunnelPort, () => {
+    console.log(`[startup] agents event listener (public, events only) on :${agentsFunnelPort}`)
   })
 }
 

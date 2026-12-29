@@ -7,6 +7,7 @@ import type { NotionClient } from '../../../hooks/useNotionClient'
 import { colorBg, colorFg } from './notion-colors'
 import TeamChips from './TeamChips'
 import TaskSheet from './TaskSheet'
+import { Segmented, SectionLabel } from './ui'
 import { todayKey, isoInDays, fmtDay, dayKey, kindGlyph, GOOGLE_COLOR } from './task-utils'
 import { buildEntries, groupByDay, useGoogleMonths, monthKeys, type AgendaEntry, type Layers } from './agenda'
 
@@ -90,22 +91,23 @@ export default function AgendaView({
 
   const entryRow = (e: AgendaEntry) => {
     const sch = e.boardId ? schemas[e.boardId] : null
-    const statusOpt = sch && e.status ? sch.statusOptions.find(o => o.name === e.status) : null
+    // The default to-do status says nothing on a dated entry; only a status that means something shows.
+    const statusOpt = sch && e.status && !sch.todoStatusNames.includes(e.status) ? sch.statusOptions.find(o => o.name === e.status) : null
     const tm = e.teamId ? teamById.get(e.teamId) : null
     return (
       <button key={e.key} type="button" onClick={() => open(e)}
         className={`w-full text-left flex items-start gap-3 rounded-2xl px-3.5 py-3 border transition-colors
-          ${e.done ? 'bg-white/[0.02] border-white/[0.04] opacity-50' : 'bg-white/[0.05] border-white/[0.08] active:bg-white/[0.09]'}`}>
+          ${e.done ? 'bg-white/[0.02] border-white/[0.04] opacity-50' : 'bg-white/[0.04] border-hairline active:bg-white/[0.09]'}`}>
         <span className="w-1.5 self-stretch rounded-full shrink-0" style={{ background: e.color }} />
         <span className="text-lg leading-none mt-0.5 shrink-0">{kindGlyph(e.kind)}</span>
         <span className="flex-1 min-w-0">
           <span className={`block text-[15px] font-medium leading-snug ${e.done ? 'line-through text-white/40' : 'text-white'}`}>{e.title}</span>
           <span className="flex items-center gap-1.5 mt-1 flex-wrap">
-            <span className="text-sm text-white/45">
+            <span className="text-[13px] text-white/60">
               {e.dateLabel}{e.endDay && e.endDay !== e.day ? ` → ${fmtDay(e.endDay)}` : ''}{e.time ? ` · ${e.time}` : ''}
             </span>
             {(tm || e.boardTitle) && (
-              <span className="text-sm text-white/40 truncate max-w-[12rem]">· {tm ? `${tm.name} · ` : ''}{e.boardTitle}</span>
+              <span className="text-[13px] text-white/55 truncate max-w-[12rem]">· {tm ? `${tm.name} · ` : ''}{e.boardTitle}</span>
             )}
             {statusOpt && (
               <span className="text-sm font-medium px-2 py-0.5 rounded-full"
@@ -139,14 +141,8 @@ export default function AgendaView({
     <div className="flex flex-col gap-3 px-1">
       <div className="flex items-center gap-2">
         <h2 className="text-xl font-bold font-display text-white flex-1">Calendar</h2>
-        <div className="flex gap-1 bg-white/[0.04] rounded-full p-1">
-          {(['month', 'agenda'] as Mode[]).map(m => (
-            <button key={m} type="button" onClick={() => pickMode(m)}
-              className={`h-9 px-4 rounded-full text-sm font-medium ${mode === m ? 'bg-green-500/25 text-green-200' : 'text-white/50 active:bg-white/[0.07]'}`}>
-              {m === 'month' ? 'Month' : 'Agenda'}
-            </button>
-          ))}
-        </div>
+        <Segmented label="Month or agenda" size="sm" value={mode} onChange={pickMode}
+          options={[{ id: 'month', label: 'Month' }, { id: 'agenda', label: 'Agenda' }]} />
       </div>
 
       <TeamChips teams={teams} value={team} onChange={setTeam} counts={teamCounts} />
@@ -155,31 +151,35 @@ export default function AgendaView({
       <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-hide">
         {me && (
           <button type="button" onClick={toggleMine}
-            className={`flex-shrink-0 h-9 px-3.5 rounded-full text-sm font-medium ${onlyMine ? 'bg-green-500 text-black' : 'bg-white/[0.06] text-white/55 active:bg-white/10'}`}>
+            aria-pressed={onlyMine}
+            className={`flex-shrink-0 h-10 px-3.5 rounded-full text-[14px] font-semibold border ${onlyMine ? 'bg-green-500/20 text-white border-green-400/40' : 'bg-white/[0.05] text-white/65 border-hairline active:bg-white/10'}`}>
             🙋 Only mine
           </button>
         )}
         {([['tasks', '⏰ Tasks due'], ['content', '🎬 Content'], ['google', '📅 Google']] as [keyof Layers, string][])
           .filter(([k]) => (k !== 'content' || hasContent) && (k !== 'google' || (googleAvailable && !team)))
           .map(([k, label]) => (
-            <button key={k} type="button" onClick={() => toggleLayer(k)}
-              className={`flex-shrink-0 h-9 px-3.5 rounded-full text-sm font-medium border
-                ${layers[k] ? 'bg-white/[0.12] text-white border-white/15' : 'bg-white/[0.03] text-white/35 border-transparent line-through'}`}>
+            <button key={k} type="button" onClick={() => toggleLayer(k)} aria-pressed={layers[k]}
+              className={`flex-shrink-0 h-10 px-3.5 rounded-full text-[14px] font-semibold border
+                ${layers[k] ? 'bg-white/[0.12] text-white border-white/20' : 'bg-white/[0.03] text-white/45 border-hairline line-through'}`}>
               {label}
             </button>
           ))}
       </div>
 
       {mode === 'month' ? (
-        <>
+        // On a computer the month and the chosen day sit side by side, so
+        // tapping through days does not scroll the grid away.
+        <div className="flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(340px,420px)] lg:gap-8 lg:items-start">
+          <div className="flex flex-col gap-3 min-w-0">
           <div className="flex items-center gap-2">
             <button type="button" onClick={prev} aria-label="Previous month" className="w-11 h-11 rounded-full bg-glass-2 text-white flex items-center justify-center active:scale-90"><ChevronLeft size={20} /></button>
             <span className="text-base font-semibold text-white flex-1 text-center">{mName} {py}</span>
-            <button type="button" onClick={goToday} className="h-9 px-3 rounded-full text-sm bg-white/[0.06] text-white/60 active:bg-white/10">Today</button>
+            <button type="button" onClick={goToday} className="h-10 px-4 rounded-full text-[14px] font-semibold bg-white/[0.07] text-white/80 active:bg-white/15">Today</button>
             <button type="button" onClick={next} aria-label="Next month" className="w-11 h-11 rounded-full bg-glass-2 text-white flex items-center justify-center active:scale-90"><ChevronRight size={20} /></button>
           </div>
           <div className="grid grid-cols-7 mb-0.5">
-            {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => <span key={i} className="text-sm text-white/25 text-center">{d}</span>)}
+            {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => <span key={i} className="text-[13px] font-semibold text-white/50 text-center">{d}</span>)}
           </div>
           <div className="grid grid-cols-7 gap-1">
             {Array.from({ length: first }).map((_, i) => <div key={`p${i}`} />)}
@@ -193,7 +193,7 @@ export default function AgendaView({
                 <button key={day} type="button" onClick={() => setSelected(day)}
                   className={`min-h-[58px] rounded-xl p-1.5 flex flex-col items-center gap-1.5 border transition-colors active:bg-white/10
                     ${isSel ? 'bg-white/[0.14] border-white/25' : isT ? 'bg-white/[0.07] border-white/10' : 'bg-white/[0.03] border-transparent'}`}>
-                  <span className={`text-sm leading-none tabular-nums ${isT ? 'text-green-300 font-bold' : past ? 'text-white/30' : 'text-white/70'}`}>{i + 1}</span>
+                  <span className={`text-[15px] leading-none tabular-nums ${isT ? 'text-green-300 font-bold' : past ? 'text-white/40' : 'text-white/85'}`}>{i + 1}</span>
                   <span className="flex items-center gap-0.5 flex-wrap justify-center h-2.5">
                     {l.slice(0, 4).map(e => <span key={e.key} className={`w-2 h-2 rounded-full ${e.done ? 'opacity-30' : ''}`} style={{ background: e.color }} />)}
                     {l.length > 4 && <span className="text-[10px] text-white/50 leading-none">+{l.length - 4}</span>}
@@ -202,23 +202,18 @@ export default function AgendaView({
               )
             })}
           </div>
-          <div className="flex flex-col gap-2 pb-6">
-            <div className="flex items-center gap-2 px-1 pt-1">
-              <span className="text-sm font-medium uppercase tracking-[0.14em] text-white/50">{fmtDay(selected)}</span>
-              <span className="text-sm text-white/35 tabular-nums">{selectedEntries.length || ''}</span>
-            </div>
-            {selectedEntries.length === 0 && <p className="text-sm text-white/35 px-1 py-3">Nothing on this day.</p>}
+          </div>
+          <div className="flex flex-col gap-2 pb-6 lg:sticky lg:top-0">
+            <SectionLabel count={selectedEntries.length || undefined}>{fmtDay(selected)}</SectionLabel>
+            {selectedEntries.length === 0 && <p className="text-[14px] text-white/50 px-1 py-3">Nothing on this day.</p>}
             {selectedEntries.map(entryRow)}
           </div>
-        </>
+        </div>
       ) : (
-        <div className="flex flex-col gap-2 pb-6">
+        <div className="flex flex-col gap-2 pb-6 lg:grid lg:grid-cols-2 lg:gap-x-6 lg:items-start">
           {overdue.length > 0 && (
             <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-2 px-1 pt-1">
-                <span className="text-sm font-medium uppercase tracking-[0.14em] text-red-300">Overdue</span>
-                <span className="text-sm text-white/35 tabular-nums">{overdue.length}</span>
-              </div>
+              <SectionLabel tone="red" count={overdue.length}>Overdue</SectionLabel>
               {overdue.map(entryRow)}
             </div>
           )}
@@ -227,17 +222,14 @@ export default function AgendaView({
           )}
           {agendaDays.map(({ day, entries: l }) => (
             <div key={day} className="flex flex-col gap-2">
-              <div className="flex items-center gap-2 px-1 pt-2">
-                <span className={`text-sm font-medium uppercase tracking-[0.14em] ${day === today ? 'text-green-300' : 'text-white/50'}`}>{fmtDay(day)}</span>
-                <span className="text-sm text-white/35 tabular-nums">{l.length}</span>
-              </div>
+              <SectionLabel tone={day === today ? 'green' : 'plain'} count={l.length}>{fmtDay(day)}</SectionLabel>
               {l.map(entryRow)}
             </div>
           ))}
         </div>
       )}
 
-      <p className="text-[12px] text-white/25 px-1 flex items-center gap-2 flex-wrap">
+      <p className="text-[13px] text-white/55 px-1 flex items-center gap-3 flex-wrap">
         {teams.map(t => <span key={t.id} className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full" style={{ background: t.color }} />{t.name}</span>)}
         {googleAvailable && <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full" style={{ background: GOOGLE_COLOR }} />Google</span>}
       </p>

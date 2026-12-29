@@ -15,11 +15,12 @@ import type { AppStoreActions, AppStoreView } from '../hooks/useAppStore'
 import { TouchInput } from './TouchInput'
 import { Card, Hint, Section, Switch } from './settings/ui'
 import { ago } from './widgets/AppStoreWidget/format'
+import { AdSpendSettings } from './AdSpendSettings'
 
 const FIELD = 'w-full bg-white/10 text-white rounded-xl px-4 py-3 text-[13px] placeholder:text-white/30 border border-hairline'
 const BTN = 'h-11 px-4 rounded-xl text-[13px] font-semibold active:scale-95 disabled:opacity-40'
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'MXN', 'CAD', 'AUD', 'JPY', 'BRL']
-const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads' }
+const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads', appleads: 'Apple Ads', meta: 'Meta Ads' }
 
 function RunLine({ run, syncing }: { run: { at: string; ok: boolean; detail: string } | null; syncing: boolean }) {
   if (syncing && !run) return <Hint>Reading for the first time — about a minute.</Hint>
@@ -66,7 +67,7 @@ export function AdsSettings({ view, store }: { view: AppStoreView; store: AppSto
                 <div className="min-w-0">
                   <div className={`text-sm font-medium truncate ${a.hidden ? 'text-white/40' : 'text-white/90'}`}>{a.name}</div>
                   <div className="text-[11.5px] text-white/35 truncate">
-                    {[a.store ? 'App Store' : null, ...a.networks.map(n => NETWORK_NAME[n]), a.bundleId].filter(Boolean).join(' · ')}
+                    {[a.store ? 'App Store' : null, ...a.networks.map(n => NETWORK_NAME[n]), ...(a.promoted ?? []).map(n => `on ${NETWORK_NAME[n]}`), a.bundleId].filter(Boolean).join(' · ')}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -209,6 +210,117 @@ export function AdsSettings({ view, store }: { view: AppStoreView; store: AppSto
           </Card>
         )}
       </Section>
+
+      {view.analytics && <RetentionSettings view={view} store={store} />}
+
+      {view.appleAds && view.metaAds && <AdSpendSettings view={view} store={store} />}
     </>
+  )
+}
+
+/**
+ * Firebase, for retention. Two ways in, a service account (recommended: it
+ * never expires and sees only the property it is given) or the AdMob Google
+ * sign-in with Analytics added. Below that, each app stream the account can
+ * see and which app it counts for, matched by bundle id and changeable here.
+ */
+function RetentionSettings({ view, store }: { view: AppStoreView; store: AppStoreActions }) {
+  const a = view.analytics!
+  const [key, setKey] = useState('')
+  const [failed, setFailed] = useState(false)
+  const [choosing, setChoosing] = useState<string | null>(null)
+  const busy = store.busy === 'ads'
+  const storeApps = view.apps.filter(x => !x.hidden)
+  const appName = (id: string | null) => (id ? view.apps.find(x => x.id === id)?.name ?? id : null)
+  const connect = (text: string) => {
+    setFailed(false)
+    void store.saveAnalytics(text).then(ok => { if (ok) setKey(''); else setFailed(true) })
+  }
+
+  return (
+    <Section title="Firebase retention"
+      description="How many players come back a day, a week and a month after installing, counted by Firebase on every player. Without it, the app pages show Apple’s figure, which only counts devices that share analytics with developers. Read-only.">
+      {a.connected ? (
+        <Card className="p-4 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-white text-sm font-semibold">Connected <span className="text-emerald-300 font-normal">· {a.how === 'service' ? 'service account' : 'Google sign-in'}</span></div>
+              {a.account && <div className="text-white/40 text-[11.5px] truncate">{a.account}</div>}
+            </div>
+            <Forget label="Disconnect Firebase" onForget={() => { void store.forgetAnalytics() }} />
+          </div>
+          <RunLine run={a.lastRun} syncing={a.syncing} />
+          {a.streams.length === 0 ? (
+            <Hint tone="error">The account can see no Firebase app. In Google Analytics → Admin → Property access management, add {a.account || 'it'} as a Viewer of the property your Firebase project sends to.</Hint>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="set-label">Apps Firebase reports on</div>
+              {a.streams.map(st => (
+                <div key={st.key} className="rounded-xl bg-black/20 border border-white/8 px-3 py-2 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[13px] text-white/85 truncate">{st.name} <span className="text-white/40">· {st.platform === 'ios' ? 'iPhone' : 'Android'}</span></div>
+                      <div className="text-[11.5px] text-white/40 truncate">{st.bundleId} · {st.propertyName}</div>
+                    </div>
+                    <button type="button" onClick={() => setChoosing(choosing === st.key ? null : st.key)}
+                      className={`${BTN} ${st.app ? 'bg-white/10 text-white/80' : 'bg-amber-500/15 text-amber-200 border border-amber-400/30'} shrink-0 max-w-[50%] truncate`}>
+                      {choosing === st.key ? 'Cancel' : (appName(st.app) ?? 'Pick the app')}
+                    </button>
+                  </div>
+                  {choosing === st.key && (
+                    <div className="flex flex-wrap gap-2">
+                      {storeApps.map(o => (
+                        <button key={o.id} type="button" onClick={() => { setChoosing(null); void store.linkStream(st.key, o.id) }}
+                          className={`${BTN} ${st.app === o.id ? 'bg-cyan-500/20 text-cyan-100 border border-cyan-400/30' : 'bg-white/10 text-white/80 border border-hairline'}`}>{o.name}</button>
+                      ))}
+                      <button type="button" onClick={() => { setChoosing(null); void store.linkStream(st.key, '') }} className={`${BTN} bg-white/5 text-white/55`}>None of these</button>
+                      {st.chosen && <button type="button" onClick={() => { setChoosing(null); void store.linkStream(st.key, null) }} className={`${BTN} bg-white/5 text-white/55`}>Match by bundle id</button>}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      ) : (
+        <Card className="p-4 space-y-3">
+          <div className="set-label">With a service account (recommended)</div>
+          <ol className="text-[12.5px] text-white/50 leading-relaxed space-y-1.5 list-decimal pl-4">
+            <li>At <span className="text-white/75">console.cloud.google.com</span>, open the project Firebase made for the app. APIs &amp; Services → Library → enable <span className="text-white/75">Google Analytics Data API</span> and <span className="text-white/75">Google Analytics Admin API</span>.</li>
+            <li>IAM &amp; Admin → Service accounts → Create service account (no roles needed). On it, Keys → Add key → Create new key → <span className="text-white/75">JSON</span>.</li>
+            <li>In <span className="text-white/75">analytics.google.com</span> → Admin → Property access management, add the service account’s email as a <span className="text-white/75">Viewer</span>.</li>
+            <li>Paste the whole JSON file here, or pick the file.</li>
+          </ol>
+          <TouchInput value={key} onChange={setKey} plain multiline rows={3} placeholder='{ "type": "service_account", … }' ariaLabel="Service account JSON key" className={`${FIELD} font-mono max-h-40`} />
+          <div className="flex gap-2 flex-wrap items-center">
+            <button type="button" disabled={busy || !key.trim()} onClick={() => connect(key)}
+              className={`${BTN} bg-cyan-500/20 border border-cyan-400/30 text-cyan-100 flex items-center gap-2`}>
+              {busy && <RotateCw size={14} className="animate-spin" />}
+              {busy ? 'Checking with Google…' : 'Connect Firebase'}
+            </button>
+            <label className={`${BTN} bg-white/10 border border-hairline text-white/75 inline-flex items-center cursor-pointer`}>
+              Choose the key file
+              <input type="file" accept="application/json,.json" className="hidden"
+                onChange={e => { const f = e.target.files?.[0]; if (f) void f.text().then(connect); e.target.value = '' }} />
+            </label>
+          </div>
+          <Hint>The key is tried against Google before it is saved, and stays on this server; the browser only ever sees the account’s email.</Hint>
+          {failed && store.error && <p className="text-[13px] text-red-300 rounded-xl bg-red-500/10 border border-red-400/30 px-3 py-2">{store.error}</p>}
+
+          <div className="pt-2 border-t border-white/8 space-y-2">
+            <div className="set-label">Or sign in with Google</div>
+            <Hint>
+              Uses the same Google app and redirect address as AdMob above. Enable the two Analytics APIs on that app’s project first,
+              and sign in from a phone or a computer with the Google account that owns the Firebase project.
+            </Hint>
+            <button type="button" disabled={!view.ads.googleApp} className={`${BTN} bg-white/10 border border-hairline text-white/80`}
+              onClick={() => { window.open('/api/app-store/analytics/oauth/start', '_blank', 'noopener') }}>
+              Sign in with Google
+            </button>
+            {!view.ads.googleApp && <Hint>Register the Google app under AdMob first.</Hint>}
+          </div>
+        </Card>
+      )}
+    </Section>
   )
 }

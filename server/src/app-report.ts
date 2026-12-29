@@ -30,7 +30,40 @@ import {
   type DayStats, type Stats,
 } from './app-store'
 import { adsStatus, readAds, type AdRow, type AdStore, type AdsStatus, type Network } from './ads'
+import { appleAdsStatus, readAppleAds, type AppleAdsStatus } from './apple-ads'
+import { metaAdsStatus, readMetaAds, type MetaAdsStatus } from './meta-ads'
+import { analyticsStatus, type AnalyticsStatus } from './retention'
 import { convert, fxAsOf } from './fx'
+import { releasesOf } from './app-listing'
+
+// ── The spend side: Apple Ads and Meta Ads ───────────────────────────────────
+//
+// AdMob and Unity are money IN; these two are money OUT on ads FOR the apps.
+// Both stores keep one row per campaign, country and day in the same shape,
+// so the report reads them as one list of sources. `tp` is a tap on Apple and
+// a click on Meta; `in` is the installs the network credits to itself.
+
+export type PromoNetwork = 'appleads' | 'meta'
+export const PROMO_NAME: Record<PromoNetwork, string> = { appleads: 'Apple Ads', meta: 'Meta Ads' }
+
+interface PromoRow { c: string; app: string; cc: string; sp: number; im: number; tp: number; in: number; nd?: number; rd?: number }
+interface PromoCampaign { id: string; name: string; app: string; appName: string; status: string }
+interface PromoSource {
+  network:   PromoNetwork
+  currency:  string
+  campaigns: Record<string, PromoCampaign>
+  days:      Record<string, PromoRow[]>
+  keywords?: Record<string, { id: string; text: string; matchType: string; campaign: string }>
+  kwDays?:   Record<string, { c: string; k: string; sp: number; im: number; tp: number; in: number }[]>
+}
+
+function promoSources(): PromoSource[] {
+  const a = readAppleAds(), m = readMetaAds()
+  return [
+    { network: 'appleads', currency: a.currency, campaigns: a.campaigns, days: a.days, keywords: a.keywords, kwDays: a.kwDays },
+    { network: 'meta', currency: m.currency, campaigns: m.campaigns, days: m.days },
+  ]
+}
 
 // ── The joined app list ──────────────────────────────────────────────────────
 
@@ -41,10 +74,12 @@ export interface UnifiedApp {
   bundleId:  string
   store:     boolean
   networks:  Network[]
+  /** The ad networks that promote it (spend). */
+  promoted:  PromoNetwork[]
   platforms: string[]
   hidden:    boolean
   /** Ad apps the user combined into this one by hand (Settings → App Store), so each can be split off again. */
-  combined:  { id: string; name: string; network: Network }[]
+  combined:  { id: string; name: string; network: Network | PromoNetwork }[]
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '')
@@ -65,12 +100,12 @@ function adNames(name: string): string[] {
  * ("Spring Jump" is com.loklogames.springjump, whatever the store calls it) —
  * and, over all of those, wherever the user said it belongs (`links`).
  */
-function unify(stats: Stats, ads: AdStore, hidden: Set<string>, links: Record<string, string> = {}): { apps: UnifiedApp[]; adKeyToApp: Map<string, string> } {
+function unify(stats: Stats, ads: AdStore, hidden: Set<string>, links: Record<string, string> = {}, promo: PromoSource[] = promoSources()): { apps: UnifiedApp[]; adKeyToApp: Map<string, string>; promoToApp: Map<string, string> } {
   const apps = new Map<string, UnifiedApp>()
   const byName = new Map<string, string>()
   const byBundle = new Map<string, string>()
   for (const a of Object.values(stats.apps)) {
-    apps.set(a.id, { id: a.id, name: a.name, bundleId: a.bundleId, store: true, networks: [], platforms: ['ios'], hidden: hidden.has(a.id), combined: [] })
+    apps.set(a.id, { id: a.id, name: a.name, bundleId: a.bundleId, store: true, networks: [], promoted: [], platforms: ['ios'], hidden: hidden.has(a.id), combined: [] })
     if (a.name) byName.set(norm(a.name), a.id)
     const tail = norm(a.bundleId.split('.').pop() ?? '')
     // A short tail ("app", "game") is not a name; and two apps sharing one is no match at all.
@@ -85,10 +120,27 @@ function unify(stats: Stats, ads: AdStore, hidden: Set<string>, links: Record<st
       : names.map(n => byName.get(n)).find(Boolean) ?? names.map(n => byBundle.get(n)).find(Boolean)
     if (!id) {
       id = `ad:${key}`
-      apps.set(id, { id, name: a.name, bundleId: '', store: false, networks: [], platforms: [], hidden: hidden.has(id), combined: [] })
+      apps.set(id, { id, name: a.name, bundleId: '', store: false, networks: [], promoted: [], platforms: [], hidden: hidden.has(id), combined: [] })
       if (a.name) byName.set(norm(a.name), id)
     }
     adKeyToApp.set(key, id)
+  }
+  // A campaign promotes an App Store app by its Apple id, the key the store
+  // apps already have, so that join is exact. One whose app the sales ledger
+  // does not know (or a Meta campaign with no store link) stands on its own,
+  // keyed `<network>:<app>`, for the user to combine by hand.
+  const promoToApp = new Map<string, string>()
+  for (const src of promo) {
+    for (const c of Object.values(src.campaigns)) {
+      const key = `${src.network}:${c.app || `campaign-${c.id}`}`
+      if (promoToApp.has(key)) continue
+      let id = c.app && apps.has(c.app) ? c.app : (c.appName ? byName.get(norm(c.appName)) : undefined)
+      if (!id) {
+        id = `ad:${key}`
+        if (!apps.has(id)) apps.set(id, { id, name: c.appName || (c.app ? `${PROMO_NAME[src.network]} app ${c.app.replace(/^fb:/, '')}` : c.name), bundleId: '', store: false, networks: [], promoted: [], platforms: [], hidden: hidden.has(id), combined: [] })
+      }
+      promoToApp.set(key, id)
+    }
   }
   // The user's own word comes last and wins. A link is followed to its end
   // (bounded: it is user-made data and may loop), and one pointing at an app
@@ -113,9 +165,20 @@ function unify(stats: Stats, ads: AdStore, hidden: Set<string>, links: Record<st
     if (!app.networks.includes(a.network)) app.networks.push(a.network)
     if (a.platform && !app.platforms.includes(a.platform)) app.platforms.push(a.platform)
   }
-  const used = new Set(adKeyToApp.values())
+  for (const [key, from] of promoToApp) {
+    const to = from.startsWith('ad:') ? resolve(from) : from
+    const network = key.slice(0, key.indexOf(':')) as PromoNetwork
+    if (to !== from) {
+      promoToApp.set(key, to)
+      const app = apps.get(to)!
+      if (!app.combined.some(x => x.id === from)) app.combined.push({ id: from, name: apps.get(from)?.name ?? key, network })
+    }
+    const app = apps.get(to)!
+    if (!app.promoted.includes(network)) app.promoted.push(network)
+  }
+  const used = new Set([...adKeyToApp.values(), ...promoToApp.values()])
   for (const id of [...apps.keys()]) if (id.startsWith('ad:') && !used.has(id)) apps.delete(id)
-  return { apps: [...apps.values()], adKeyToApp }
+  return { apps: [...apps.values()], adKeyToApp, promoToApp }
 }
 
 // ── Measures ─────────────────────────────────────────────────────────────────
@@ -139,27 +202,35 @@ export interface Measures {
   adClicks:      number
   adRequests:    number
   adMatched:     number
+  /** Ad spend on Apple Ads and Meta, in the display currency. */
+  spend:          number
+  /** What the spend bought, as the networks count it: impressions, taps (Apple) or clicks (Meta), installs credited. */
+  paidImpressions: number
+  paidTaps:        number
+  paidInstalls:    number
 }
 
-function zero(): Measures {
+export function zero(): Measures {
   return {
     downloads: 0, redownloads: 0, updates: 0, iap: 0, refunds: 0, proceeds: 0,
     impressions: null, pageViews: null, taps: null, sessions: null, crashes: null,
     adRevenue: 0, adImpressions: 0, adClicks: 0, adRequests: 0, adMatched: 0,
+    spend: 0, paidImpressions: 0, paidTaps: 0, paidInstalls: 0,
   }
 }
 
 const NULLABLE = ['impressions', 'pageViews', 'taps', 'sessions', 'crashes'] as const
-const PLAIN = ['downloads', 'redownloads', 'updates', 'iap', 'refunds', 'proceeds', 'adRevenue', 'adImpressions', 'adClicks', 'adRequests', 'adMatched'] as const
+const PLAIN = ['downloads', 'redownloads', 'updates', 'iap', 'refunds', 'proceeds', 'adRevenue', 'adImpressions', 'adClicks', 'adRequests', 'adMatched', 'spend', 'paidImpressions', 'paidTaps', 'paidInstalls'] as const
 
-function add(into: Measures, m: Partial<Measures>): void {
+export function add(into: Measures, m: Partial<Measures>): void {
   for (const k of PLAIN) if (m[k]) into[k] += m[k]!
   for (const k of NULLABLE) { const v = m[k]; if (typeof v === 'number') into[k] = (into[k] ?? 0) + v }
 }
 
-function tidy(m: Measures): Measures {
+export function tidy(m: Measures): Measures {
   m.proceeds = Math.round(m.proceeds * 100) / 100
   m.adRevenue = Math.round(m.adRevenue * 100) / 100
+  m.spend = Math.round(m.spend * 100) / 100
   return m
 }
 
@@ -176,6 +247,19 @@ export interface ReportQuery {
   networks?:  string[]
   /** `<network>:<unit id>`, as `ads.byUnit[].key` gives them. */
   units?:     string[]
+  /** `<network>:<campaign id>`, as `promo.byCampaign[].key` gives them. */
+  campaigns?: string[]
+}
+
+/**
+ * A slice of the spend side over the range. `income` and `downloads` are the
+ * promoted app's own over the same range (and country, for a country slice),
+ * so the screen can put the cost of an install beside what a download earned.
+ */
+export interface PromoSlice {
+  key: string; label: string; sub?: string
+  network?: PromoNetwork
+  spend: number; impressions: number; taps: number; installs: number; newDownloads: number; redownloads: number
 }
 
 export interface AdSlice {
@@ -193,17 +277,25 @@ export interface Report {
   unconverted: string[]
   fxAsOf:   string | null
   /** The newest day each source has: sales, analytics, and each ad network. */
-  coverage: { sales: string | null; analytics: string | null; admob: string | null; unity: string | null }
+  coverage: { sales: string | null; analytics: string | null; admob: string | null; unity: string | null; appleads: string | null; meta: string | null }
   apps:     UnifiedApp[]
   totals:   Measures
   prev:     Measures
   series:   ({ key: string; from: string; to: string } & Measures)[]
   /** `series` is that app's own figures per bucket, in the order of `series` above: the lines of the chart. */
   byApp:    { id: string; name: string; totals: Measures; prev: Measures; trend: number[]; series: Measures[] }[]
-  byCountry: { code: string; downloads: number; proceeds: number; impressions: number | null; pageViews: number | null; adRevenue: number; adImpressions: number }[]
+  byCountry: { code: string; downloads: number; proceeds: number; impressions: number | null; pageViews: number | null; adRevenue: number; adImpressions: number; spend: number; paidInstalls: number }[]
   /** null when a country filter is set: Apple's file does not cross source with territory here. */
   bySource: { source: string; impressions: number; pageViews: number; taps: number }[] | null
   ads: { byNetwork: AdSlice[]; byUnit: AdSlice[]; byFormat: AdSlice[]; byPlatform: AdSlice[] }
+  /**
+   * The spend side. `byKeyword` is Apple Ads only and null under a country
+   * filter (Apple's keyword figures are read for every country together).
+   * Network and campaign breakdowns ignore their own filter, so they stay pickers.
+   */
+  promo: { byNetwork: PromoSlice[]; byCampaign: PromoSlice[]; byKeyword: PromoSlice[] | null }
+  /** The versions that went out inside the range, oldest first: the marks on the chart. `key` is the bucket it falls in. */
+  releases: { app: string; name: string; version: string; date: string; key: string }[]
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/
@@ -217,11 +309,11 @@ function bucketOf(date: string, group: Group): string {
   return addDays(date, -back)
 }
 
-function daysBetween(a: string, b: string): number {
+export function daysBetween(a: string, b: string): number {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000)
 }
 
-const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads' }
+export const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads', appleads: 'Apple Ads', meta: 'Meta Ads' }
 
 export function buildReport(q: ReportQuery): Report {
   const stats = readStats()
@@ -229,7 +321,8 @@ export function buildReport(q: ReportQuery): Report {
   const prefs = readPrefs()
   const currency = prefs.currency
   const hidden = new Set(prefs.hidden)
-  const { apps: allApps, adKeyToApp } = unify(stats, ads, hidden, prefs.links)
+  const promo = promoSources()
+  const { apps: allApps, adKeyToApp, promoToApp } = unify(stats, ads, hidden, prefs.links, promo)
   const apps = allApps.filter(a => !a.hidden)
   const shown = new Set(apps.map(a => a.id))
 
@@ -247,6 +340,7 @@ export function buildReport(q: ReportQuery): Report {
   const ccFilter = set(q.countries?.map(c => c.toUpperCase()))
   const netFilter = set(q.networks)
   const unitFilter = set(q.units)
+  const campaignFilter = set(q.campaigns)
 
   let approx = false
   const unconverted = new Set<string>()
@@ -282,7 +376,7 @@ export function buildReport(q: ReportQuery): Report {
   const byCountry = new Map<string, Report['byCountry'][number]>()
   const country = (code: string) => {
     let c = byCountry.get(code)
-    if (!c) { c = { code, downloads: 0, proceeds: 0, impressions: null, pageViews: null, adRevenue: 0, adImpressions: 0 }; byCountry.set(code, c) }
+    if (!c) { c = { code, downloads: 0, proceeds: 0, impressions: null, pageViews: null, adRevenue: 0, adImpressions: 0, spend: 0, paidInstalls: 0 }; byCountry.set(code, c) }
     return c
   }
   const bySource = new Map<string, { source: string; impressions: number; pageViews: number; taps: number }>()
@@ -408,6 +502,67 @@ export function buildReport(q: ReportQuery): Report {
     }
   }
 
+  // ── The spend side: what the campaigns cost and what they bought ──
+  const pSlices = { byNetwork: new Map<string, PromoSlice>(), byCampaign: new Map<string, PromoSlice>(), byKeyword: new Map<string, PromoSlice>() }
+  const pSlice = (into: Map<string, PromoSlice>, key: string, label: string, sub: string | undefined, network: PromoNetwork, sp: number, r: { im: number; tp: number; in: number; nd?: number; rd?: number }) => {
+    let s = into.get(key)
+    if (!s) { s = { key, label, ...(sub ? { sub } : {}), network, spend: 0, impressions: 0, taps: 0, installs: 0, newDownloads: 0, redownloads: 0 }; into.set(key, s) }
+    s.spend += sp; s.impressions += r.im; s.taps += r.tp; s.installs += r.in; s.newDownloads += r.nd ?? 0; s.redownloads += r.rd ?? 0
+  }
+  const promoLatest: Record<string, string> = {}
+  const statusWord = (s: string) => s ? s.toLowerCase().replace(/_/g, ' ') : ''
+  for (const src of promo) {
+    const okNet = !netFilter || netFilter.has(src.network)
+    for (let d = prevFrom; d <= to; d = addDays(d, 1)) {
+      const rows = src.days[d]
+      if (!rows) continue
+      const now = d >= from
+      for (const r of rows) {
+        const appId = promoToApp.get(`${src.network}:${r.app || `campaign-${r.c}`}`)
+        if (!appId || !shown.has(appId)) continue
+        if (!promoLatest[src.network] || d > promoLatest[src.network]!) promoLatest[src.network] = d
+        const campKey = `${src.network}:${r.c}`
+        const okApp = !appFilter || appFilter.has(appId)
+        const okCc = !ccFilter || ccFilter.has(r.cc)
+        const okCamp = !campaignFilter || campaignFilter.has(campKey)
+        const sp = money(r.sp, src.currency)
+        const m: Partial<Measures> = { spend: sp, paidImpressions: r.im, paidTaps: r.tp, paidInstalls: r.in }
+        if (okNet && okCc && okCamp) {
+          const slot = byApp.get(appId)!
+          add(now ? slot.totals : slot.prev, m)
+          if (now) add(appBucket(slot, bucketOf(d, group)), m)
+          if (okApp) {
+            add(now ? totals : prev, m)
+            if (now) add(series.get(bucketOf(d, group))!, m)
+          }
+        }
+        if (!now || !okApp) continue
+        if (okNet && okCamp) { const c = country(r.cc); c.spend += sp; c.paidInstalls += r.in }
+        if (!okCc) continue
+        if (okCamp) pSlice(pSlices.byNetwork, src.network, PROMO_NAME[src.network], undefined, src.network, sp, r)
+        if (okNet) {
+          const camp = src.campaigns[r.c]
+          pSlice(pSlices.byCampaign, campKey, camp?.name ?? r.c, [PROMO_NAME[src.network], appName.get(appId), statusWord(camp?.status ?? '')].filter(Boolean).join(' · '), src.network, sp, r)
+        }
+      }
+    }
+    if (ccFilter || !okNet || !src.kwDays) continue
+    for (let d = from; d <= to; d = addDays(d, 1)) {
+      for (const r of src.kwDays[d] ?? []) {
+        const camp = src.campaigns[r.c]
+        const appId = camp ? promoToApp.get(`${src.network}:${camp.app || `campaign-${camp.id}`}`) : undefined
+        if (!appId || !shown.has(appId)) continue
+        if (appFilter && !appFilter.has(appId)) continue
+        if (campaignFilter && !campaignFilter.has(`${src.network}:${r.c}`)) continue
+        const kw = src.keywords?.[r.k]
+        const match = kw?.matchType ? kw.matchType.charAt(0) + kw.matchType.slice(1).toLowerCase() : ''
+        pSlice(pSlices.byKeyword, `${src.network}:${r.k}`, kw?.text ?? r.k, [camp?.name, match ? `${match} match` : ''].filter(Boolean).join(' · '), src.network, money(r.sp, src.currency), r)
+      }
+    }
+  }
+  const sortPromo = (m: Map<string, PromoSlice>) =>
+    [...m.values()].map(s => ({ ...s, spend: Math.round(s.spend * 100) / 100 })).sort((a, b) => b.spend - a.spend || b.installs - a.installs || b.taps - a.taps)
+
   const salesDays = Object.keys(stats.salesDays).filter(d => stats.salesDays[d] === 'ok').sort()
   const sortSlices = (m: Map<string, AdSlice>) =>
     [...m.values()].map(s => ({ ...s, revenue: Math.round(s.revenue * 100) / 100 })).sort((a, b) => b.revenue - a.revenue || b.impressions - a.impressions)
@@ -421,6 +576,8 @@ export function buildReport(q: ReportQuery): Report {
       analytics: latestAnalytics,
       admob: adLatest['admob'] ?? null,
       unity: adLatest['unity'] ?? null,
+      appleads: promoLatest['appleads'] ?? null,
+      meta: promoLatest['meta'] ?? null,
     },
     apps,
     totals: tidy(totals),
@@ -433,14 +590,19 @@ export function buildReport(q: ReportQuery): Report {
       (b.totals.proceeds + b.totals.adRevenue) - (a.totals.proceeds + a.totals.adRevenue)
       || b.totals.downloads - a.totals.downloads || a.name.localeCompare(b.name)),
     byCountry: [...byCountry.values()]
-      .map(c => ({ ...c, proceeds: Math.round(c.proceeds * 100) / 100, adRevenue: Math.round(c.adRevenue * 100) / 100 }))
-      .filter(c => c.downloads || c.proceeds || c.impressions || c.adRevenue || c.adImpressions)
+      .map(c => ({ ...c, proceeds: Math.round(c.proceeds * 100) / 100, adRevenue: Math.round(c.adRevenue * 100) / 100, spend: Math.round(c.spend * 100) / 100 }))
+      .filter(c => c.downloads || c.proceeds || c.impressions || c.adRevenue || c.adImpressions || c.spend || c.paidInstalls)
       .sort((a, b) => b.downloads - a.downloads || (b.proceeds + b.adRevenue) - (a.proceeds + a.adRevenue) || (b.impressions ?? 0) - (a.impressions ?? 0)),
     bySource: ccFilter ? null : [...bySource.values()].sort((a, b) => b.impressions - a.impressions),
+    releases: apps
+      .filter(a => a.store && (!appFilter || appFilter.has(a.id)))
+      .flatMap(a => releasesOf(a.id).filter(x => x.date >= from && x.date <= to).map(x => ({ app: a.id, name: a.name, version: x.version, date: x.date, key: bucketOf(x.date, group) })))
+      .sort((a, b) => a.date.localeCompare(b.date)),
     ads: {
       byNetwork: sortSlices(slices.byNetwork), byUnit: sortSlices(slices.byUnit),
       byFormat: sortSlices(slices.byFormat), byPlatform: sortSlices(slices.byPlatform),
     },
+    promo: { byNetwork: sortPromo(pSlices.byNetwork), byCampaign: sortPromo(pSlices.byCampaign), byKeyword: ccFilter ? null : sortPromo(pSlices.byKeyword) },
   }
 }
 
@@ -463,8 +625,11 @@ export interface AppStoreView {
   /** Every app known, hidden ones included — the list Settings and "Choose apps" edit. */
   apps:         UnifiedApp[]
   /** The newest published day across the apps that are shown. */
-  yesterday:    { downloads: number; proceeds: number; adRevenue: number; impressions: number | null; approx: boolean; apps: number }
+  yesterday:    { downloads: number; proceeds: number; adRevenue: number; impressions: number | null; spend: number; paidInstalls: number; approx: boolean; apps: number }
   ads:          AdsStatus
+  appleAds:     AppleAdsStatus
+  metaAds:      MetaAdsStatus
+  analytics:    AnalyticsStatus
 }
 
 export function appStoreView(): AppStoreView {
@@ -489,8 +654,11 @@ export function appStoreView(): AppStoreView {
     apps,
     yesterday: {
       downloads: r.totals.downloads, proceeds: r.totals.proceeds, adRevenue: r.totals.adRevenue,
-      impressions: r.totals.impressions, approx: r.approx, apps: r.apps.length,
+      impressions: r.totals.impressions, spend: r.totals.spend, paidInstalls: r.totals.paidInstalls, approx: r.approx, apps: r.apps.length,
     },
     ads: adsStatus(),
+    appleAds: appleAdsStatus(),
+    metaAds: metaAdsStatus(),
+    analytics: analyticsStatus(),
   }
 }

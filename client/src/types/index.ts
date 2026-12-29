@@ -1,4 +1,4 @@
-export type WidgetPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
+export type WidgetPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'top-center'
 
 export interface CalendarEvent {
   id: string

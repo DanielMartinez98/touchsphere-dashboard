@@ -76,7 +76,11 @@ function niceCeil(v: number): number {
  * Tapping a name lifts that line and dims the rest. Names and figures stay in
  * ink; only the marks carry colour.
  */
-export function LineChart({ points, lines, format, total, unit }: {
+/** Something that happened on one point of the chart (a version going out): a dashed rule with a short label. */
+export interface ChartMark { key: string; label: string; color: string }
+
+export function LineChart({ points, lines, format, total, unit, marks }: {
+  marks?: ChartMark[]
   points: ChartPoint[]
   lines:  ChartLine[]
   format: (v: number) => string
@@ -130,6 +134,8 @@ export function LineChart({ points, lines, format, total, unit }: {
     if (p) setPicked(p.key)
   }
   const whole = total && here ? total(at) : null
+  const placed = (marks ?? []).map(m => ({ ...m, i: points.findIndex(p => p.key === m.key) })).filter(m => m.i >= 0)
+  const hereMarks = placed.filter(m => m.i === at)
 
   return (
     <div ref={box}>
@@ -138,6 +144,7 @@ export function LineChart({ points, lines, format, total, unit }: {
           <span className="text-white/90 font-semibold">{here?.long ?? ''}</span>
           {!picked && n > 1 ? ' · the latest' : ''}
           {whole !== null && <span className="tabular-nums"> · {format(whole)} in all</span>}
+          {hereMarks.length > 0 && <span className="text-white/80"> · {hereMarks.map(m => m.label).join(', ')} went out</span>}
         </div>
         {n > 1 && <span className="text-[12px] text-white/35">Tap or drag the chart to read another {unit}</span>}
       </div>
@@ -153,6 +160,13 @@ export function LineChart({ points, lines, format, total, unit }: {
           {[0, 0.5, 1].map(f => (
             <g key={f}>
               <line x1={padL} x2={width - padR} y1={y(max * f)} y2={y(max * f)} stroke="rgba(255,255,255,0.09)" strokeWidth={1} />
+            </g>
+          ))}
+          {placed.map((m, k) => (
+            <g key={`${m.key}-${k}`}>
+              <line x1={x(m.i)} x2={x(m.i)} y1={padT} y2={padT + plotH} stroke={m.color} strokeWidth={1.5} strokeDasharray="3 4" opacity={0.75} />
+              <text x={x(m.i) > width - 90 ? x(m.i) - 5 : x(m.i) + 5} y={padT + 10 + (k % 2) * 13} fontSize={11} fill="rgba(255,255,255,0.8)"
+                textAnchor={x(m.i) > width - 90 ? 'end' : 'start'} stroke="#121314" strokeWidth={4} style={{ paintOrder: 'stroke' }}>{m.label}</text>
             </g>
           ))}
           {here && <line x1={x(at)} x2={x(at)} y1={padT} y2={padT + plotH} stroke="rgba(255,255,255,0.28)" strokeWidth={1} />}

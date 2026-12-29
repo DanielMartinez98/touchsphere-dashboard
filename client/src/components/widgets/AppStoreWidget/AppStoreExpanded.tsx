@@ -1,13 +1,20 @@
 // The Apps panel: what the apps earned and how they were found, for any
 // stretch of days, narrowed however the question needs.
 //
-// WHEN (a preset or any two days, with ‹ › to step a stretch at a time) and
+// It opens on the SUMMARY (Summary.tsx): the newest day, the week, the month's
+// pace, what changed and a row per app, with no controls at all. "Full report"
+// is this file's other screen, and every figure on the summary opens it already
+// narrowed to that figure.
+//
+// The report: WHEN (a preset or any two days, with ‹ › to step a stretch at a time) and
 // FOR WHAT (apps, countries) come first; then six figures, each with its change
 // against the stretch before — and each a button, because tapping one draws it
 // in the chart: one line per app on one axis, each app in its own colour, the
 // same colour its chip and its row wear. Under the chart the same figures are
 // cut five ways: day by day, by app, by country, by ad and by how the app was
-// found on the App Store.
+// found on the App Store. The four stretches used most are chips; the rest are
+// in the "Other days" sheet with the calendar. Which apps and countries count
+// is one Filter button, so the controls are two rows however many apps there are.
 //
 // Three screens, one build. The kiosk (720 wide, portrait) and a phone get one
 // column; a computer gets the chart and the day table on the left and the
@@ -25,21 +32,25 @@
 // impressions over about three — so the footer says how far each source reads.
 
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronLeft, ChevronRight, RotateCw, CalendarRange, Globe2, Download } from 'lucide-react'
+import { BarChart3, ChevronLeft, ChevronRight, RotateCw, CalendarRange, SlidersHorizontal, Download, LayoutDashboard, LineChart as LineChartIcon } from 'lucide-react'
 import {
-  useAppReport, type AppStoreActions, type AdSlice, type Group, type Measures, type Report, type ReportQuery,
+  useAppReport, useAppSummary, type AppStoreActions, type AdSlice, type Group, type Measures, type Report, type ReportQuery,
 } from '../../../hooks/useAppStore'
 import { keyboardMode } from '../../../hooks/useKeyboardMode'
 import { Chip, LineChart, SectionCard, ShareBar, Sheet, Spark, Tile, type ChartLine } from './parts'
 import { RangePicker } from './RangePicker'
+import { Summary } from './Summary'
+import { AppPage } from './AppPage'
+import { SpendTab } from './SpendTab'
 import {
   ADS_COLOR, METRICS, OTHER_COLOR, appColors, PRESETS, SALES_COLOR, addDays, ago, bucketLabel, cell, change, compact, countryName, daysBetween,
   ecpmOf, inMinutes, money, naturalGroup, percent, presetRange, prettyDay, rangeText, revenueOf, shortDay,
   type MetricId, type PresetId,
 } from './format'
 
-type Tab = 'days' | 'apps' | 'countries' | 'ads' | 'found'
+type Tab = 'spend' | 'days' | 'apps' | 'countries' | 'ads' | 'found'
 const TABS: { id: Tab; label: string }[] = [
+  { id: 'spend', label: 'Spend and return' },
   { id: 'days', label: 'Day by day' },
   { id: 'apps', label: 'By app' },
   { id: 'countries', label: 'By country' },
@@ -47,7 +58,11 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'found', label: 'How it was found' },
 ]
 const TILES: MetricId[] = ['revenue', 'downloads', 'adRevenue', 'proceeds', 'impressions', 'adImpressions']
-const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads' }
+/** With an ad account connected, what the ads cost takes the places of the two figures read least. */
+const SPEND_TILES: MetricId[] = ['revenue', 'spend', 'profit', 'downloads', 'paidInstalls', 'adRevenue']
+const NETWORK_NAME: Record<string, string> = { admob: 'AdMob', unity: 'Unity Ads', appleads: 'Apple Ads', meta: 'Meta Ads' }
+/** The stretches that get a chip of their own; the others are in the "Other days" sheet. */
+const MAIN_PRESETS: PresetId[] = ['yesterday', '7d', '30d', 'month']
 
 function remembered(): { preset: PresetId; from?: string; to?: string } {
   try {
@@ -99,11 +114,15 @@ function Headline({ r }: { r: Report }) {
   if (t.proceeds !== 0) parts.push(`${money(t.proceeds, r.currency)} from sales`)
   return (
     <p className="text-[15px] leading-snug text-white/70 px-0.5">
-      <span className="font-semibold text-white">{money(total, r.currency, r.approx)}</span> earned {r.days === 1 ? `on ${span}` : `in ${span}`}
+      <span className="font-semibold text-white">{money(total, r.currency)}</span> earned {r.days === 1 ? `on ${span}` : `in ${span}`}
       {parts.length > 1 ? ` (${parts.join(', ')})` : ''}
       {c && !c.flat && <span className={c.up ? ' text-emerald-300' : ' text-red-300'}>, {c.up ? 'up' : 'down'} {c.text.replace(/^[+−]/, '')}</span>}
       {' · '}{compact(t.downloads)} new download{t.downloads === 1 ? '' : 's'}
       {top && top.downloads > 0 && t.downloads > 0 ? `, most from ${countryName(top.code)}` : ''}.
+      {t.spend > 0 && (
+        <> {money(t.spend, r.currency)} went on ads, leaving{' '}
+          <span className={revenueOf(t) - t.spend >= 0 ? 'text-emerald-300' : 'text-red-300'}>{money(revenueOf(t) - t.spend, r.currency)}</span>.</>
+      )}
     </p>
   )
 }
@@ -130,14 +149,14 @@ function DaysTable({ r }: { r: Report }) {
       note="Newest first. Slide the table sideways for more columns."
       action={keyboardMode() === 'native' ? (
         <button type="button" onClick={exportCsv}
-          className="h-10 px-3 rounded-xl bg-white/10 text-white/70 text-[12px] font-semibold flex items-center gap-1.5 active:scale-95 shrink-0">
+          className="h-10 px-3 rounded-xl bg-white/10 text-white/70 text-[13px] font-semibold flex items-center gap-1.5 active:scale-95 shrink-0">
           <Download size={14} /> CSV
         </button>
       ) : undefined}>
       <div className="overflow-x-auto -mx-4 px-4">
         <table className="w-full min-w-[640px] text-[14px] tabular-nums">
           <thead>
-            <tr className="text-white/40 text-[11px] uppercase tracking-wider">
+            <tr className="text-white/40 text-[12px] uppercase tracking-wider">
               <th className="text-left font-medium py-1.5 sticky left-0 bg-[#151617] lg:static lg:bg-transparent">{r.group === 'day' ? 'Day' : r.group === 'week' ? 'Week of' : 'Month'}</th>
               {head.map(h => <th key={h} className="text-right font-medium py-1.5 pl-3 whitespace-nowrap">{h}</th>)}
             </tr>
@@ -194,17 +213,21 @@ function AppsTable({ r, picked, onPick, colors }: { r: Report; picked: string[];
                   </span>
                   <span className="text-[16px] font-semibold text-white tabular-nums shrink-0">{money(total, r.currency)}</span>
                 </div>
-                <div className="flex items-baseline justify-between gap-3 text-[12px] mt-0.5">
+                <div className="flex items-baseline justify-between gap-3 text-[13px] mt-0.5">
                   <span className="text-white/45 truncate">
-                    {[info?.store ? 'App Store' : null, ...(info?.networks ?? []).map(n => NETWORK_NAME[n])].filter(Boolean).join(' · ') || 'no data yet'}
+                    {[info?.store ? 'App Store' : null, ...(info?.networks ?? []).map(n => NETWORK_NAME[n]), ...(info?.promoted ?? []).map(n => `on ${NETWORK_NAME[n]}`)].filter(Boolean).join(' · ') || 'no data yet'}
                   </span>
                   {c && <span className={`shrink-0 ${c.flat ? 'text-white/40' : c.up ? 'text-emerald-300' : 'text-red-300'}`}>{c.flat ? c.text : `${c.up ? '▲' : '▼'} ${c.text.replace(/^[+−]/, '')}`}</span>}
                 </div>
-                <div className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 items-center mt-2 text-[12px] text-white/60 tabular-nums">
+                <div className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 items-center mt-2 text-[13px] text-white/60 tabular-nums">
                   <ShareBar value={total} max={max} color={ADS_COLOR} />
                   <span>{money(a.totals.adRevenue, r.currency)} ads · {money(a.totals.proceeds, r.currency)} sales</span>
                   <ShareBar value={a.totals.downloads} max={maxDl} />
                   <span>{compact(a.totals.downloads)} downloads{a.totals.impressions !== null ? ` · seen ${compact(a.totals.impressions)}` : ''}</span>
+                  {a.totals.spend > 0 && <>
+                    <ShareBar value={a.totals.spend} max={Math.max(total, a.totals.spend)} color="#f97316" />
+                    <span>{money(a.totals.spend, r.currency)} on ads · <span className={total - a.totals.spend >= 0 ? 'text-emerald-300' : 'text-red-300'}>{money(total - a.totals.spend, r.currency)} after</span></span>
+                  </>}
                 </div>
                 {a.trend.length > 1 && a.trend.some(v => v > 0) && <div className="mt-2"><Spark points={a.trend} color={colors.get(a.id) ?? OTHER_COLOR} /></div>}
               </button>
@@ -231,11 +254,11 @@ function CountriesTable({ r, picked, onPick }: { r: Report; picked: string[]; on
             <button key={c.code} type="button" onClick={() => onPick(c.code)}
               className={`w-full text-left rounded-xl border px-3.5 py-2.5 active:bg-white/10 ${on ? 'bg-indigo-500/15 border-indigo-400/50' : 'bg-white/[0.04] border-white/8'}`}>
               <div className="flex items-baseline justify-between gap-3">
-                <span className="text-[15px] text-white truncate"><span className="font-semibold">{countryName(c.code)}</span> <span className="text-white/35 text-[12px]">{c.code}</span></span>
-                <span className="text-[15px] text-white tabular-nums shrink-0">{compact(c.downloads)} <span className="text-white/40 text-[12px]">{percent(c.downloads, totalDl)}</span></span>
+                <span className="text-[15px] text-white truncate"><span className="font-semibold">{countryName(c.code)}</span> <span className="text-white/35 text-[13px]">{c.code}</span></span>
+                <span className="text-[15px] text-white tabular-nums shrink-0">{compact(c.downloads)} <span className="text-white/40 text-[13px]">{percent(c.downloads, totalDl)}</span></span>
               </div>
               <div className="mt-1.5"><ShareBar value={c.downloads} max={maxDl} /></div>
-              <div className="flex justify-between gap-3 text-[12px] text-white/50 tabular-nums mt-1.5">
+              <div className="flex justify-between gap-3 text-[13px] text-white/50 tabular-nums mt-1.5">
                 <span>{money(c.proceeds + c.adRevenue, r.currency)} earned{c.adRevenue > 0 ? ` (${money(c.adRevenue, r.currency)} ads)` : ''}</span>
                 <span>{c.impressions !== null ? `seen ${compact(c.impressions)}` : ''}{c.adImpressions ? ` · ${compact(c.adImpressions)} ads shown` : ''}</span>
               </div>
@@ -266,9 +289,9 @@ function SliceRows({ rows, currency, picked, onPick }: { rows: AdSlice[]; curren
               <span className="text-[15px] font-semibold text-white truncate">{s.label}</span>
               <span className="text-[15px] font-semibold text-white tabular-nums shrink-0">{money(s.revenue, currency)}</span>
             </div>
-            {s.sub && <div className="text-[12px] text-white/40 truncate">{s.sub}</div>}
+            {s.sub && <div className="text-[13px] text-white/40 truncate">{s.sub}</div>}
             <div className="mt-1.5"><ShareBar value={s.revenue} max={max} color={ADS_COLOR} /></div>
-            <div className="grid grid-cols-4 gap-2 text-[12px] text-white/55 tabular-nums mt-1.5">
+            <div className="grid grid-cols-4 gap-2 text-[13px] text-white/55 tabular-nums mt-1.5">
               <span><span className="text-white/80">{compact(s.impressions)}</span> shown</span>
               <span><span className="text-white/80">{e === null ? '—' : money(e, currency)}</span> / 1,000</span>
               <span><span className="text-white/80">{percent(s.matched, s.requests)}</span> filled</span>
@@ -309,13 +332,13 @@ function AdsTab({ r, connected, networks, units, onNetwork, onUnit }: {
       <SectionCard title="What the ads did" note="Shown = an ad was displayed. Filled = the share of times an app asked for an ad and got one. Per 1,000 = what a thousand shown ads earned.">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {[
-            { k: 'Earned', v: money(t.adRevenue, r.currency, r.approx) },
+            { k: 'Earned', v: money(t.adRevenue, r.currency) },
             { k: 'Ads shown', v: compact(t.adImpressions) },
             { k: 'Per 1,000 ads', v: e === null ? '—' : money(e, r.currency) },
             { k: 'Filled', v: percent(t.adMatched, t.adRequests) },
           ].map(x => (
             <div key={x.k} className="rounded-xl bg-white/[0.05] px-3 py-2.5">
-              <div className="text-[12px] text-white/45">{x.k}</div>
+              <div className="text-[13px] text-white/45">{x.k}</div>
               <div className="text-[20px] font-semibold text-white tabular-nums">{x.v}</div>
             </div>
           ))}
@@ -377,7 +400,7 @@ function FoundTab({ r }: { r: Report }) {
               <div className="h-3 rounded-md bg-white/[0.06] overflow-hidden mt-1">
                 <div className="h-full rounded-md" style={{ width: `${Math.max((s.value ?? 0) > 0 ? 1.5 : 0, ((s.value ?? 0) / top) * 100)}%`, background: SALES_COLOR, opacity: 1 - i * 0.2 }} />
               </div>
-              {s.sub && <div className="text-[12px] text-white/45 mt-0.5">{s.sub}</div>}
+              {s.sub && <div className="text-[13px] text-white/45 mt-0.5">{s.sub}</div>}
             </div>
           ))}
         </div>
@@ -390,7 +413,7 @@ function FoundTab({ r }: { r: Report }) {
               <div key={s.source}>
                 <div className="flex items-baseline justify-between gap-3 text-[14px]">
                   <span className="text-white/85 truncate">{s.source}</span>
-                  <span className="text-white tabular-nums shrink-0">{compact(s.impressions)} <span className="text-white/40 text-[12px]">seen · {compact(s.pageViews)} page visits</span></span>
+                  <span className="text-white tabular-nums shrink-0">{compact(s.impressions)} <span className="text-white/40 text-[13px]">seen · {compact(s.pageViews)} page visits</span></span>
                 </div>
                 <div className="mt-1"><ShareBar value={s.impressions} max={r.bySource![0]!.impressions} /></div>
               </div>
@@ -402,7 +425,7 @@ function FoundTab({ r }: { r: Report }) {
         <div className="divide-y divide-white/[0.06]">
           {also.map(a => (
             <div key={a.label} className="flex items-baseline justify-between gap-3 py-2">
-              <span className="min-w-0 truncate"><span className="text-[14px] text-white/85">{a.label}</span> <span className="text-[12px] text-white/40">{a.about}</span></span>
+              <span className="min-w-0 truncate"><span className="text-[14px] text-white/85">{a.label}</span> <span className="text-[13px] text-white/40">{a.about}</span></span>
               <span className="text-[15px] text-white tabular-nums shrink-0">{cell(a.value)}</span>
             </div>
           ))}
@@ -425,10 +448,14 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   const [countries, setCountries] = useState<string[]>([])
   const [networks, setNetworks] = useState<string[]>([])
   const [units, setUnits] = useState<string[]>([])
+  const [campaigns, setCampaigns] = useState<string[]>([])
   const [metric, setMetric] = useState<MetricId>('revenue')
   const [split, setSplit] = useState<Split>('apps')
   const [tab, setTab] = useState<Tab>('apps')
-  const [sheet, setSheet] = useState<'countries' | 'range' | null>(null)
+  const [sheet, setSheet] = useState<'filter' | 'range' | null>(null)
+  const [screen, setScreen] = useState<'summary' | 'report'>('summary')
+  /** The app whose own page is open over the summary. */
+  const [appOpen, setAppOpen] = useState<string | null>(null)
 
   useEffect(() => { try { localStorage.setItem('apps.range', JSON.stringify(range)) } catch { /* private mode */ } }, [range])
 
@@ -440,9 +467,11 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   }, [range, asOf])
   const days = from ? daysBetween(from, to) + 1 : 0
   const group = groupPick ?? naturalGroup(days)
-  const ready = !!view && (view.configured || view.ads.admob.connected || view.ads.unity.connected || view.apps.length > 0)
-  const query: ReportQuery | null = ready && from ? { from, to, group, apps, countries, networks, units } : null
+  const promoConnected = !!view && (view.appleAds?.connected || view.metaAds?.connected)
+  const ready = !!view && (view.configured || view.ads.admob.connected || view.ads.unity.connected || promoConnected || view.apps.length > 0)
+  const query: ReportQuery | null = ready && from && screen === 'report' ? { from, to, group, apps, countries, networks, units, campaigns } : null
   const { report: r, loading, error: reportError } = useAppReport(query)
+  const { summary, error: summaryError } = useAppSummary(ready)
   const colors = useMemo(() => appColors((view?.apps ?? []).map(a => a.id)), [view?.apps])
 
   if (!view) {
@@ -464,22 +493,36 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
     )
   }
 
+  const openApp = appOpen ? summary?.apps.find(a => a.id === appOpen) ?? null : null
+  const openReport = (preset: PresetId, app?: string) => {
+    setRange({ preset })
+    setGroupPick(null)
+    setCountries([]); setNetworks([]); setUnits([]); setCampaigns([])
+    setApps(app ? [app] : [])
+    setScreen('report')
+  }
   const step = (dir: -1 | 1) => setRange({ preset: 'custom', from: addDays(from, dir * days), to: addDays(to, dir * days) })
   const canForward = to < asOf
-  const filtered = apps.length + countries.length + networks.length + units.length > 0
-  const clear = () => { setApps([]); setCountries([]); setNetworks([]); setUnits([]) }
-  const busy = view.syncing || view.ads.syncing || store.busy === 'sync'
-  const failed = [view.lastRun, view.ads.admob.lastRun, view.ads.unity.lastRun].find(x => x && !x.ok)
+  const filtered = apps.length + countries.length + networks.length + units.length + campaigns.length > 0
+  const clear = () => { setApps([]); setCountries([]); setNetworks([]); setUnits([]); setCampaigns([]) }
+  const busy = view.syncing || view.ads.syncing || !!view.appleAds?.syncing || !!view.metaAds?.syncing || store.busy === 'sync'
+  const failed = [view.lastRun, view.ads.admob.lastRun, view.ads.unity.lastRun, view.appleAds?.lastRun ?? null, view.metaAds?.lastRun ?? null].find(x => x && !x.ok)
   const status = busy ? 'Reading…' : failed ? `A read failed ${ago(failed.at)}: ${failed.detail}` : view.lastRun ? `Read ${ago(view.lastRun.at)}` : 'Not read yet'
   const appName = (id: string) => view.apps.find(a => a.id === id)?.name ?? id
   const unitName = (key: string) => r?.ads.byUnit.find(u => u.key === key)?.label ?? key
+  const campaignName = (key: string) => r?.promo.byCampaign.find(c => c.key === key)?.label ?? key
+  const tiles = promoConnected || (r?.totals.spend ?? 0) > 0 ? SPEND_TILES : TILES
+
+  const filterLabel = apps.length + countries.length === 0 ? 'Filter'
+    : [apps.length === 1 ? appName(apps[0]!) : apps.length ? `${apps.length} apps` : null,
+       countries.length === 1 ? countryName(countries[0]!) : countries.length ? `${countries.length} countries` : null].filter(Boolean).join(' · ')
 
   const m = METRICS[metric]
   const cash = (v: number) => money(v, r?.currency ?? view.currency)
   const fmt = (v: number) => (m.money ? cash(v) : compact(v))
   const tileValue = (id: MetricId, t: Measures) => {
     const v = METRICS[id].value(t)
-    return v === null ? '—' : METRICS[id].money ? money(v, r?.currency ?? view.currency, id !== 'ecpm' && !!r?.approx) : compact(v)
+    return v === null ? '—' : METRICS[id].money ? money(v, r?.currency ?? view.currency) : compact(v)
   }
 
   // The lines. One per app while there are several to compare (the picked ones
@@ -487,7 +530,9 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   // line; otherwise — one app, or "Together" — the figure itself, and for money
   // earned two ways its two halves.
   const charted = r ? r.byApp.filter(a => (apps.length === 0 || apps.includes(a.id)) && a.series.some(p => (m.value(p) ?? 0) !== 0)) : []
-  const canSplit = charted.length > 1
+  // What is left after ads can be below zero, and the chart's axis starts at
+  // zero, so that figure is drawn as its two halves: earned and spent.
+  const canSplit = charted.length > 1 && metric !== 'profit'
   const points = (r?.series ?? []).map(s => ({ key: s.key, label: bucketLabel(s, r!.group), long: bucketLabel(s, r!.group, true) }))
   let lines: ChartLine[] = []
   if (r && canSplit && split === 'apps') {
@@ -501,6 +546,11 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
         values: r.series.map((_, i) => m.value(sumMeasures(rest.map(a => a.series[i]!)))),
       })
     }
+  } else if (r && (metric === 'profit' || metric === 'spend')) {
+    lines = [
+      { key: 'earned', label: 'Earned', color: SALES_COLOR, values: r.series.map(s => revenueOf(s)) },
+      { key: 'spent', label: 'Spent on ads', color: '#f97316', values: r.series.map(s => s.spend) },
+    ]
   } else if (r) {
     lines = metric === 'revenue' && r.totals.adRevenue > 0 && r.totals.proceeds !== 0
       ? [
@@ -518,11 +568,13 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
     r.coverage.analytics ? `store views to ${shortDay(r.coverage.analytics)}` : null,
     r.coverage.admob ? `AdMob to ${shortDay(r.coverage.admob)}` : null,
     r.coverage.unity ? `Unity to ${shortDay(r.coverage.unity)}` : null,
+    r.coverage.appleads ? `Apple Ads to ${shortDay(r.coverage.appleads)}` : null,
+    r.coverage.meta ? `Meta to ${shortDay(r.coverage.meta)}` : null,
   ].filter(Boolean).join(' · ') : ''
 
   const seg = 'h-9 px-3 rounded-[10px] text-[13px] font-semibold disabled:opacity-25'
-  const tabs = wide ? TABS.filter(t => t.id !== 'days') : TABS
-  const shownTab = wide && tab === 'days' ? 'apps' : tab
+  const tabs = (wide ? TABS.filter(t => t.id !== 'days') : TABS).filter(t => t.id !== 'spend' || promoConnected || (r?.totals.spend ?? 0) > 0)
+  const shownTab = tabs.some(t => t.id === tab) ? tab : 'apps'
   const breakdown = r && (
     <>
       <div className="flex gap-2 overflow-x-auto pb-1 -mx-4 px-4 lg:mx-0 lg:px-0" style={{ scrollbarWidth: 'none' }}>
@@ -536,35 +588,68 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
           onNetwork={k => setNetworks(toggle(networks, k))} onUnit={k => setUnits(toggle(units, k))} />
       )}
       {shownTab === 'found' && <FoundTab r={r} />}
+      {shownTab === 'spend' && <SpendTab r={r} connected={promoConnected} campaigns={campaigns} onCampaign={k => setCampaigns(toggle(campaigns, k))} />}
     </>
   )
 
   return (
     <div className="relative flex flex-col h-full p-4 pt-16 gap-3 w-full max-w-[1500px] mx-auto">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-2xl font-bold font-display text-white/90">Apps</h2>
-          <p className={`text-[12px] leading-snug ${failed && !busy ? 'text-red-300' : 'text-white/45'}`}>
-            {status}{!busy && !failed && view.nextRunAt ? ` · next in ${inMinutes(view.nextRunAt)}` : ''}
-          </p>
+      {/* Title and the two screens, on one row as in Draw: Summary is what
+          happened, Full report is any question. The X sits top right, so the
+          row leaves it room. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 shrink-0 pr-14">
+        <BarChart3 size={20} className="text-indigo-300 shrink-0 self-start mt-1.5" />
+        <div className="min-w-0 mr-auto">
+          <h2 className="text-lg font-semibold text-white leading-tight truncate">{screen === 'report' ? 'Full report' : openApp ? openApp.name : 'How the apps did'}</h2>
+          {/* How fresh the figures are, and the way to read them again: one
+              line under the title rather than a second round button under the X. */}
+          <button type="button" disabled={busy} onClick={() => { void store.sync() }}
+            className={`-ml-1 mt-0.5 h-8 px-1 rounded-lg flex items-center gap-1.5 text-[13px] max-w-full active:bg-white/5 ${failed && !busy ? 'text-red-300' : 'text-white/50'}`}>
+            <RotateCw size={13} className={`shrink-0 ${busy ? 'animate-spin' : ''}`} />
+            <span className="truncate">{status}</span>
+            {!busy && !failed && view.nextRunAt && <span className="hidden xl:inline shrink-0">· next in {inMinutes(view.nextRunAt)}</span>}
+          </button>
         </div>
-        <button type="button" disabled={busy} onClick={() => { void store.sync() }} aria-label="Read now"
-          className="h-11 w-11 rounded-xl bg-white/10 text-white/80 flex items-center justify-center active:scale-95 disabled:opacity-50 shrink-0">
-          <RotateCw size={16} className={busy ? 'animate-spin' : ''} />
-        </button>
+        <div role="tablist" aria-label="Summary or full report" className="flex p-1 rounded-2xl bg-white/5 border border-hairline">
+          {([['summary', 'Summary', <LayoutDashboard key="s" size={15} />], ['report', 'Full report', <LineChartIcon key="r" size={15} />]] as const).map(([id, label, icon]) => (
+            <button key={id} type="button" role="tab" aria-selected={screen === id}
+              onClick={() => { setScreen(id); if (id === 'summary') setAppOpen(null) }}
+              className={`h-11 px-4 rounded-xl text-[14px] font-semibold flex items-center gap-1.5 transition-colors ${
+                screen === id ? 'bg-indigo-500/25 text-white border border-indigo-400/40' : 'text-white/55 border border-transparent'}`}>
+              {icon}{label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {(error || reportError) && <p className="text-[13px] text-red-300 rounded-xl bg-red-500/10 border border-red-400/30 px-3 py-2">{error || reportError}</p>}
+      {(error || (screen === 'report' ? reportError : summaryError)) && (
+        <p className="text-[13px] text-red-300 rounded-xl bg-red-500/10 border border-red-400/30 px-3 py-2">{error || (screen === 'report' ? reportError : summaryError)}</p>
+      )}
 
-      <div className={`flex-1 min-h-0 overflow-y-auto scroll-fade-y -mt-3 pt-6 pb-8 space-y-3 transition-opacity ${loading && r ? 'opacity-60' : ''}`}>
-        {/* When. On a computer the dates and the presets share a row. */}
+      {screen === 'summary' && (
+        <div className="flex-1 min-h-0 overflow-y-auto scroll-fade-y -mt-3 pt-6 pb-8">
+          {summary
+            ? (openApp
+                ? <AppPage key={openApp.id} app={openApp} color={colors.get(openApp.id) ?? OTHER_COLOR} currency={summary.currency} days={30}
+                    onBack={() => setAppOpen(null)} onReport={() => openReport('30d', openApp.id)} />
+                : <Summary s={summary} store={store} colors={colors} onReport={openReport} onApp={setAppOpen} />)
+            : <p className="text-white/45 text-[15px] rounded-2xl bg-white/5 border border-white/8 p-4">{summaryError ? 'The summary could not be loaded.' : 'Adding it up…'}</p>}
+        </div>
+      )}
+
+      {/* The question — which days, which apps — sits above the scroller, so
+          it stays in reach while the breakdowns far below are read (Draw keeps
+          its button in view for the same reason). It used to scroll away with
+          the figures, and changing the range meant scrolling back up for it. */}
+      {screen === 'report' && (
+        <div className="shrink-0 space-y-2">
         <div className="flex flex-col lg:flex-row lg:items-center gap-2">
           <div className="flex items-center gap-2 lg:w-[420px] shrink-0">
             <button type="button" onClick={() => step(-1)} aria-label="The stretch before"
               className="w-11 h-11 rounded-xl bg-white/10 flex items-center justify-center text-white/80 active:scale-95 shrink-0"><ChevronLeft size={20} /></button>
             <button type="button" onClick={() => setSheet('range')} className="flex-1 min-w-0 h-11 rounded-xl bg-white/5 border border-white/8 px-3 text-center active:bg-white/10">
               <div className="text-[15px] font-semibold text-white truncate leading-tight">{from ? rangeText(from, to) : ''}</div>
-              <div className="text-[11px] text-white/40 truncate leading-tight">
+              <div className="text-[12px] text-white/40 truncate leading-tight">
                 {r ? `compared with ${rangeText(r.prevFrom, r.prevTo)}` : ''}
               </div>
             </button>
@@ -572,41 +657,35 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
               className="w-11 h-11 rounded-xl bg-white/10 flex items-center justify-center text-white/80 active:scale-95 disabled:opacity-25 shrink-0"><ChevronRight size={20} /></button>
           </div>
           <div className="flex gap-2 overflow-x-auto pb-1 lg:pb-0 -mx-4 px-4 lg:mx-0 lg:px-0 min-w-0" style={{ scrollbarWidth: 'none' }}>
-            {PRESETS.map(p => (
+            {PRESETS.filter(p => MAIN_PRESETS.includes(p.id)).map(p => (
               <Chip key={p.id} tone="plain" on={range.preset === p.id} onClick={() => { setRange({ preset: p.id }); setGroupPick(null) }}>{p.label}</Chip>
             ))}
-            <Chip tone="plain" on={range.preset === 'custom'} onClick={() => setSheet('range')}>
-              <span className="flex items-center gap-1.5"><CalendarRange size={14} /> Other days…</span>
+            <Chip tone="plain" on={!MAIN_PRESETS.includes(range.preset)} onClick={() => setSheet('range')}>
+              <span className="flex items-center gap-1.5"><CalendarRange size={14} /> {PRESETS.find(p => p.id === range.preset && !MAIN_PRESETS.includes(p.id))?.label ?? 'Other days…'}</span>
+            </Chip>
+            <Chip tone="plain" on={apps.length + countries.length > 0} onClick={() => setSheet('filter')}>
+              <span className="flex items-center gap-1.5"><SlidersHorizontal size={14} /> {filterLabel}</span>
             </Chip>
           </div>
         </div>
 
-        {/* For what. An app's chip wears the colour of its line. */}
-        <div className="flex gap-2 overflow-x-auto pb-1 -mx-4 px-4 lg:mx-0 lg:px-0" style={{ scrollbarWidth: 'none' }}>
-          <Chip tone="plain" on={countries.length > 0} onClick={() => setSheet('countries')}>
-            <span className="flex items-center gap-1.5"><Globe2 size={14} /> {countries.length === 0 ? 'All countries' : countries.length === 1 ? countryName(countries[0]!) : `${countries.length} countries`}</span>
-          </Chip>
-          <Chip tone="plain" on={apps.length === 0} onClick={() => setApps([])}>All apps</Chip>
-          {(r?.apps ?? view.apps.filter(a => !a.hidden)).map(a => (
-            <Chip key={a.id} tone="plain" on={apps.includes(a.id)} onClick={() => setApps(toggle(apps, a.id))}>
-              <span className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: colors.get(a.id) ?? OTHER_COLOR }} />{a.name}
-              </span>
-            </Chip>
-          ))}
-        </div>
         {filtered && (
           <div className="flex items-center gap-2 rounded-xl bg-white/[0.07] border border-white/15 pl-3.5 pr-1.5 py-1.5">
             <span className="flex-1 min-w-0 text-[13px] text-white/80 leading-snug">
               Showing only {[
                 ...apps.map(appName), ...countries.map(countryName),
                 ...networks.map(n => `${NETWORK_NAME[n] ?? n} ads`), ...units.map(u => `the “${unitName(u)}” ad unit`),
+                ...campaigns.map(c => `the “${campaignName(c)}” campaign`),
               ].join(' · ')}
             </span>
-            <button type="button" onClick={clear} className="h-9 px-3 rounded-lg bg-white/10 text-white/80 text-[12px] font-semibold shrink-0 active:scale-95">Show everything</button>
+            <button type="button" onClick={clear} className="h-9 px-3 rounded-lg bg-white/10 text-white/80 text-[13px] font-semibold shrink-0 active:scale-95">Show everything</button>
           </div>
         )}
+        </div>
+      )}
 
+      <div className={`flex-1 min-h-0 overflow-y-auto scroll-fade-y -mt-3 pt-6 pb-8 space-y-3 transition-opacity ${loading && r ? 'opacity-60' : ''} ${screen === 'report' ? '' : 'hidden'}`}>
+        {/* When. On a computer the dates and the presets share a row. */}
         {!r ? (
           <p className="text-white/45 text-[15px] rounded-2xl bg-white/5 border border-white/8 p-4">
             {reportError ? 'The numbers could not be loaded.' : 'Adding it up…'}
@@ -618,8 +697,8 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
 
               {/* A phone gets the six in one row to slide, so the chart is not three rows of tiles down. */}
               <div className="flex overflow-x-auto -mx-4 px-4 pb-1 sm:mx-0 sm:px-0 sm:pb-0 sm:grid sm:grid-cols-3 xl:grid-cols-6 gap-2" style={{ scrollbarWidth: 'none' }}>
-                {TILES.map(id => (
-                  <Tile key={id} label={METRICS[id].label}
+                {tiles.map(id => (
+                  <Tile key={id} label={METRICS[id].label} downIsGood={METRICS[id].downIsGood}
                     value={tileValue(id, r.totals)} now={METRICS[id].value(r.totals)} before={METRICS[id].value(r.prev)}
                     selected={metric === id} onSelect={() => setMetric(id)} />
                 ))}
@@ -645,21 +724,22 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
                   </div>
                 </div>
                 <LineChart points={points} lines={lines} format={fmt} unit={r.group}
+                  marks={(r.releases ?? []).map(x => ({ key: x.key, label: apps.length === 1 ? x.version : `${x.name} ${x.version}`, color: colors.get(x.app) ?? OTHER_COLOR }))}
                   total={lines.length > 1 && metric !== 'ecpm' ? i => m.value(r.series[i]!) : undefined} />
               </SectionCard>
               {r.approx && (
-                <p className="text-[12px] text-white/40 leading-snug px-1">
-                  ≈ Money earned in other currencies is converted to {r.currency} at today’s rate, so totals are close but not what Apple or Google will pay to the cent.
+                <p className="text-[13px] text-white/40 leading-snug px-1">
+                  Money earned in other currencies is converted to {r.currency} at today’s rate, so totals are close but not what Apple or Google will pay to the cent.
                   {r.unconverted.length ? ` No rate for ${r.unconverted.join(', ')}: counted at face value.` : ''}
                 </p>
               )}
               {wide && <DaysTable r={r} />}
-              {wide && coverage && <p className="text-[12px] text-white/35 leading-snug px-1">Figures read so far: {coverage}. Apple publishes each day the next morning (Pacific time) and fills in store views over about three days.</p>}
+              {wide && coverage && <p className="text-[13px] text-white/35 leading-snug px-1">Figures read so far: {coverage}. Apple publishes each day the next morning (Pacific time) and fills in store views over about three days.</p>}
             </div>
 
             <div className="space-y-3 min-w-0">
               {breakdown}
-              {!wide && coverage && <p className="text-[12px] text-white/35 leading-snug px-1">Figures read so far: {coverage}. Apple publishes each day the next morning (Pacific time) and fills in store views over about three days.</p>}
+              {!wide && coverage && <p className="text-[13px] text-white/35 leading-snug px-1">Figures read so far: {coverage}. Apple publishes each day the next morning (Pacific time) and fills in store views over about three days.</p>}
             </div>
           </div>
         )}
@@ -667,16 +747,29 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
 
       {sheet === 'range' && from && (
         <RangePicker from={from} to={to} max={asOf} onClose={() => setSheet(null)}
+          quick={PRESETS.filter(p => !MAIN_PRESETS.includes(p.id)).map(p => ({ label: p.label, on: range.preset === p.id, pick: () => { setRange({ preset: p.id }); setGroupPick(null) } }))}
           onPick={(a, b) => { setRange({ preset: 'custom', from: a, to: b }); setGroupPick(null) }} />
       )}
-      {sheet === 'countries' && (
-        <Sheet title="Countries" onClose={() => setSheet(null)} footer={
+      {sheet === 'filter' && (
+        <Sheet title="Show only" onClose={() => setSheet(null)} footer={
           <div className="flex gap-2">
-            <button type="button" onClick={() => setCountries([])} className="flex-1 h-11 rounded-xl bg-white/10 text-white/80 text-[14px] font-semibold">All countries</button>
+            <button type="button" onClick={() => { setApps([]); setCountries([]) }} className="flex-1 h-11 rounded-xl bg-white/10 text-white/80 text-[14px] font-semibold">Everything</button>
             <button type="button" onClick={() => setSheet(null)} className="flex-1 h-11 rounded-xl bg-indigo-500 text-white text-[14px] font-semibold">Done</button>
           </div>
         }>
-          <p className="text-[13px] text-white/50 mb-3">Tap the countries to count. With none picked, every country is counted.</p>
+          <p className="text-[13px] uppercase tracking-wider text-white/40 mb-2">Apps</p>
+          <div className="flex flex-wrap gap-2 mb-5">
+            <Chip tone="plain" on={apps.length === 0} onClick={() => setApps([])}>All apps</Chip>
+            {(r?.apps ?? view.apps.filter(a => !a.hidden)).map(a => (
+              <Chip key={a.id} tone="plain" on={apps.includes(a.id)} onClick={() => setApps(toggle(apps, a.id))}>
+                <span className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: colors.get(a.id) ?? OTHER_COLOR }} />{a.name}
+                </span>
+              </Chip>
+            ))}
+          </div>
+          <p className="text-[13px] uppercase tracking-wider text-white/40 mb-2">Countries</p>
+          <p className="text-[13px] text-white/50 mb-3">With none picked, every country is counted.</p>
           <div className="space-y-1.5">
             {(r?.byCountry ?? []).map(c => {
               const on = countries.includes(c.code)

@@ -42,6 +42,10 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { ollamaUrlFor, ollamaUrlSettled } from './ai-devices'
+import { answeredBy, llmChat, llmTimeoutMs, modelFor, type Answered } from './llm-backend'
+import { noteUse, placeOf } from './ai-usage'
+import { chosenModel } from './model-choices'
+import { boxNameFor } from './ai-box'
 
 // Where the PICTURE-side models live — the improver, the vision composer, the
 // region box finder and (in image-plan.ts) the edit planner. Separate from the
@@ -97,6 +101,47 @@ Rules:
 - Add only what a good prompt for THIS model needs: composition, lighting, setting, mood, level of detail.
 - Do not invent extra people, and do not ask for text, captions, watermarks or signatures.
 - Reply with the prompt itself and nothing else — no quotes, no preamble, no explanation, no markdown.`
+
+/**
+ * The PRE-IMPROVER: the step before the model-specific improver. It turns the
+ * user's request, however it was typed, into the one shape the model tests
+ * were written in (draw-models-2026-12's "prose" prompts): the medium and the
+ * series' official style first, then every named character as full name plus
+ * series, their look only when known for certain, what they wear in THIS
+ * scene, the action, the place, the light, the art style and the shot. It is
+ * deliberately model-neutral — no tags, no weights, no quality words — because
+ * specialising for the model that draws it is the improver's job, and the
+ * improver's instructions are the user's and are never touched by this.
+ * Asked for on request: "the prompts your test use look very different to
+ * mine". Structure only, no worked examples: an example scene in the Anima
+ * guide once had the improver copying its clothes into unrelated pictures.
+ */
+export const DEFAULT_PRE_TEMPLATE = `You turn a short picture request into a clear, complete picture brief. Another model will later rewrite your brief for the specific image model that draws it, so write plain, neutral English: no tag lists, no weights, no brackets, no quality words like "masterpiece", no model names.
+
+Write the brief as one paragraph of short, concrete sentences, in this order:
+1. The medium and the style, first: "An anime illustration in the official style of <series>:" when the request names a series or a character from one; otherwise what the picture is (an anime illustration, a photograph, a watercolour painting, a 3D render…). Then the subject in one line: who is doing what, where.
+2. Every named character by their full name followed by "from <series>" (Sakura Haruno from Naruto), the first time they appear. Keep the user's spelling of every name and series.
+3. Each character's appearance (hair, eyes, signature marks or accessories), ONLY when you are certain of it. If you are not completely sure what a character looks like, leave appearance out: the name and series are enough, and a wrong colour is far worse than none.
+4. What each person wears in THIS scene. Their usual outfit unless the scene calls for something else (a pool calls for swimwear, snow for a coat), or the user said what they wear.
+5. The action and the pose at one exact instant: what each person is doing, facing which way, with what expression. For two or more people, say who is on the left and who is on the right, and what each one does.
+6. The setting and what is in the background, the time of day and the lighting.
+7. The art style details (cel shading, clean lineart, soft painterly light, film photo… whatever fits the medium).
+8. The shot, last: close-up, upper body shot, medium full shot, full body shot, wide shot, plus a camera angle when it matters.
+
+Rules:
+- Everything the user asked for stays, exactly: every character, series, object, colour, clothing, action, place, time and mood they typed. Never swap a character you do not know for one you do.
+- Fill in only what the user left open, and only in ways that support the request.
+- State how many people and animals there are. Do not add people, text, captions, signatures or watermarks the user did not ask for.
+- Two or more people (a crossover above all): say the number first ("Two people:"), then give each person their OWN sentence, left to right, that names them in full with their series and says what they look like, wear and do. Never write he, she or they when there is more than one person: repeat the name, so no detail can belong to the wrong one. Then one sentence for what they do together. A character keeps their own series' look even beside someone from another series.
+- Words the user wants written in the picture go in double quotes.
+- About 60 to 140 words.
+
+Think first in a few short notes, then write the brief between <prompt> and </prompt>. Only the text between those tags is kept.`
+
+/** The user turn the pre-improver is given. */
+export function preUserMessage(request: string): string {
+  return `Picture request: ${request}`
+}
 
 /**
  * The system prompt for composeRedrawPrompt(): what the vision model is told
@@ -191,6 +236,16 @@ export interface PrompterSettings {
   /** The system prompt for Animate's improver. Same rules again. */
   animateTemplate: string
   /**
+   * Run the pre-improver before the improver: the request is first put into
+   * the brief format the model tests use (DEFAULT_PRE_TEMPLATE), then the
+   * chosen way of asking specialises that brief for the model. On by default.
+   */
+  preEnabled:     boolean
+  /** The pre-improver's system prompt. Cleared means the default, as for `template`. */
+  preTemplate:    string
+  /** Overrides the pre-improver's model. '' follows the improver's model. */
+  preModel:       string
+  /**
    * Draw an edit again, with the instruction rewritten, when it changed less
    * than this fraction of the picture (the peak-cell measure, see
    * imageChange()). 0 means never: the measured change is shown and nothing
@@ -251,6 +306,9 @@ const DEFAULTS: PrompterSettings = {
   editTemplate:   DEFAULT_EDIT_TEMPLATE,
   editModel:      '',
   animateTemplate: DEFAULT_ANIMATE_TEMPLATE,
+  preEnabled:     true,
+  preTemplate:    DEFAULT_PRE_TEMPLATE,
+  preModel:       '',
   retryBelow:     0,
   rewordFreely:   false,
   thinkLong:      true,
@@ -290,6 +348,11 @@ export function readPrompter(): PrompterSettings {
         ? raw.animateTemplate.slice(0, 8000)
         : DEFAULTS.animateTemplate,
       editModel: typeof raw.editModel === 'string' ? raw.editModel.trim().slice(0, 120) : '',
+      preEnabled: raw.preEnabled !== false,
+      preTemplate: typeof raw.preTemplate === 'string' && raw.preTemplate.trim()
+        ? raw.preTemplate.slice(0, 8000)
+        : DEFAULTS.preTemplate,
+      preModel: typeof raw.preModel === 'string' ? raw.preModel.trim().slice(0, 120) : '',
       retryBelow: typeof raw.retryBelow === 'number' && Number.isFinite(raw.retryBelow)
         ? Math.min(0.5, Math.max(0, raw.retryBelow)) : 0,
       rewordFreely: raw.rewordFreely === true,
@@ -348,6 +411,11 @@ export function writePrompter(patch: Partial<PrompterSettings>): PrompterSetting
   if (typeof patch.animateTemplate === 'string') {
     next.animateTemplate = patch.animateTemplate.trim() ? patch.animateTemplate.slice(0, 8000) : DEFAULTS.animateTemplate
   }
+  if (typeof patch.preEnabled === 'boolean') next.preEnabled = patch.preEnabled
+  if (typeof patch.preTemplate === 'string') {
+    next.preTemplate = patch.preTemplate.trim() ? patch.preTemplate.slice(0, 8000) : DEFAULTS.preTemplate
+  }
+  if (typeof patch.preModel === 'string') next.preModel = patch.preModel.trim().slice(0, 120)
   if (typeof patch.retryBelow === 'number' && Number.isFinite(patch.retryBelow)) {
     next.retryBelow = Math.min(0.5, Math.max(0, patch.retryBelow))
   }
@@ -469,6 +537,66 @@ export function prompterModel(): string {
   return readPrompter().model || ENV_MODEL || OLLAMA_MODEL
 }
 
+/**
+ * How long a prompt a model reads well (promptLength in image.ts): the range
+ * to aim for and the most it may be handed, in words for a model read by a
+ * language model and in tags for one read by CLIP.
+ */
+export interface PromptLength { unit: 'words' | 'tags'; target: [number, number]; max: number }
+
+/** Words or tags in a prompt, as the improver is told to count them. */
+export function countUnits(text: string, unit: PromptLength['unit']): number {
+  return unit === 'tags'
+    ? text.split(',').map(t => t.trim()).filter(Boolean).length
+    : text.split(/\s+/).filter(Boolean).length
+}
+
+/**
+ * The length rule appended after the model's best practices. A rule of its
+ * own rather than a line in each page, because the number is the one the
+ * answer is checked against below, and the two must never disagree.
+ */
+export function lengthRule(len?: PromptLength): string {
+  if (!len) return ''
+  const u = len.unit
+  return `\n\nLENGTH FOR THIS MODEL (added by the app; a hard limit): the finished prompt should be ` +
+    `${len.target[0]} to ${len.target[1]} ${u} long and must NEVER be more than ${len.max} ${u}. Use the ` +
+    `short end for one simple subject and the long end for a busy scene, several characters or a fight. ` +
+    `Count the ${u} of your draft before you answer; a prompt over ${len.max} ${u} is sent back to be shortened.`
+}
+
+/**
+ * Cut a prompt to fit: at the last whole sentence (or tag) inside the limit,
+ * so what reaches the sampler is the front of the prompt — subject, characters,
+ * action — and never half a word. The last resort after the model was asked
+ * to shorten it and could not; the old answer to a long rewrite was to throw
+ * all of it away and draw the user's three words instead.
+ */
+export function fitLength(text: string, len: PromptLength | undefined, maxChars: number): string {
+  let out = text.trim()
+  if (len?.unit === 'tags') {
+    const tags = out.split(',').map(t => t.trim()).filter(Boolean)
+    out = tags.slice(0, len.max).join(', ')
+  } else if (len) {
+    const sentences = out.split(/(?<=[.!?])\s+/)
+    let kept: string[] = []
+    let n = 0
+    for (const sen of sentences) {
+      const w = countUnits(sen, 'words')
+      if (n + w > len.max) break
+      kept.push(sen); n += w
+    }
+    if (!kept.length) kept = [out.split(/\s+/).slice(0, len.max).join(' ')]
+    out = kept.join(' ')
+  }
+  if (out.length > maxChars) {
+    const cut = out.slice(0, maxChars)
+    const at = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf(', '))
+    out = (at > maxChars / 2 ? cut.slice(0, at + 1) : cut.replace(/\s+\S*$/, '')).trim()
+  }
+  return out
+}
+
 /** What a style is called and how it wants to be prompted. Supplied by image.ts. */
 export interface StyleFacts {
   /** Human label, e.g. "FLUX.1 dev". */
@@ -488,6 +616,16 @@ export interface StyleFacts {
    * much as it wants.
    */
   maxChars?: number
+  /** How long a prompt this model reads well; told to the model and enforced. */
+  length?: PromptLength
+  /**
+   * The model reads sentences (promptStyle 'prose'), not comma-separated tags.
+   * Decides how stripInvented() takes the rewrite apart: by sentence here, by
+   * tag otherwise. Splitting prose on commas made the first "tag" the whole
+   * opening sentence, and one mention of hair in it deleted the medium, the
+   * character and the series together.
+   */
+  prose?: boolean
 }
 
 /**
@@ -519,15 +657,19 @@ export function buildSystemPrompt(template: string, style: StyleFacts): string {
  */
 export const ANSWER_FORMAT = `
 
-HOW TO ANSWER (this replaces any earlier instruction about replying with the prompt alone):
-1. First think it through as plain notes, as long as you need. Decide everything the picture must show: who and what is in it, where each is in the frame, and what each is doing at this exact instant. For a fight or any action: who attacks and who defends, the single frozen moment shown (wind-up, impact, dodge, aftermath), each body's pose and facing, what hits what and where, and the motion and effects around it (speed lines, debris, sparks, dust). Check that every word of the request is accounted for.
-2. Then write the finished prompt for the image model between <prompt> and </prompt>, following the instructions above. Only the text between those tags is sent to the image model and everything else is thrown away, so the prompt must stand on its own and must not mention your notes.`
+HOW TO ANSWER (this replaces any earlier instruction about replying with the prompt alone). Work slowly and step by step in plain notes before you write anything final:
+1. Restate the request in your own words, then list every item the user actually asked for: each subject, named character and their series, action, object, colour, clothing, place, time of day, style and mood. These are fixed: the picture must show exactly these, and nothing may replace them.
+2. Note what the user did NOT specify. Those details are yours to choose, but only in ways that support the request and never contradict it. Where something could be read two ways, take the most literal, ordinary reading of the user's words and say why.
+3. Plan the picture: who and what is in it, where each is in the frame, and what each is doing at this exact instant. For a fight or any action: who attacks and who defends, the single frozen moment shown (wind-up, impact, dodge, aftermath), each body's pose and facing, what hits what and where, and the motion and effects around it (speed lines, debris, sparks, dust). State the exact number of every kind of person and animal (one woman, two cats) so no one extra appears. Turn every outcome or relationship the user named (who is winning or losing, who is bigger, who is afraid) into something the picture visibly shows, such as a pile of captured pieces beside the winner, a shattered shield, a cowering pose.
+4. Write a draft of the prompt in your notes, following the instructions and the best practices for this model above.
+5. Check the draft against your list from step 1, item by item: is every item there, unchanged and clearly stated? Did you add a person, object, outfit, colour or style the user did not ask for and the picture does not need? Would someone reading only the draft picture what the user asked for? Is it inside the length limit for this model? Fix the draft and check again until every answer is right.
+6. Then write the finished prompt for the image model between <prompt> and </prompt>. Only the text between those tags is sent to the image model and everything else is thrown away, so the prompt must stand on its own and must not mention your notes.`
 
 /** The last line, from Settings → Drawing → "Take as long as it takes". */
 export function thinkingLine(long: boolean): string {
   return long
-    ? '\n3. Take as long as it takes. There is no limit on your notes: work through every part of the picture until nothing is left undecided, then write the prompt.'
-    : '\n3. Think fast: a few short notes on the essentials only, then the prompt.'
+    ? '\n7. Take as long as it takes. There is no limit on your notes: work through every step above and every part of the picture until nothing is left undecided and the draft passes every check, then write the prompt.'
+    : '\n7. Think fast: short notes on each step, but never skip the check in step 5, then the prompt.'
 }
 
 /**
@@ -553,7 +695,7 @@ export function improverSystemPrompt(template: string, style: StyleFacts, long =
   // (Anima's two are one text) does not need it twice.
   const page = style.bestPractices?.trim()
   const block = page && built.includes(page) ? '' : bestPracticesBlock(style)
-  return built + block + ANSWER_FORMAT + thinkingLine(long)
+  return built + block + lengthRule(style.length) + ANSWER_FORMAT + thinkingLine(long)
 }
 
 /**
@@ -663,6 +805,15 @@ export interface AiExchange {
   purpose: string
   model:   string
   turns:   AiTurn[]
+  /** The main model that was wanted, when it failed and `model` (its backup) answered instead. */
+  backupFor?: string
+  /** Why the main model was not used. */
+  backupWhy?: string
+}
+
+/** The backup fields of an exchange, when the backup answered. */
+export function backupOf(used: Answered | undefined): Pick<AiExchange, 'backupFor' | 'backupWhy'> {
+  return used?.backup ? { backupFor: used.wanted ?? '', ...(used.why ? { backupWhy: used.why } : {}) } : {}
 }
 
 /** A turn is stored on every picture in the gallery index, so a runaway answer is cut. */
@@ -680,7 +831,11 @@ export function turn(role: AiTurn['role'], text: string, extra: Omit<AiTurn, 'ro
  * toggle actively dangerous to leave on. A dead Ollama box should cost you a
  * better prompt, not your picture.
  */
-export async function improvePrompt(prompt: string, style: StyleFacts, optionId?: string): Promise<Improvement> {
+export async function improvePrompt(prompt: string, style: StyleFacts, optionId?: string, typed?: string): Promise<Improvement> {
+  // `typed` is what the user typed, when `prompt` is the pre-improver's brief
+  // of it: the words that must survive are the USER's, not every word of the
+  // brief (a brief's "cel shading" is the improver's to reword).
+  const mustKeep = typed ?? prompt
   const started = Date.now()
   const settings = readPrompter()
   const model = settings.model || ENV_MODEL || OLLAMA_MODEL
@@ -745,10 +900,11 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
         // so a long think is not truncated from the front, where the rules are.
         options: {
           num_ctx: settings.thinkLong ? 16384 : 8192, temperature,
-          num_predict: settings.thinkLong || !Number.isFinite(maxChars) ? -1 : 1000,
+          num_predict: settings.thinkLong || !Number.isFinite(maxChars) ? -1 : style.length ? 2500 : 1000,
         },
         }),
       })
+      noteUse('improver', { model, backup: false, ok: res.ok, where: placeOf(url, boxNameFor) })
       if (!res.ok) {
         const body = await res.text().catch(() => '')
         console.warn(`[image-prompt] ollama ${res.status}: ${body.slice(0, 200)}`)
@@ -767,15 +923,41 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
       notes = first.notes
     } catch (err) {
       const httpErr = err instanceof Error && err.message.startsWith(`${model} answered HTTP`)
+      if (!httpErr) noteUse('improver', { model, backup: false, ok: false, where: placeOf(url, boxNameFor), why: describeCallError(err, model, url, timeoutMs) })
       return give(false, prompt, httpErr ? (err as Error).message : describeCallError(err, model, url, timeoutMs))
     }
     if (!text) return give(false, prompt, `${model} returned an empty answer`)
     if (looksLikeRefusal(text)) return give(false, prompt, `${model} refused to rewrite this prompt`)
-    // A rewrite that came back enormous is a model that started explaining
-    // itself. The sampler would spend its whole context on the explanation.
-    // Not checked for Anima (maxChars is Infinity), whose encoder reads it all.
-    if (text.length > maxChars) {
-      return give(false, prompt, `the rewrite came back ${text.length} characters long`)
+    // TOO LONG IS SENT BACK, THEN CUT — NEVER THROWN AWAY. It used to be
+    // thrown away whole, and the user's three words drawn instead: on
+    // Qwen-Image, whose own enhancer writes 400–500 words, that was most
+    // rewrites, and it read as "it drew something else". The model is told
+    // the limit (lengthRule), asked once to shorten an answer over it, and
+    // an answer still over it is cut at the last whole sentence or tag.
+    // Not checked for Anima (maxChars is Infinity, no length), whose encoder reads it all.
+    const len = style.length
+    const tooLong = (t: string) => t.length > maxChars || (len ? countUnits(t, len.unit) > len.max : false)
+    if (tooLong(text)) {
+      const have = len ? `${countUnits(text, len.unit)} ${len.unit}` : `${text.length} characters`
+      const limit = len ? `${len.max} ${len.unit} (aim for ${len.target[0]} to ${len.target[1]})` : `${maxChars} characters`
+      let fixed = ''
+      try {
+        const again = await ask(
+          `\n\nYOUR PREVIOUS PROMPT WAS ${have.toUpperCase()} LONG; THE LIMIT FOR THIS MODEL IS ${limit}. ` +
+          `This was it:\n${text}\n\nShorten it to fit. Keep every word of the user's request, the named ` +
+          `characters and their series, the main action and the composition; drop the least important ` +
+          `detail first. Put the shortened prompt between <prompt> and </prompt>.`,
+          0.3,
+        )
+        if (again.prompt && !tooLong(again.prompt)) fixed = again.prompt
+      } catch { /* cut below */ }
+      if (fixed) {
+        notes += `${notes ? '\n\n' : ''}[The first prompt was ${have} long, over this model's limit of ${limit}; it was asked to shorten it.]`
+        text = fixed
+      } else {
+        text = fitLength(text, len, maxChars)
+        notes += `${notes ? '\n\n' : ''}[The prompt was ${have} long, over this model's limit of ${limit}, and could not be shortened by the model; it was cut at the last whole ${len?.unit === 'tags' ? 'tag' : 'sentence'} that fits.]`
+      }
     }
     // A model that refuses, or answers the question instead of rewriting it,
     // usually comes back SHORTER than the request. Keeping the user's own words
@@ -795,7 +977,7 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
     if (!text.includes(',') && text.split(/\s+/).length > 8 && /\btags?\b/i.test(style.guidance)) {
       return give(false, prompt, 'the rewrite came back as one run of words with no commas, so your own words were kept')
     }
-    let lost = settings.rewordFreely ? [] : missingWords(prompt, text)
+    let lost = settings.rewordFreely ? [] : missingWords(mustKeep, text)
     if (lost.length > 0) {
       // One more go, colder and told what went wrong. On an 8B model the
       // first answer misspells a surname ("hiyuga") often enough that always
@@ -807,7 +989,7 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
           `Danbooru spells that name. Put the corrected prompt between <prompt> and </prompt>.`,
           0.3,
         )
-        if (again.prompt && again.prompt.length <= maxChars && missingWords(prompt, again.prompt).length === 0) {
+        if (again.prompt && !tooLong(again.prompt) && missingWords(mustKeep, again.prompt).length === 0) {
           text = again.prompt
           if (again.notes) notes = again.notes
           lost = []
@@ -821,11 +1003,99 @@ export async function improvePrompt(prompt: string, style: StyleFacts, optionId?
     // ("red hair" for a black-haired character), or an artist tag — the
     // dashboard adds the series' creator from a table, and a made-up @ tag
     // would block the right one.
-    const cleaned = stripInvented(prompt, text)
+    const cleaned = stripInvented(prompt, text, style.prose)
     return give(cleaned !== prompt, cleaned, '')
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     console.warn('[image-prompt] error:', msg)
+    return give(false, prompt, describeCallError(err, model, url, timeoutMs))
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * The pre-improver: put the request into the brief format the model tests use
+ * (DEFAULT_PRE_TEMPLATE) before the improver specialises it. Same contract as
+ * improvePrompt — never throws, never returns nothing, and on any failure
+ * hands back the user's own words so the improver runs exactly as before.
+ * One call, no thinking budget of its own: the improver after it is the step
+ * that takes as long as it takes.
+ */
+export async function preparePrompt(prompt: string): Promise<Improvement> {
+  const started = Date.now()
+  const settings = readPrompter()
+  const model = settings.preModel || settings.model || ENV_MODEL || OLLAMA_MODEL
+  let notes = ''
+  const turns: AiTurn[] = []
+  const give = (changed: boolean, text: string, why: string): Improvement => ({
+    prompt: text, original: prompt, changed, model, ms: Date.now() - started, why, notes,
+    ...(turns.length ? { conversation: { purpose: 'Putting your request into the brief format first', model, turns } } : {}),
+  })
+  // The same deadline as the improver: on a box whose card is full the
+  // model answers from system RAM, and a first brief took 167 s that way.
+  const timeoutMs = settings.thinkLong ? THINK_LONG_TIMEOUT_MS : TIMEOUT_MS * 2
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+  let url = imageModelUrl()
+  try {
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
+    const user = preUserMessage(prompt)
+    const ask = async (extra: string): Promise<{ prompt: string; notes: string }> => {
+      url = (await ollamaUrlSettled('image')).replace(/\/$/, '')
+      const system = settings.preTemplate + extra
+      if (extra) turns.push(turn('system', extra.trim(), { note: 'Second try: the same instructions as above, with this added' }))
+      else turns.push(turn('system', system))
+      turns.push(turn('user', user))
+      const res = await fetch(`${url}/api/chat`, {
+        method: 'POST', headers, signal: ctrl.signal,
+        body: JSON.stringify({
+          model, stream: false, think: false, keep_alive: 0,
+          messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+          options: { num_ctx: 8192, temperature: extra ? 0.3 : 0.5, num_predict: 1500 },
+        }),
+      })
+      noteUse('prepare', { model, backup: false, ok: res.ok, where: placeOf(url, boxNameFor) })
+      if (!res.ok) {
+        const body = await res.text().catch(() => '')
+        turns.push(turn('assistant', `(no answer: HTTP ${res.status}${body ? ` — ${body.slice(0, 300)}` : ''})`))
+        throw new Error(`${model} answered HTTP ${res.status}`)
+      }
+      const json = (await res.json()) as { message?: { content?: string }; response?: string }
+      const raw = json.message?.content ?? json.response ?? ''
+      turns.push(turn('assistant', raw))
+      return splitAnswer(raw)
+    }
+    let first: { prompt: string; notes: string }
+    try { first = await ask('') } catch (err) {
+      const msg = err instanceof Error && err.message.startsWith(`${model} answered HTTP`) ? err.message : describeCallError(err, model, url, timeoutMs)
+      return give(false, prompt, msg)
+    }
+    let text = first.prompt
+    notes = first.notes
+    if (!text) return give(false, prompt, `${model} returned an empty brief`)
+    if (looksLikeRefusal(text)) return give(false, prompt, `${model} refused to write a brief for this request`)
+    if (text.length < Math.min(12, prompt.length)) return give(false, prompt, 'the brief came back too short')
+    if (text.length > 2400) text = fitLength(text, { unit: 'words', target: [60, 140], max: 300 }, 2400)
+    let lost = settings.rewordFreely ? [] : missingWords(prompt, text)
+    if (lost.length) {
+      try {
+        const again = await ask(
+          `\n\nYOUR PREVIOUS BRIEF DROPPED THE WORD(S) "${lost.join('", "')}" FROM THE REQUEST. This was it:\n${text}\n\n` +
+          'Every word of the request must appear in the brief, spelled as the user spelled it. ' +
+          'Put the corrected brief between <prompt> and </prompt>.',
+        )
+        if (again.prompt && missingWords(prompt, again.prompt).length === 0) {
+          text = again.prompt
+          if (again.notes) notes = again.notes
+          lost = []
+        }
+      } catch { /* fallback below */ }
+    }
+    if (lost.length) return give(false, prompt, `the brief dropped "${lost.join('", "')}" twice, so your own words went to the improver`)
+    return give(text !== prompt, text, '')
+  } catch (err) {
     return give(false, prompt, describeCallError(err, model, url, timeoutMs))
   } finally {
     clearTimeout(timer)
@@ -880,7 +1150,7 @@ export function missingWords(original: string, rewrite: string): string[] {
 /** An @artist tag as the model writes it: the @ and up to four name words. */
 const ARTIST_TAG = /@[a-z0-9_.'-]+(?: [a-z0-9_.'-]+){0,3}/gi
 
-export function stripInvented(original: string, rewrite: string): string {
+export function stripInvented(original: string, rewrite: string, prose = false): string {
   const o = original.toLowerCase()
   const saidLook = /\b(hair|eyes?|blonde?|brunette|redhead)\b/.test(o)
   const ownArtists = new Set((original.match(ARTIST_TAG) ?? []).map(a => a.trim().toLowerCase()))
@@ -889,6 +1159,7 @@ export function stripInvented(original: string, rewrite: string): string {
     .replace(/\[[a-z /]+\]/gi, ' ')
     // An artist the user did not type, wherever it sits in the text.
     .replace(ARTIST_TAG, a => (ownArtists.has(a.trim().toLowerCase()) ? a : ' '))
+  if (prose) return stripInventedProse(text, saidLook)
   const tags = text.split(',').map(t => t.trim().replace(/\s{2,}/g, ' ')).filter(Boolean)
   const seen = new Set<string>()
   const kept = tags.filter(t => {
@@ -909,8 +1180,50 @@ export function stripInvented(original: string, rewrite: string): string {
   return kept.join(', ').replace(/\s+,/g, ',').trim()
 }
 
+/**
+ * The prose half of stripInvented(). A sentence is the unit: one that is
+ * ABOUT hair or eye colour (a guessed colour beats the character's name and
+ * draws a stranger) is dropped, but never the opening sentence, which carries
+ * the medium, the character and the series, and never one that also does
+ * something else (an action, a place) — there only the colour words go.
+ * Commas are left alone: in a sentence they are punctuation, not separators.
+ */
+function stripInventedProse(text: string, saidLook: boolean): string {
+  const sentences = text.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean)
+  if (saidLook) return sentences.join(' ')
+  const LOOK = /\b(hair|eyes?)\b/i
+  const COLOUR = /\b(?:(?:light|dark|bright|pale|deep|vivid|soft|pastel|jet|platinum|strawberry|dirty)[\s-])?(?:pink|red|crimson|scarlet|orange|blonde?|golden|yellow|green|emerald|teal|cyan|turquoise|blue|azure|navy|indigo|violet|purple|lavender|magenta|brown|chestnut|auburn|hazel|amber|black|raven|grey|gray|silver|white|platinum)(?:[\s-]coloured|[\s-]colored)?\b/gi
+  const kept: string[] = []
+  sentences.forEach((sen, i) => {
+    if (!LOOK.test(sen)) { kept.push(sen); return }
+    // Mostly about the look: the hair or eye words plus colours and styling.
+    const words = sen.split(/\s+/).length
+    const aboutLook = (sen.match(/\b(hair|eyes?|ponytail|bangs|fringe|twintails|bun|braids?|colou?red|styled|framing|has|her|his|their|and|with|in|a|the|short|long|shoulder-length|spiky|straight|wavy)\b/gi) ?? []).length +
+      (sen.match(COLOUR) ?? []).length
+    if (i > 0 && aboutLook / words > 0.55) return
+    // Keep the sentence, take only the colour off the hair and eyes.
+    kept.push(sen.replace(new RegExp(`${COLOUR.source}(?=[\\s-]+(?:[a-z-]+\\s+){0,2}(?:hair|eyes?)\\b)`, 'gi'), '').replace(/\s{2,}/g, ' ').replace(/\s+([,.])/g, '$1'))
+  })
+  return kept.join(' ').trim()
+}
+
 /** The model composeRedrawPrompt() will use. */
 export function visionModel(): string {
+  return chosenModel('vision') || modelFor('vision', ollamaVisionModel())
+}
+
+/** The model that writes an animation's motion: its own pick in Settings → Prompts, else the picture reader. */
+export function animateModel(): string {
+  return chosenModel('animate') || visionModel()
+}
+
+/** The model that plans an edit ("Plan it for me"): its own pick, else the picture reader. */
+export function plannerModel(): string {
+  return chosenModel('planner') || visionModel()
+}
+
+/** The Ollama model that looks at pictures: what visionModel() is when llama-server is not in use, and its fallback when it is. */
+export function ollamaVisionModel(): string {
   return ENV_VISION_MODEL || prompterModel()
 }
 
@@ -958,26 +1271,27 @@ export async function composeRedrawPrompt(
   image: Buffer, change: string, style: StyleFacts,
 ): Promise<Improvement> {
   const started = Date.now()
-  const model = visionModel()
+  let model = visionModel()
+  let used: Answered | undefined
   // The user's own template (Settings → Drawing), read per call for the same
   // reason the improver's is: an edit has to reach the NEXT redraw.
-  const system = buildSystemPrompt(readPrompter().visionTemplate, style)
+  const system = buildSystemPrompt(readPrompter().visionTemplate, style) + lengthRule(style.length)
   const turns: AiTurn[] = [turn('system', system), turn('user', visionUserMessage(change), { picture: true })]
   const give = (changed: boolean, text: string, why: string): Improvement => ({
     prompt: text, original: change, changed, model, ms: Date.now() - started, why,
-    conversation: { purpose: 'Looking at the picture and writing the whole prompt with your change', model, turns },
+    conversation: { ...backupOf(used), purpose: 'Looking at the picture and writing the whole prompt with your change', model, turns },
   })
   const maxChars = style.maxChars ?? MAX_PROMPT_CHARS
 
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
   let url = imageModelUrl()
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
 
     url = (await ollamaUrlSettled('image')).replace(/\/$/, '')
-    const res = await fetch(`${url}/api/chat`, {
+    const res = await llmChat('vision', url, {
       method: 'POST',
       headers,
       signal: ctrl.signal,
@@ -998,9 +1312,11 @@ export async function composeRedrawPrompt(
         // runs in paged mode — a 53 s edit took 6 minutes that way.
         keep_alive: 0,
         // Uncapped for Anima, as in improvePrompt().
-        options: { num_ctx: 8192, temperature: 0.4, num_predict: Number.isFinite(maxChars) ? 500 : -1 },
+        options: { num_ctx: 8192, temperature: 0.4, num_predict: Number.isFinite(maxChars) ? (style.length ? 1200 : 500) : -1 },
       }),
-    })
+    }, ollamaVisionModel())
+    used = answeredBy(res)
+    if (used) model = used.model
 
     if (!res.ok) {
       const body = await res.text().catch(() => '')
@@ -1011,11 +1327,12 @@ export async function composeRedrawPrompt(
     const json = (await res.json()) as { message?: { content?: string }; response?: string }
     const raw = json.message?.content ?? json.response ?? ''
     turns.push(turn('assistant', raw))
-    const text = unwrap(raw)
+    let text = unwrap(raw)
     if (!text) return give(false, change, `${model} returned an empty answer`)
     if (looksLikeRefusal(text)) return give(false, change, `${model} refused to describe this picture`)
-    if (text.length > maxChars) {
-      return give(false, change, `the description came back ${text.length} characters long`)
+    // Cut to fit rather than thrown away, as in improvePrompt().
+    if (text.length > maxChars || (style.length && countUnits(text, style.length.unit) > style.length.max)) {
+      text = fitLength(text, style.length, maxChars)
     }
     // A description of a whole picture is never shorter than the change asked
     // for. One that is has refused, or answered a question nobody asked.
@@ -1026,7 +1343,7 @@ export async function composeRedrawPrompt(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     console.warn('[image-prompt] vision error:', msg)
-    return give(false, change, describeCallError(err, model, url))
+    return give(false, change, describeCallError(err, model, url, llmTimeoutMs('vision', TIMEOUT_MS)))
   } finally {
     clearTimeout(timer)
   }
@@ -1049,19 +1366,20 @@ export async function composeKontextInstruction(
   image: Buffer, request: string, style: StyleFacts,
 ): Promise<Improvement> {
   const started = Date.now()
-  const model = editModel()
+  let model = editModel()
+  let used: Answered | undefined
   const system = buildSystemPrompt(readPrompter().editTemplate, style)
   const turns: AiTurn[] = [turn('system', system), turn('user', editUserMessage(request), { picture: true })]
   const give = (changed: boolean, text: string, why: string): Improvement => ({
     prompt: text, original: request, changed, model, ms: Date.now() - started, why,
-    conversation: { purpose: 'Rewriting an edit that changed nothing', model, turns },
+    conversation: { ...backupOf(used), purpose: 'Rewriting an edit that changed nothing', model, turns },
   })
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
-    const res = await fetch(`${(await ollamaUrlSettled('image')).replace(/\/$/, '')}/api/chat`, {
+    const res = await llmChat('vision', (await ollamaUrlSettled('image')).replace(/\/$/, ''), {
       method: 'POST',
       headers,
       signal: ctrl.signal,
@@ -1081,7 +1399,9 @@ export async function composeKontextInstruction(
         // never stops.
         options: { num_ctx: 8192, temperature: 0.3, num_predict: -1 },
       }),
-    })
+    }, ollamaVisionModel(), 'edit')
+    used = answeredBy(res)
+    if (used) model = used.model
     if (!res.ok) {
       const body = await res.text().catch(() => '')
       turns.push(turn('assistant', `(no answer: HTTP ${res.status}${body ? ` — ${body.slice(0, 300)}` : ''})`))
@@ -1112,22 +1432,23 @@ export async function composeKontextInstruction(
  */
 export async function composeAnimatePrompt(image: Buffer, motion: string, style: StyleFacts): Promise<Improvement> {
   const started = Date.now()
-  const model = visionModel()
+  let model = animateModel()
+  let used: Answered | undefined
   const system = buildSystemPrompt(readPrompter().animateTemplate, style) + ANSWER_FORMAT_MOTION
   const user = animateUserMessage(motion)
   const turns: AiTurn[] = [turn('system', system), turn('user', user, { picture: true })]
   const give = (changed: boolean, text: string, why: string, notes = ''): Improvement => ({
     prompt: text, original: motion, changed, model, ms: Date.now() - started, why, notes,
-    conversation: { purpose: 'Looking at the first frame and writing the motion', model, turns },
+    conversation: { ...backupOf(used), purpose: 'Looking at the first frame and writing the motion', model, turns },
   })
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
   let url = imageModelUrl()
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
     url = (await ollamaUrlSettled('image')).replace(/\/$/, '')
-    const res = await fetch(`${url}/api/chat`, {
+    const res = await llmChat('vision', url, {
       method: 'POST',
       headers,
       signal: ctrl.signal,
@@ -1143,7 +1464,9 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
         keep_alive: 0,
         options: { num_ctx: 8192, temperature: 0.4, num_predict: 900 },
       }),
-    })
+    }, ollamaVisionModel(), 'animate')
+    used = answeredBy(res)
+    if (used) model = used.model
     if (!res.ok) {
       const body = await res.text().catch(() => '')
       turns.push(turn('assistant', `(no answer: HTTP ${res.status}${body ? ` — ${body.slice(0, 300)}` : ''})`))
@@ -1162,7 +1485,7 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     console.warn('[image-prompt] animate error:', msg)
-    return give(false, motion, describeCallError(err, model, url))
+    return give(false, motion, describeCallError(err, model, url, llmTimeoutMs('vision', TIMEOUT_MS)))
   } finally {
     clearTimeout(timer)
   }
@@ -1194,13 +1517,14 @@ export interface Box { left: number; top: number; right: number; bottom: number 
  * throws; null means "could not locate", and the caller says so.
  */
 export async function locateBox(image: Buffer, what: string): Promise<Box | null> {
-  const model = visionModel()
+  let model = visionModel()
+  let used: Answered | undefined
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  const timer = setTimeout(() => ctrl.abort(), llmTimeoutMs('vision', TIMEOUT_MS))
   try {
     const headers: Record<string, string> = { 'content-type': 'application/json' }
     if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
-    const res = await fetch(`${(await ollamaUrlSettled('image')).replace(/\/$/, '')}/api/chat`, {
+    const res = await llmChat('vision', (await ollamaUrlSettled('image')).replace(/\/$/, ''), {
       method: 'POST', headers, signal: ctrl.signal,
       body: JSON.stringify({
         model, stream: false, think: false, format: 'json',
@@ -1219,7 +1543,9 @@ export async function locateBox(image: Buffer, what: string): Promise<Box | null
         // locateBox is shown a picture too — same window as the others.
         options: { num_ctx: 8192, temperature: 0, num_predict: 120 },
       }),
-    })
+    }, ollamaVisionModel())
+    used = answeredBy(res)
+    if (used) model = used.model
     if (!res.ok) { console.warn(`[image-prompt] locate ${res.status}`); return null }
     const json = (await res.json()) as { message?: { content?: string }; response?: string }
     const text = unwrap(json.message?.content ?? json.response ?? '')
@@ -1240,6 +1566,89 @@ export async function locateBox(image: Buffer, what: string): Promise<Box | null
   } catch (err) {
     console.warn(`[image-prompt] locate failed: ${err instanceof Error ? err.message : String(err)}`)
     return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * How many people a picture prompt asks for: the Danbooru count tags (2girls,
+ * 1boy, 1girl…) and the brief's own "Two people:" opening. 0 when it names
+ * nobody, 1 for a solo picture. Only the numbers matter here: a group picture
+ * is drawn wide, and with the regional switch on each person gets a prompt of
+ * their own (splitPeople()).
+ */
+export function peopleIn(prompt: string): number {
+  const text = prompt.toLowerCase()
+  let n = 0
+  for (const m of text.matchAll(/\b(\d)\s*(girls|boys|others)\b/g)) n += Number(m[1])
+  n += (text.match(/\b1\s*(girl|boy|other)\b/g) ?? []).length
+  if (/\bmultiple (girls|boys|others)\b/.test(text)) n = Math.max(n, 2)
+  if (n >= 2) return n
+  const WORDS: Record<string, number> = { two: 2, three: 3, four: 4, five: 5 }
+  const w = text.match(/\b(two|three|four|five)\s+(people|characters|persons|girls|boys|women|men)\b/)
+  if (w) return WORDS[w[1]!]!
+  return n
+}
+
+export const REGION_MAX_PEOPLE = 4
+
+/**
+ * One prompt per person, left to right, for regional prompting: the base
+ * prompt still describes the whole scene, and each of these is laid over that
+ * person's part of the picture so the model draws their own look there rather
+ * than a mix of both. Copied out of the prompt by the improver's model, never
+ * invented: the tags and sentences that belong to that person and nobody
+ * else. Never fails the render: null means draw without regions.
+ */
+export async function splitPeople(prompt: string, people: number): Promise<{ regions: string[] | null; why: string; ms: number; conversation?: AiExchange }> {
+  const started = Date.now()
+  const settings = readPrompter()
+  const model = settings.model || ENV_MODEL || OLLAMA_MODEL
+  const system =
+    `You split a picture prompt that shows ${people} people into one short prompt per person, ordered from the LEFT of the picture to the RIGHT. ` +
+    'For each person copy, word for word, only what belongs to that person: their character tag and series tag (or their full name and series), ' +
+    'the artist tag of their series if there is one, and the sentence or sentences about their look, clothes, expression and action. ' +
+    'Add nothing that is not in the prompt. Leave out every other person, count tags such as 2girls or 1boy, and the word solo. ' +
+    'If the prompt does not say who is on the left, keep the order in which they are named. ' +
+    `Answer ONLY JSON: {"people":["prompt for the left person", ...]} with exactly ${people} entries.`
+  const turns: AiTurn[] = [turn('system', system), turn('user', prompt)]
+  const give = (regions: string[] | null, why: string) => ({
+    regions, why, ms: Date.now() - started,
+    conversation: { purpose: 'Giving each person their own part of the picture', model, turns },
+  })
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), settings.thinkLong ? THINK_LONG_TIMEOUT_MS : TIMEOUT_MS * 2)
+  let url = imageModelUrl()
+  try {
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    if (OLLAMA_API_KEY) headers['authorization'] = `Bearer ${OLLAMA_API_KEY}`
+    url = (await ollamaUrlSettled('image')).replace(/\/$/, '')
+    const res = await fetch(`${url}/api/chat`, {
+      method: 'POST', headers, signal: ctrl.signal,
+      body: JSON.stringify({
+        model, stream: false, think: false, keep_alive: 0, format: 'json',
+        messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
+        options: { num_ctx: 8192, temperature: 0, num_predict: 1200 },
+      }),
+    })
+    noteUse('improver', { model, backup: false, ok: res.ok, where: placeOf(url, boxNameFor) })
+    if (!res.ok) { turns.push(turn('assistant', `(no answer: HTTP ${res.status})`)); return give(null, `${model} answered HTTP ${res.status}`) }
+    const json = (await res.json()) as { message?: { content?: string }; response?: string }
+    const raw = json.message?.content ?? json.response ?? ''
+    turns.push(turn('assistant', raw))
+    const text = unwrap(raw)
+    const start = text.indexOf('{'), end = text.lastIndexOf('}')
+    if (start < 0 || end <= start) return give(null, 'the answer was not JSON')
+    const list = (JSON.parse(text.slice(start, end + 1)) as { people?: unknown }).people
+    if (!Array.isArray(list)) return give(null, 'the answer had no list of people')
+    const regions = list
+      .map(x => typeof x === 'string' ? x.replace(/\b(\d\s*(girls?|boys?|others?)|solo)\b\s*,?\s*/gi, '').replace(/\s+/g, ' ').trim().slice(0, 600) : '')
+      .filter(Boolean)
+    if (regions.length !== people) return give(null, `it gave ${regions.length} people where the prompt has ${people}`)
+    return give(regions, '')
+  } catch (err) {
+    return give(null, describeCallError(err, model, url))
   } finally {
     clearTimeout(timer)
   }

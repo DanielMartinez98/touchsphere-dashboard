@@ -1,14 +1,14 @@
 import { useState, useRef, useEffect, lazy, Suspense, type ReactNode } from 'react'
 import { FocusTimerCard } from './settings/FocusTimerCard'
 import { Check, X as XIcon, RotateCw, ClipboardCopy, MessageSquare, Trash2, Volume2, Download, Pin, ChevronDown, ChevronRight, Star, Plus, Eye, EyeOff, Pencil,
-  Smile, Brain, ScrollText, Keyboard, Clock, Mail, ListChecks, BarChart3, Palette, BookOpen, Cpu, Server, Network, HardDrive, Bug, type LucideIcon } from 'lucide-react'
+  Smile, Brain, ScrollText, Keyboard, Clock, Mail, ListChecks, BarChart3, Palette, BookOpen, Cpu, Server, Network, HardDrive, Bug, Sparkles, ChevronLeft, BellRing } from 'lucide-react'
 import { useAudioDevices } from '../hooks/useAudioDevices'
 import { useDevice } from '../hooks/useDevice'
 import { playSound, playRecordChime } from '../utils/sound'
 import { useVolume, setVolume, getEffectiveGain, type VolumeCategory } from '../hooks/useVolume'
 import { useWakeWordEnabled, setWakeWordEnabled, useWakeWordTranscript, useWakeWordStatus } from '../hooks/useWakeWord'
 import { ASSISTANT_PROFILES, ASSISTANT_ORDER, AVATAR_MODELS, getAvatarModel, setAssistantId, useAssistant, type AssistantId, type AvatarSpec } from '../config/assistant'
-import { useAvatarEnabled, setAvatarEnabled, useAvatarRuntime, useAvatarFps, useAvatarFraming, setAvatarFraming, resetAvatarFraming, useAvatarModelOverride, setAvatarModelId, ZOOM_MIN, ZOOM_MAX, OFFSET_MIN, OFFSET_MAX, type AvatarStatus } from '../hooks/useAvatar'
+import { useAvatarEnabled, setAvatarEnabled, useAvatarRuntime, useAvatarFps, useAvatarFraming, setAvatarFraming, resetAvatarFraming, useAvatarModelOverride, setAvatarModelId, useAvatarQualityChoice, useAvatarQuality, getAvatarQuality, setAvatarQualityChoice, type AvatarQualityChoice, ZOOM_MIN, ZOOM_MAX, OFFSET_MIN, OFFSET_MAX, type AvatarStatus } from '../hooks/useAvatar'
 import { GESTURE_CUES, FACE_CUES, dispatchCue } from '../utils/avatarCues'
 import { useVoicePitch, setVoicePitch, PITCH_MIN, PITCH_MAX } from '../hooks/useVoicePitch'
 import { playVoicePreview } from '../utils/voicePreview'
@@ -32,22 +32,28 @@ import { useNotionMe } from '../hooks/useNotionMe'
 import IdentityPicker from './widgets/NotionWidget/IdentityPicker'
 import { TouchInput } from './TouchInput'
 import DevicesTab from './DevicesTab'
+import { AiModelsTab } from './AiModelsTab'
 import { KeyboardCard } from './KeyboardCard'
 import { AppStoreTab } from './AppStoreTab'
 import { PromptsTab } from './PromptsTab'
+import { CheckInsTab } from './CheckInsTab'
 import { Card, Hint, Section, Switch, SwitchRow } from './settings/ui'
+import { SettingsNav, PageTile, type NavPage } from './settings/SettingsNav'
+import { useMinWidth } from '../hooks/useMinWidth'
 import { btn } from './settings/buttons'
 
-type Tab = 'assistant' | 'vtuber' | 'sounds' | 'hardware' | 'schedule' | 'memory' | 'guides' | 'drawing' | 'prompts' | 'mail' | 'notion' | 'apps' | 'system' | 'aibox' | 'devices' | 'server' | 'debug'
+type Tab = 'assistant' | 'checkins' | 'vtuber' | 'sounds' | 'hardware' | 'schedule' | 'memory' | 'guides' | 'drawing' | 'prompts' | 'mail' | 'notion' | 'apps' | 'system' | 'aibox' | 'devices' | 'models' | 'server' | 'debug'
 
 const TAB_GROUPS = ['Assistant', 'This screen', 'Corners', 'Machines'] as const
-interface TabDef {
-  id:    Tab
-  group: typeof TAB_GROUPS[number]
-  label: string
-  icon:  LucideIcon
-  /** One line under the page title: what the settings on this page do. */
-  about: string
+type TabDef = NavPage<Tab> & { group: typeof TAB_GROUPS[number] }
+const TAB_IDS: Tab[] = ['assistant', 'checkins', 'vtuber', 'sounds', 'hardware', 'schedule', 'memory', 'guides', 'drawing', 'prompts', 'mail', 'notion', 'apps', 'system', 'aibox', 'devices', 'models', 'server', 'debug']
+
+/** The page last open on this device, so a computer reopens where it was. */
+function savedTab(): Tab {
+  try {
+    const t = localStorage.getItem('settings.tab') as Tab | null
+    return t && TAB_IDS.includes(t) ? t : 'assistant'
+  } catch { return 'assistant' }
 }
 
 // The preview reuses the dashboard's own renderers. Lazy, same chunks App
@@ -73,15 +79,46 @@ function formatUptime(seconds: number): string {
 }
 
 export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } = {}) {
-  const [open, setOpen] = useState(false)
-  // The phone layout has no gear of its own; its tab bar asks for the panel
-  // by event, the same way the corners are asked for by voice.
+  const [open, setOpenState] = useState(false)
+  const [tab, setTab] = useState<Tab>(savedTab)
+  // Narrow screens show the list of pages first and one page at a time; a
+  // computer shows the list beside the page, so there is no list to open.
+  const wide = useMinWidth(1024)
+  const [listOpen, setListOpen] = useState(true)
+  const showList = !wide && listOpen
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  function setOpen(next: boolean, page?: Tab) {
+    if (next) {
+      if (page) setTab(page)
+      setListOpen(!page)
+    }
+    setOpenState(next)
+  }
+  function pickTab(id: Tab) {
+    setTab(id)
+    setListOpen(false)
+    try { localStorage.setItem('settings.tab', id) } catch { /* fine */ }
+  }
+  // Escape closes it on a computer, as any full-screen sheet there does.
   useEffect(() => {
-    const on = () => setOpen(true)
+    if (!open) return
+    const on = (e: KeyboardEvent) => { if (e.key === 'Escape' && !(e.target as HTMLElement)?.closest?.('input, textarea')) setOpenState(false) }
+    window.addEventListener('keydown', on)
+    return () => window.removeEventListener('keydown', on)
+  }, [open])
+  // A new page starts at its top, not at the last page's scroll position.
+  useEffect(() => { scrollRef.current?.scrollTo({ top: 0 }) }, [tab, showList])
+  // The phone layout has no gear of its own; its tab bar asks for the panel
+  // by event, the same way the corners are asked for by voice. An event may
+  // name a page (`detail.tab`) to open straight on it.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const t = (e as CustomEvent<{ tab?: Tab } | undefined>).detail?.tab
+      setOpen(true, t && TAB_IDS.includes(t) ? t : undefined)
+    }
     window.addEventListener('ts:open-settings', on)
     return () => window.removeEventListener('ts:open-settings', on)
   }, [])
-  const [tab, setTab] = useState<Tab>('assistant')
   const hostEnabled = useHostEnabled()
   const aiBoxEnabled = useAiBoxEnabled()
   const [confirmClose, setConfirmClose] = useState(false)
@@ -389,6 +426,8 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
   // assistants wearing the same face share the same good framing.
   const avatarFraming   = useAvatarFraming(avatarModel.id)
   const avatarFps       = useAvatarFps()
+  const avatarQualityChoice = useAvatarQualityChoice()
+  const avatarQuality       = useAvatarQuality()
   const [previewingId, setPreviewingId] = useState<AssistantId | null>(null)
 
   // Select an assistant AND play a short in-character clip so the user hears the
@@ -431,27 +470,29 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
   // shown above its page: the label says where you are, the line says what
   // the settings below it do.
   const TABS: TabDef[] = [
-    { id: 'assistant', group: 'Assistant', label: 'Assistant', icon: MessageSquare, about: 'Who answers: name, personality and voice together, and the wake word that calls them.' },
-    { id: 'vtuber',    group: 'Assistant', label: 'VTuber',    icon: Smile,         about: 'The animated character that can stand in for the orb, with a live preview.' },
-    { id: 'memory',    group: 'Assistant', label: 'Memory',    icon: Brain,         about: 'What the assistant knows about you. Correct, pin or forget anything here.' },
-    { id: 'prompts',   group: 'Assistant', label: 'Prompts',   icon: ScrollText,    about: 'Every instruction a model is given, and the text added to every picture prompt. All editable.' },
-    { id: 'sounds',    group: 'This screen', label: 'Audio',    icon: Volume2,      about: 'Which microphone and speaker, how loud, and a test for the voice in and out.' },
-    { id: 'hardware',  group: 'This screen', label: 'Keyboard & sensor', icon: Keyboard, about: 'Which keyboard comes up for typing, and the desk sensor that dims the screen when you are away.' },
-    { id: 'schedule',  group: 'This screen', label: 'Schedule', icon: Clock,        about: 'The work/rest timer under the sphere, when the screen switches between work and rest by itself, and the bedtime alert.' },
-    { id: 'mail',      group: 'Corners', label: 'Mail',      icon: Mail,            about: 'The Gmail accounts the Mail corner reads.' },
-    { id: 'notion',    group: 'Corners', label: 'Notion',    icon: ListChecks,      about: 'Who you are, which workspaces and boards feed the Tasks corner, and what each board is for.' },
-    { id: 'apps',      group: 'Corners', label: 'App Store', icon: BarChart3,       about: 'The App Store, AdMob and Unity Ads connections behind the Apps corner, and which apps it lists.' },
-    { id: 'drawing',   group: 'Corners', label: 'Drawing',   icon: Palette,         about: 'How the Draw corner and the drawing tools behave. What they tell each model is under Prompts.' },
-    { id: 'guides',    group: 'Corners', label: 'Guides',    icon: BookOpen,        about: 'What the game-guide researcher is doing right now, and every guide on disk.' },
-    { id: 'system',    group: 'Machines', label: 'System',    icon: Cpu,             about: 'The machine the dashboard server runs on (temperature, memory, load), and restarting the app on every screen.' },
+    { id: 'assistant', group: 'Assistant', label: 'Assistant', icon: MessageSquare, tint: '#0ea5e9', words: 'wake word name personality voice profile jarvis martin', about: 'Who answers: name, personality and voice together, and the wake word that calls them.' },
+    { id: 'checkins',  group: 'Assistant', label: 'Check-ins', icon: BellRing, tint: '#f97316', words: 'proactive speak first welcome back reminders nudge interrupt quiet hours snooze privacy', about: 'When the assistant may speak first: welcome back, meeting heads-ups, breaks. Quiet hours and privacy.' },
+    { id: 'vtuber',    group: 'Assistant', label: 'VTuber',    icon: Smile, tint: '#ec4899', words: 'avatar character live2d',         about: 'The animated character that can stand in for the orb, with a live preview.' },
+    { id: 'memory',    group: 'Assistant', label: 'Memory',    icon: Brain, tint: '#8b5cf6', words: 'facts remember forget',         about: 'What the assistant knows about you. Correct, pin or forget anything here.' },
+    { id: 'prompts',   group: 'Assistant', label: 'Prompts',   icon: ScrollText, tint: '#6366f1', words: 'instructions system prompt improver negative model llm',    about: 'Every instruction a model is given, and the text added to every picture prompt. All editable.' },
+    { id: 'sounds',    group: 'This screen', label: 'Audio',    icon: Volume2, tint: '#f43f5e', words: 'microphone mic speaker volume tts stt test whisper',      about: 'Which microphone and speaker, how loud, and a test for the voice in and out.' },
+    { id: 'hardware',  group: 'This screen', label: 'Keyboard & sensor', icon: Keyboard, tint: '#64748b', words: 'keyboard sensor presence dim desk', about: 'Which keyboard comes up for typing, and the desk sensor that dims the screen when you are away.' },
+    { id: 'schedule',  group: 'This screen', label: 'Schedule', icon: Clock, tint: '#f59e0b', words: 'timer pomodoro work rest bedtime',        about: 'The work/rest timer under the sphere, when the screen switches between work and rest by itself, and the bedtime alert.' },
+    { id: 'mail',      group: 'Corners', label: 'Mail',      icon: Mail, tint: '#ef4444', words: 'gmail email',            about: 'The Gmail accounts the Mail corner reads.' },
+    { id: 'notion',    group: 'Corners', label: 'Notion',    icon: ListChecks, tint: '#10b981', words: 'tasks boards workspace',      about: 'Who you are, which workspaces and boards feed the Tasks corner, and what each board is for.' },
+    { id: 'apps',      group: 'Corners', label: 'App Store', icon: BarChart3, tint: '#3b82f6', words: 'app store admob unity ads apple ads search ads meta facebook spend roi', about: 'The App Store, AdMob, Unity, Apple Ads and Meta Ads connections behind the Apps corner, and which apps it lists.' },
+    { id: 'drawing',   group: 'Corners', label: 'Drawing',   icon: Palette, tint: '#db2777', words: 'image pictures safety pose inpainting comfyui',         about: 'How the Draw corner and the drawing tools behave. What they tell each model is under Prompts.' },
+    { id: 'guides',    group: 'Corners', label: 'Guides',    icon: BookOpen, tint: '#a16207', words: 'game walkthrough',        about: 'What the game-guide researcher is doing right now, and every guide on disk.' },
+    { id: 'system',    group: 'Machines', label: 'System',    icon: Cpu, tint: '#475569', words: 'temperature memory restart reload',             about: 'The machine the dashboard server runs on (temperature, memory, load), and restarting the app on every screen.' },
     // Only with AI_BOXES set: one box has nothing to choose between.
-    ...(aiBoxEnabled ? [{ id: 'aibox' as const, group: 'Machines' as const, label: 'AI box', icon: Server, about: 'Which GPU box the local AI goes to, and switching a box on or off.' }] : []),
+    ...(aiBoxEnabled ? [{ id: 'aibox' as const, group: 'Machines' as const, label: 'AI box', icon: Server, tint: '#7c3aed', words: 'gpu power', about: 'Which GPU box the local AI goes to, and switching a box on or off.' }] : []),
     // Always: picking a machine per service needs nothing set up first.
-    { id: 'devices',   group: 'Machines', label: 'AI devices', icon: Network,       about: 'Pick a machine for each AI service (language model, pictures, voice in and out) on top of the AI box.' },
+    { id: 'devices',   group: 'Machines', label: 'AI devices', icon: Network, tint: '#0d9488', words: 'machine ollama comfyui kokoro whisper rvc',       about: 'Pick a machine for each AI service (language model, pictures, voice in and out) on top of the AI box.' },
+    { id: 'models',    group: 'Machines', label: 'AI models', icon: Sparkles, tint: '#9333ea', words: 'llm qwen gemma backup',       about: 'The AI models installed on each server, and which jobs use them. Pick a job\'s model in Prompts.' },
     // Only when the server says it is set up: an "update the host" tab that
     // can't reach a host is a tab full of broken buttons.
-    ...(hostEnabled ? [{ id: 'server' as const, group: 'Machines' as const, label: 'Server', icon: HardDrive, about: 'Updating the machine the dashboard runs on, and the dashboard itself.' }] : []),
-    { id: 'debug',     group: 'Machines', label: 'Debug',    icon: Bug,             about: 'Is everything reachable? Connection checks, configuration and the error log.' },
+    ...(hostEnabled ? [{ id: 'server' as const, group: 'Machines' as const, label: 'Server', icon: HardDrive, tint: '#334155', words: 'update apt firmware reboot tailscale self-update calendar', about: 'Updating the machine the dashboard runs on, and the dashboard itself.' }] : []),
+    { id: 'debug',     group: 'Machines', label: 'Debug',    icon: Bug, tint: '#dc2626', words: 'logs errors checks connection version',             about: 'Is everything reachable? Connection checks, configuration and the error log.' },
   ]
   const current = TABS.find(t => t.id === tab) ?? TABS[0]!
 
@@ -461,7 +502,8 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
   return (
     <>
       {/* Settings gear button — bottom center, enlarged. Offset half a slot left
-          so the gear + mic-mute pair reads as centered (see MicMuteButton). */}
+          so the gear + mic-mute pair reads as centered. The home screen opens
+          Settings from its dock (HomeDock) instead, and always passes hideButton. */}
       {!hideButton && <button
         onClick={() => setOpen(true)}
         onPointerDown={gearPointerDown}
@@ -475,62 +517,66 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
         </svg>
       </button>}
 
-      {/* Full-screen settings overlay */}
+      {/* Full-screen settings overlay. Narrow (a phone, the kiosk): the list of
+          pages, then one page at a time with "‹ Settings" back. Wide (a
+          computer): the list as a sidebar beside the open page. */}
       {open && (
-        <div className="fixed inset-0 z-[500] bg-black/90 backdrop-blur-md flex flex-col">
+        <div
+          className="fixed inset-0 z-[500] bg-black/90 backdrop-blur-md flex"
+          style={{ paddingTop: 'env(safe-area-inset-top)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}
+        >
+          {wide && (
+            <aside className="w-[300px] shrink-0 border-r border-white/[0.08] flex flex-col bg-white/[0.02]">
+              <h2 className="px-6 pt-6 pb-4 text-white/90 text-xl font-display font-semibold tracking-tight">Settings</h2>
+              <nav className="flex-1 overflow-y-auto px-3 pb-8 kb-room" aria-label="Settings pages">
+                <SettingsNav pages={TABS} groups={TAB_GROUPS} current={current.id} onPick={pickTab} compact />
+              </nav>
+            </aside>
+          )}
 
-          {/* ── Header ── */}
-          <div className="flex items-center justify-between px-6 pt-5 pb-3 flex-shrink-0">
-            <h2 className="text-white/90 text-xl font-display font-semibold tracking-tight">Settings</h2>
-            <button
-              onClick={closePanel}
-              className="w-11 h-11 rounded-full bg-white/10 border border-white/15 flex items-center justify-center text-white/60 hover:text-white/90 hover:bg-white/15 active:scale-90 transition-all"
-              aria-label="Close settings"
-            >
-              <XIcon size={18} strokeWidth={2.5} />
-            </button>
-          </div>
+          <div className="flex-1 min-w-0 flex flex-col relative">
+            {/* ── Top bar ── where you are and the two ways out. */}
+            <div className={`flex items-center gap-3 shrink-0 ${wide ? 'absolute top-0 right-0 z-10 p-5' : 'px-4 pt-4 pb-3 border-b border-white/[0.08]'}`}>
+              {!wide && (showList ? (
+                <h2 className="pl-2 text-white/90 text-xl font-display font-semibold tracking-tight">Settings</h2>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setListOpen(true)}
+                  aria-label="Back to all settings"
+                  className="h-11 pl-2 pr-4 rounded-full bg-white/[0.08] border border-white/[0.1] flex items-center gap-1 text-[15px] font-medium text-white/80 active:bg-white/15"
+                >
+                  <ChevronLeft size={20} />Settings
+                </button>
+              ))}
+              {!wide && <span className="flex-1" />}
+              <button
+                onClick={closePanel}
+                className="w-11 h-11 rounded-full bg-white/10 border border-white/15 flex items-center justify-center text-white/60 hover:text-white/90 hover:bg-white/15 active:scale-90 transition-all"
+                aria-label="Close settings"
+              >
+                <XIcon size={18} strokeWidth={2.5} />
+              </button>
+            </div>
 
-          {/* ── Tab bar ──
-              One row per group, each a horizontal scroller with its name in
-              front: a long group scrolls rather than wrapping into a second
-              row, so the bar's height never changes between devices. */}
-          <nav className="flex-shrink-0 px-4 pb-3 space-y-1.5 border-b border-white/8" aria-label="Settings sections">
-            {TAB_GROUPS.map(group => (
-              <div key={group} className="flex items-center gap-2">
-                <span className="w-[74px] shrink-0 text-[10px] font-semibold uppercase tracking-[0.12em] text-white/35 pl-2 leading-tight">
-                  {group}
-                </span>
-                <div className="flex gap-1.5 overflow-x-auto scrollbar-hide min-w-0 py-0.5">
-                  {TABS.filter(t => t.group === group).map(t => {
-                    const Icon = t.icon
-                    const on = tab === t.id
-                    return (
-                      <button
-                        key={t.id}
-                        onClick={() => setTab(t.id)}
-                        aria-current={on ? 'page' : undefined}
-                        className={`shrink-0 h-10 px-3 rounded-xl flex items-center gap-1.5 text-[13px] font-medium transition-all active:scale-95 border ${
-                          on
-                            ? 'bg-cyan-500/20 text-white border-cyan-400/40'
-                            : 'bg-white/[0.04] text-white/55 border-white/[0.06] hover:text-white/75'
-                        }`}
-                      >
-                        <Icon size={15} className={on ? 'text-cyan-300' : 'text-white/40'} />
-                        {t.label}
-                      </button>
-                    )
-                  })}
-                </div>
+          {/* ── Page ── Tabs written before this shell size themselves at
+              max-w-lg; with a sidebar beside them there is room for more. */}
+          <div
+            ref={scrollRef}
+            className={`flex-1 overflow-y-auto pb-8 kb-room ${wide ? 'px-10 [&_.max-w-lg]:max-w-2xl' : 'px-4 sm:px-6'}`}
+            style={{ paddingBottom: 'max(2rem, env(safe-area-inset-bottom))' }}
+          >
+            {showList ? (
+              <div className="max-w-xl mx-auto pt-4">
+                <SettingsNav pages={TABS} groups={TAB_GROUPS} current={null} onPick={pickTab} />
               </div>
-            ))}
-          </nav>
-
-          {/* ── Tab content ── */}
-          <div className="flex-1 overflow-y-auto px-6 pb-8 kb-room">
-            <header className={`${tab === 'vtuber' ? 'max-w-3xl' : 'max-w-lg'} mx-auto pt-5 pb-5 px-1`}>
-              <h3 className="text-white/90 text-lg font-display font-semibold tracking-tight">{current.label}</h3>
-              <p className="text-[13px] text-white/45 leading-relaxed mt-0.5">{current.about}</p>
+            ) : (<>
+            <header className={`${tab === 'vtuber' ? 'max-w-3xl' : 'max-w-lg'} mx-auto ${wide ? 'pt-8' : 'pt-5'} pb-6 px-1 flex items-start gap-3.5 ${wide ? 'pr-16' : ''}`}>
+              <PageTile page={current} size={wide ? 44 : 40} />
+              <div className="min-w-0">
+                <h3 className={`text-white/95 font-display font-semibold tracking-tight ${wide ? 'text-2xl' : 'text-xl'}`}>{current.label}</h3>
+                <p className="text-[14px] text-white/50 leading-relaxed mt-0.5">{current.about}</p>
+              </div>
             </header>
 
             {/* Sounds tab (labeled "Audio" in the tab bar) */}
@@ -1056,6 +1102,39 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
                     </div>
                   )}
 
+                  {/* Render quality, per device: only a slow screen should pay
+                      for being slow. */}
+                  {avatarEnabled && !avatarIsSphere && avatarSpec.kind === 'vrm' && (
+                    <div className="space-y-2 pt-1">
+                      <span className="text-white/40 text-xs">Quality on this screen</span>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(['auto', 'full', 'light'] as AvatarQualityChoice[]).map(q => (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => setAvatarQualityChoice(q)}
+                            className={`rounded-xl px-3 py-3 text-sm border ${
+                              avatarQualityChoice === q
+                                ? 'bg-cyan-500/20 border-cyan-400/50 text-white'
+                                : 'bg-white/5 border-white/10 text-white/60'
+                            }`}
+                          >
+                            {q === 'auto' ? 'Auto' : q === 'full' ? 'Full' : 'Light'}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-white/40 text-xs leading-relaxed">
+                        {avatarQualityChoice === 'auto'
+                          ? avatarQuality === 'light'
+                            ? 'Auto chose Light here, because this screen has a slow graphics chip.'
+                            : 'Auto chose Full here. It switches to Light only on a slow graphics chip, such as the kiosk’s Raspberry Pi.'
+                          : avatarQualityChoice === 'light'
+                            ? 'Light: no ink outline, smaller textures, 30 frames a second. Saved for this screen only.'
+                            : 'Full: everything on, on this screen only.'}
+                      </p>
+                    </div>
+                  )}
+
                   {/* Live framerate — the honest answer to "can the Pi run this?".
                       Anything below ~25 means turn it back off. */}
                   {avatarEnabled && !avatarIsSphere && avatarRuntime.status === 'ready' && (
@@ -1421,6 +1500,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
 
             {/* Memory tab — what the assistant knows about you */}
             {tab === 'memory' && <MemoryTab />}
+            {tab === 'checkins' && <CheckInsTab />}
 
             {/* Guides tab — what the guide researcher is doing, and why */}
             {tab === 'guides' && <GuidesTab />}
@@ -1441,6 +1521,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
 
             {/* Devices tab — which machine does each AI service, over the AI box */}
             {tab === 'devices' && <DevicesTab />}
+            {tab === 'models' && <AiModelsTab />}
 
             {/* Server tab — updating the machine this runs on */}
             {tab === 'server' && <ServerTab />}
@@ -1448,6 +1529,35 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
             {/* Debug tab — config visibility, endpoint checks, error log */}
             {tab === 'debug' && <DebugTab />}
 
+            {/* ── The pages either side ── On a narrow screen every page
+                change would otherwise be back to the list and down to the
+                next row; reading the settings through is one tap a page. */}
+            {!wide && (() => {
+              const i = TABS.findIndex(t => t.id === current.id)
+              const prev = TABS[i - 1], next = TABS[i + 1]
+              return (
+                <div className="max-w-lg mx-auto mt-10 grid grid-cols-2 gap-3">
+                  {prev ? (
+                    <button type="button" onClick={() => pickTab(prev.id)}
+                      className="set-card min-h-14 px-3 py-2 flex items-center gap-2.5 text-left active:bg-white/10">
+                      <ChevronLeft size={18} className="text-white/40 shrink-0" />
+                      <span className="min-w-0"><span className="block text-[12px] text-white/40">Previous</span>
+                        <span className="block text-[15px] text-white/85 font-medium truncate">{prev.label}</span></span>
+                    </button>
+                  ) : <span />}
+                  {next && (
+                    <button type="button" onClick={() => pickTab(next.id)}
+                      className="set-card min-h-14 px-3 py-2 flex items-center justify-end gap-2.5 text-right active:bg-white/10">
+                      <span className="min-w-0"><span className="block text-[12px] text-white/40">Next</span>
+                        <span className="block text-[15px] text-white/85 font-medium truncate">{next.label}</span></span>
+                      <ChevronRight size={18} className="text-white/40 shrink-0" />
+                    </button>
+                  )}
+                </div>
+              )
+            })()}
+            </>)}
+          </div>
           </div>
         </div>
       )}
@@ -1519,6 +1629,16 @@ function DrawingTab() {
             panel{prompter.options.length > 0 ? `, which also picks between your ${prompter.options.length + 1} ways of asking` : ''}.</>}
           on={prompter.enabled}
           onChange={enabled => { void setPrompter({ enabled }) }}
+        />
+        <SwitchRow
+          title="Put my request in the brief format first"
+          description={<>Before the improver, a first step turns what you typed into the brief the model
+            tests are written in: the style and series, each character by full name and series, how they
+            look (only when certain), what they wear in this scene, the action, the place, the light and
+            the shot. The improver then rewrites that brief for the model, with your chosen way of asking
+            unchanged. Its instructions are under Prompts, "Brief before the improver".</>}
+          on={prompter.preEnabled !== false}
+          onChange={preEnabled => { void setPrompter({ preEnabled }) }}
         />
         <SwitchRow
           title="Let it reword freely"
@@ -3945,7 +4065,7 @@ function DebugTab() {
       // probe the model and how long the round trip took. Those are the
       // numbers you want when something fails, so keep them rather than a
       // bare "ok".
-      if ((ep.id === 'comfy' || ep.id === 'whisper') && result.state === 'ok' && typeof json?.detail === 'string') {
+      if ((ep.id === 'comfy' || ep.id === 'whisper' || ep.id === 'eleven') && result.state === 'ok' && typeof json?.detail === 'string') {
         setChecks(prev => ({ ...prev, [ep.id]: { ...result, detail: json.detail } }))
         return
       }
@@ -4388,6 +4508,7 @@ function VTuberPreview({ spec, enabled, zoom, offsetY }: VTuberPreviewProps) {
           ) : spec.kind === 'vrm' ? (
             <AvatarRenderer
               key={spec.model}
+              quality={getAvatarQuality()}
               mode="work"
               voiceListening={false}
               voiceSpeaking={false}
@@ -4446,7 +4567,7 @@ function VTuberPreview({ spec, enabled, zoom, offsetY }: VTuberPreviewProps) {
 // the model card names), the meta tag, and any tags of their own. The improver
 // is told the same goal as a short guide; these are the parts that are applied
 // whether or not the improver is on.
-interface FidelitySettings { creator: boolean; meta: string; extra: string }
+interface FidelitySettings { creator: boolean; meta: string; extra: string; groupWide?: boolean; groupRegions?: boolean }
 const META_CHOICES: Array<{ value: string; label: string; what: string }> = [
   { value: 'official style',  label: 'Official style',  what: 'drawn the way the source draws it' },
   { value: 'anime screencap', label: 'Anime screencap', what: 'a frame of the show' },
@@ -4533,6 +4654,21 @@ function FidelityCard() {
         </div>
         <Hint>Added after a known series tag, never twice. Leave empty to add nothing.</Hint>
       </Card>
+
+      <SwitchRow
+        title="Draw two or more people wide"
+        description="When the prompt has two or more people (2girls, 1boy, 1girl…), a new picture is drawn landscape at a megapixel or more, so neither one is squeezed out. Any style; not redraws."
+        on={f?.groupWide !== false}
+        disabled={!f}
+        onChange={groupWide => { void save({ groupWide }) }}
+      />
+      <SwitchRow
+        title="Give each person their own part of the picture"
+        description="Each person, left to right, also gets a prompt of their own over their part of the picture, so their look does not mix with the other's. Sharper likeness, but about twice as slow, and the layout can come out odd. Up to four people."
+        on={f?.groupRegions === true}
+        disabled={!f}
+        onChange={groupRegions => { void save({ groupRegions }) }}
+      />
     </Section>
   )
 }

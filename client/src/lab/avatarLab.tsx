@@ -1,0 +1,187 @@
+import { createRoot } from 'react-dom/client'
+import { flushSync } from 'react-dom'
+import * as THREE from 'three'
+import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm'
+import Avatar from '../components/Avatar/Avatar'
+import { GESTURES, gestureDuration } from '../components/Avatar/motions'
+import { dispatchCue } from '../utils/avatarCues'
+import { setMouthLevelOverride } from '../utils/lipsync'
+import type { AppMode } from '../hooks/useAppMode'
+
+// Avatar lab — a dev-only page (client/avatar-lab.html) that mounts nothing
+// but the 3D avatar and hands a script the controls a reviewer needs: fire a
+// cue, switch stance, orbit the camera, read the bones, step time one frame at
+// a time. scripts/avatar-lab/film.mjs drives it into contact sheets and motion
+// traces. Not a build input, so none of this ships.
+//
+// URL: ?w=480&h=720&seed=1&zoom=0.8&offset=0   (offset: the framing slid up, in frame heights, for a face close-up)
+
+const params = new URLSearchParams(location.search)
+const num = (k: string, d: number) => { const v = Number(params.get(k)); return params.has(k) && Number.isFinite(v) ? v : d }
+const W = num('w', 480), H = num('h', 720)
+const BG = '#808080'
+
+// Idle flourishes, blinks and saccades are Math.random; seeded (mulberry32) so
+// two runs of the same shot film the same thing.
+let seed = num('seed', 1) >>> 0
+Math.random = () => {
+  seed = (seed + 0x6d2b79f5) >>> 0
+  let t = seed
+  t = Math.imul(t ^ (t >>> 15), t | 1)
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+}
+
+// A WebGL canvas read outside the task that drew it comes back blank unless
+// the buffer is preserved; forced here, before the Avatar makes its context.
+const getContext = HTMLCanvasElement.prototype.getContext
+HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, attrs?: object) {
+  return getContext.call(this, type, type.startsWith('webgl') ? { ...attrs, preserveDrawingBuffer: true } : attrs)
+} as typeof getContext
+
+// Frames on demand. Once frozen, the Avatar's requestAnimationFrame callbacks
+// wait in a queue and tick() runs them — exactly one frame per call, however
+// slow the software renderer is. The script moves the clock between ticks.
+const realRaf = window.requestAnimationFrame.bind(window)
+let frozen = false
+let queue: FrameRequestCallback[] = []
+const flush = () => { const q = queue; queue = []; for (const cb of q) cb(performance.now()) }
+window.requestAnimationFrame = (cb) => {
+  queue.push(cb)
+  if (!frozen) realRaf(() => { if (!frozen) flush() })
+  return 0
+}
+
+interface Debug { vrm: VRM; renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera }
+const debug = () => (window as unknown as { __avatarDebug?: Debug }).__avatarDebug
+
+interface LabState { mode: AppMode; listening: boolean; speaking: boolean; volume: number; yaw: number }
+let state: LabState = { mode: 'work', listening: false, speaking: false, volume: 0, yaw: 0 }
+// flushSync, so a change is in the Avatar's refs before the next tick().
+const update = (patch: Partial<LabState>) => { state = { ...state, ...patch }; flushSync(() => root.render(page(state))) }
+
+let resolveReady: () => void = () => {}
+let failed = ''
+
+// What bones() reports. "shoulder" is the upper-arm joint, "hand" the wrist,
+// "tip" the last index-finger bone the model has.
+const BONES: Record<string, VRMHumanBoneName[]> = {
+  head: ['head'], chest: ['chest', 'upperChest', 'spine'], hips: ['hips'],
+  shoulderL: ['leftUpperArm'], shoulderR: ['rightUpperArm'],
+  elbowL: ['leftLowerArm'], elbowR: ['rightLowerArm'],
+  handL: ['leftHand'], handR: ['rightHand'],
+  tipL: ['leftIndexDistal', 'leftIndexIntermediate', 'leftIndexProximal'],
+  tipR: ['rightIndexDistal', 'rightIndexIntermediate', 'rightIndexProximal'],
+  kneeL: ['leftLowerLeg'], kneeR: ['rightLowerLeg'],
+  footL: ['leftFoot'], footR: ['rightFoot'],
+}
+const v = new THREE.Vector3()
+const r4 = (n: number) => Math.round(n * 1e4) / 1e4
+
+function bones() {
+  const d = debug()
+  if (!d) return null
+  d.vrm.scene.updateMatrixWorld(true)
+  const out: Record<string, number[] | number> = {}
+  for (const [name, candidates] of Object.entries(BONES)) {
+    const node = candidates.map(c => d.vrm.humanoid.getRawBoneNode(c)).find(Boolean)
+    if (node) out[name] = node.getWorldPosition(v).toArray().map(r4)
+  }
+  out['rootY'] = r4(d.vrm.scene.position.y)
+  out['rootYaw'] = r4(d.vrm.scene.rotation.y)
+  return out
+}
+
+// Contact sheet, composed here so the script needs no image library.
+let sheet: HTMLCanvasElement | null = null
+const HEAD = 34
+let cell = { w: 0, h: 0 }
+
+const lab = {
+  ready: new Promise<void>((res) => { resolveReady = res }),
+  isReady: false,
+  error: () => failed,
+  size: [W, H],
+  gestures: () => Object.fromEntries(Object.entries(GESTURES).map(([n, g]) => [n, gestureDuration(g)])),
+  gesture: (name: string) => dispatchCue({ kind: 'gesture', name }),
+  face: (name: string) => dispatchCue({ kind: 'face', name }),
+  set: (s: Partial<Omit<LabState, 'yaw'>>) => update(s),
+  view: (yaw: number) => update({ yaw }),
+  mouth: (level: number | null) => setMouthLevelOverride(level),
+  bones,
+  /** Stop real-time frames; from here only tick() animates. */
+  freeze: () => { frozen = true },
+  /** Run one animation frame at the clock's current time. draw = false skips
+   *  the WebGL draw (most of a frame on a software renderer) but not the
+   *  animation; snap() draws for itself. */
+  tick(draw = true) {
+    const r = debug()?.renderer
+    if (r && !draw) {
+      const real = r.render
+      r.render = () => {}
+      try { flush() } finally { r.render = real }
+    } else flush()
+    return bones()
+  },
+  /** Draw the current pose from another angle without moving time, into the
+   *  sheet cell (row, col). The Avatar puts the camera back on its next frame. */
+  snap(yaw: number | null, row: number, col: number, label: string) {
+    const d = debug()
+    if (!d || !sheet) return
+    const { camera, renderer, scene } = d
+    // null: the avatar's own camera as it stands, moves and all.
+    if (yaw !== null) {
+      const dist = Math.hypot(camera.position.x, camera.position.z), y = camera.position.y
+      camera.position.set(Math.sin(yaw) * dist, y, Math.cos(yaw) * dist)
+      camera.lookAt(0, y, 0)
+    }
+    renderer.render(scene, camera)
+    const g = sheet.getContext('2d')!
+    const x = col * cell.w, top = HEAD + row * cell.h
+    g.drawImage(renderer.domElement, x, top, cell.w, cell.h)
+    g.strokeStyle = '#5a5a5a'
+    g.strokeRect(x + 0.5, top + 0.5, cell.w, cell.h)
+    g.font = '15px sans-serif'
+    g.fillStyle = '#000'
+    g.fillText(label, x + 6, top + 18)
+  },
+  sheetBegin(title: string, rows: number, cols: number, cellW: number) {
+    cell = { w: cellW, h: Math.round(cellW * H / W) }
+    sheet = document.createElement('canvas')
+    sheet.width = cols * cell.w
+    sheet.height = HEAD + rows * cell.h
+    const g = sheet.getContext('2d')!
+    g.fillStyle = BG
+    g.fillRect(0, 0, sheet.width, sheet.height)
+    g.fillStyle = '#000'
+    g.font = 'bold 20px sans-serif'
+    g.fillText(title, 8, 24)
+  },
+  sheetEnd: (quality = 0.85) => sheet!.toDataURL('image/jpeg', quality),
+}
+;(window as unknown as { __lab: typeof lab }).__lab = lab
+
+const page = (s: LabState) => (
+  <div style={{ position: 'relative', width: W, height: H, background: BG }}>
+    <Avatar
+      mode={s.mode}
+      voiceListening={s.listening}
+      voiceSpeaking={s.speaking}
+      voiceVolume={s.volume}
+      modelUrl="/miku-nt.vrm"
+      animUrl="/miku-nt.anim.json"
+      zoom={num('zoom', 0.8)}
+      offsetY={num('offset', 0)}
+      trackPointer={false}
+      viewYaw={s.yaw}
+      quality={params.get('quality') === 'light' ? 'light' : 'full'}
+      onStatus={(status, detail) => {
+        if (status === 'ready') { lab.isReady = true; resolveReady() }
+        if (status === 'error') failed = detail ?? 'error'
+      }}
+    />
+  </div>
+)
+
+const root = createRoot(document.getElementById('root')!)
+root.render(page(state))

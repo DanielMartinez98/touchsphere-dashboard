@@ -17,6 +17,8 @@
 // Same pattern as useMuted / useVolume.
 
 import { useSyncExternalStore } from 'react'
+import { clientLog } from '../utils/clientLog'
+import { gpuRenderer, isSlowGpu, type AvatarQuality } from '../components/Avatar/lightweight'
 
 const LS_KEY = 'ts_avatar_enabled'
 
@@ -279,4 +281,98 @@ export function useAvatarFps(): number {
     () => fps,
     () => fps,
   )
+}
+
+// ── Render quality, per device ───────────────────────────────────────────────
+// The same build runs on a desktop, a phone and the kiosk's Raspberry Pi, and
+// only the last one struggles with the 3D model. So quality is a per-device
+// choice like the theme: `auto` (the default) renders in full everywhere
+// except on a slow graphics chip (the Pi's V3D, or software rendering), where
+// it uses the light profile in components/Avatar/lightweight.ts; `full` and
+// `light` pin it. Auto also steps down by itself on a device it did not
+// recognise, when the measured rate stays under AUTO_LIGHT_BELOW_FPS for
+// AUTO_LIGHT_AFTER_S seconds in a row, and remembers that for the device.
+
+export type AvatarQualityChoice = 'auto' | AvatarQuality
+
+const LS_QUALITY_KEY = 'ts_avatar_quality'
+const LS_AUTO_LIGHT_KEY = 'ts_avatar_auto_light'
+const AUTO_LIGHT_BELOW_FPS = 20
+const AUTO_LIGHT_AFTER_S = 10
+
+function forcedQuality(): AvatarQuality | null {
+  try {
+    const q = new URLSearchParams(window.location.search).get('avatar')
+    if (q === 'light' || q === 'full') return q
+  } catch { /* no window */ }
+  return null
+}
+
+let qualityChoice: AvatarQualityChoice = (() => {
+  try {
+    const v = localStorage.getItem(LS_QUALITY_KEY)
+    return v === 'full' || v === 'light' ? v : 'auto'
+  } catch { return 'auto' as const }
+})()
+let autoLight: boolean = (() => {
+  try { return localStorage.getItem(LS_AUTO_LIGHT_KEY) === '1' } catch { return false }
+})()
+const qualityListeners = new Set<() => void>()
+const subscribeQuality = (cb: () => void) => { qualityListeners.add(cb); return () => { qualityListeners.delete(cb) } }
+
+/** What this device actually renders at. */
+export function getAvatarQuality(): AvatarQuality {
+  const forced = forcedQuality()
+  if (forced) return forced
+  if (qualityChoice !== 'auto') return qualityChoice
+  return autoLight || isSlowGpu() ? 'light' : 'full'
+}
+
+export function setAvatarQualityChoice(v: AvatarQualityChoice) {
+  if (qualityChoice === v && !autoLight) return
+  qualityChoice = v
+  // Choosing anything, Auto included, gives the device a fresh start.
+  autoLight = false
+  slowSeconds = 0
+  try {
+    if (v === 'auto') localStorage.removeItem(LS_QUALITY_KEY)
+    else localStorage.setItem(LS_QUALITY_KEY, v)
+    localStorage.removeItem(LS_AUTO_LIGHT_KEY)
+  } catch { /* quota */ }
+  qualityListeners.forEach(cb => cb())
+}
+
+export function useAvatarQualityChoice(): AvatarQualityChoice {
+  return useSyncExternalStore(subscribeQuality, () => qualityChoice, () => qualityChoice)
+}
+export function useAvatarQuality(): AvatarQuality {
+  return useSyncExternalStore(subscribeQuality, getAvatarQuality, getAvatarQuality)
+}
+
+let slowSeconds = 0
+let reports = 0
+/** The dashboard's own avatar reports its rate here once a second (not the
+ *  Settings preview, which shares the GPU with the one behind it). */
+export function noteAvatarFps(v: number, cost?: { script: number; pose: number; hair: number; draw: number }) {
+  setAvatarFps(v)
+  // The kiosk's console cannot be read, so its rate goes to the server's log
+  // once, after the model has settled.
+  // Twice: once the model has settled, and again after the light profile has
+  // had time to find its drawing size.
+  if (v > 0 && (++reports === 20 || reports === 90)) {
+    // The script share says which side is slow: near the whole frame (1000 / fps
+    // ms) and it is this page's own work; a small part of it and the frame is
+    // waiting on the GPU or the compositor.
+    const where = cost ? `, script ${cost.script} ms a frame (pose ${cost.pose}, hair ${cost.hair}, draw call ${cost.draw})` : ''
+    clientLog('info', `avatar: ${getAvatarQuality()} quality, ${v} fps, GPU "${gpuRenderer() || 'unknown'}"${where}`)
+  }
+  if (qualityChoice !== 'auto' || autoLight || forcedQuality() || getAvatarQuality() === 'light') return
+  if (v <= 0 || document.visibilityState !== 'visible') { slowSeconds = 0; return }
+  slowSeconds = v < AUTO_LIGHT_BELOW_FPS ? slowSeconds + 1 : 0
+  if (slowSeconds < AUTO_LIGHT_AFTER_S) return
+  clientLog('warn', `avatar: under ${AUTO_LIGHT_BELOW_FPS} fps for ${AUTO_LIGHT_AFTER_S} s at full quality, switching this screen to light`)
+  reports = 0
+  autoLight = true
+  try { localStorage.setItem(LS_AUTO_LIGHT_KEY, '1') } catch { /* quota */ }
+  qualityListeners.forEach(cb => cb())
 }

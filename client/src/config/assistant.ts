@@ -92,10 +92,12 @@ export const AVATAR_MODELS: AvatarModel[] = [
     spec: {
       kind: 'vrm',
       model: '/miku-nt.vrm',
-      // No `anim` companion: this .vrm was re-exported from the Unity package with
-      // its full 85-morph set (but no VRM presets), so Avatar.tsx rebuilds the
-      // expression presets from the morphs directly (see SYNTH_EXPRESSIONS) —
-      // richer than the old stripped set, and no companion JSON needed.
+      // No `anim` companion. The file on the server (checked 2026-12-26) is the
+      // 16-morph export with real VRM presets (a/i/u/e/o, blink, joy, angry,
+      // sorrow, fun); Avatar.tsx adds the missing ones from morphs (excited,
+      // blush — see SYNTH_EXPRESSIONS) and the body is posed by Avatar/rig.ts.
+      // The VRMA clips below are optional: on 2026-12-26 they were not on the
+      // server (404), and every cue then plays its procedural motion instead.
       // pixiv/VRoid free VRM Animation MotionPack (.vrma) — all 7 clips wired to
       // gesture cues. Authored motions play over the procedural pose on these
       // cues; every other cue stays procedural. Filenames are the pack's own

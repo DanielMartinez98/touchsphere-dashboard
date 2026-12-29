@@ -57,6 +57,13 @@ export interface VoiceState {
   // typed question in a noisy room, or from a phone, is not a second-class
   // conversation. Interrupts a reply in progress, since typing is intent.
   sendText: (text: string) => void
+  /**
+   * The assistant speaks first (a check-in). The line becomes the opening
+   * assistant turn, so a "yes" afterwards is answered with it in context.
+   * Resolves true once it was spoken, false if the voice loop was busy or the
+   * clip could not be played.
+   */
+  speakFirst: (text: string, followUp: boolean) => Promise<boolean>
 }
 
 // Server base URL (Vite env var). Same one used by the audio recorder so the
@@ -524,7 +531,10 @@ export function useVoice(): VoiceState {
   const answer = useCallback(async (text: string) => {
     // Append this user turn to the running history, then ask the LLM with
     // full context so multi-turn conversations actually remember prior turns.
+    // A conversation she opened (a check-in) still counts as new on the
+    // user's first reply: there is only her line before it.
     const isOpeningTurn = historyRef.current.length === 0
+      || (historyRef.current.length === 1 && historyRef.current[0]!.role === 'assistant')
     historyRef.current = [
       ...historyRef.current,
       { role: 'user', content: text } as ChatTurn,
@@ -825,6 +835,30 @@ export function useVoice(): VoiceState {
     })
   }, [isSpeaking, isThinking, isTranscribing, stopRecording, answer])
 
+  const speakFirst = useCallback((raw: string, followUp: boolean): Promise<boolean> => {
+    const text = raw.replace(/\s+/g, ' ').trim()
+    if (!text || isListening || isTranscribing || isThinking || isSpeaking) return Promise.resolve(false)
+    clientLog('info', `check-in: "${text.slice(0, 160)}" (followUp=${followUp})`)
+    historyRef.current = [{ role: 'assistant', content: text }]
+    setError('')
+    setTranscript('')
+    setReply('')
+    setIsSpeaking(true)
+    // Resolves when the voice actually starts (a Stop mid-sentence skips onEnd).
+    return new Promise<boolean>(resolve => {
+      let heard = false
+      speakText(text, () => { heard = true; setReply(text); resolve(true) }, () => {
+        setIsSpeaking(false)
+        setVolume(0)
+        volumeRef.current = 0
+        if (!heard) { resolve(false); historyRef.current = []; return }
+        // No answer wanted, or muted: the line stands on its own.
+        if (!followUp || getMuted()) { historyRef.current = []; return }
+        setTimeout(() => startListeningRef.current?.(true), POST_TTS_GRACE_MS)
+      })
+    })
+  }, [isListening, isTranscribing, isThinking, isSpeaking])
+
   const stopListening = useCallback(() => {
     stopRecording()
   }, [stopRecording])
@@ -902,5 +936,5 @@ export function useVoice(): VoiceState {
     return () => window.clearTimeout(t)
   }, [error])
 
-  return { isListening, isSpeaking, isTranscribing, isThinking, transcript, reply, error, volume, startListening, stopListening, cancelListening, stopSpeaking, sendText }
+  return { isListening, isSpeaking, isTranscribing, isThinking, transcript, reply, error, volume, startListening, stopListening, cancelListening, stopSpeaking, sendText, speakFirst }
 }

@@ -3,20 +3,24 @@
 // Drawn here rather than left to <input type="date"> because the kiosk's
 // browser opens the native date popup badly (the reason every picker in this
 // app is its own sheet), and because a range is two taps on one grid where two
-// date fields are two popups. Days after `max` — the newest day Apple has
+// date fields are two popups. The longer stretches (90 days, last month, a
+// year) sit above the grid as one-tap chips: they are picked too rarely for a
+// place on the panel itself. Days after `max` — the newest day Apple has
 // published — cannot be picked: there is nothing there yet.
 
 import { useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Sheet } from './parts'
+import { Chip, Sheet } from './parts'
 import { addDays, rangeText } from './format'
 
 const WEEKDAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S']
 
-export function RangePicker({ from, to, max, onPick, onClose }: {
+export function RangePicker({ from, to, max, onPick, onClose, quick }: {
   from: string; to: string; max: string
   onPick: (from: string, to: string) => void
   onClose: () => void
+  /** The stretches with no chip of their own on the panel: one tap each, above the calendar. */
+  quick?: { label: string; on: boolean; pick: () => void }[]
 }) {
   const [start, setStart] = useState<string | null>(from)
   const [end, setEnd] = useState<string | null>(to)
@@ -47,6 +51,11 @@ export function RangePicker({ from, to, max, onPick, onClose }: {
         </button>
       </div>
     }>
+      {quick && quick.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-4">
+          {quick.map(q => <Chip key={q.label} tone="plain" on={q.on} onClick={() => { q.pick(); onClose() }}>{q.label}</Chip>)}
+        </div>
+      )}
       <div className="flex items-center justify-between mb-3">
         <button type="button" onClick={() => shift(-1)} aria-label="Earlier month"
           className="w-11 h-11 rounded-full bg-white/10 flex items-center justify-center text-white/80 active:scale-95"><ChevronLeft size={20} /></button>

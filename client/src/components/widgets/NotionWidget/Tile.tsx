@@ -71,15 +71,15 @@ export default function Tile({
       onMouseMove={e => pressMove(e.clientX, e.clientY)}
       onMouseUp={pressEnd}
       onMouseLeave={pressCancel}
-      className="w-full text-left flex items-center gap-3 bg-white/[0.04] rounded-xl px-3 py-3.5 active:bg-white/[0.09] active:scale-[0.99] transition-all">
+      className="w-full text-left flex items-center gap-3 bg-white/[0.04] border border-hairline rounded-2xl px-3.5 min-h-[60px] py-2.5 active:bg-white/[0.09] active:scale-[0.99] transition-all">
       <span className="text-lg flex-shrink-0 text-white/60">
         {icon?.type === 'emoji' ? icon.value
           : icon?.type === 'url' ? <img src={icon.value} alt="" className="w-5 h-5 rounded inline" />
           : kind === 'database' ? <Database size={19} /> : <FileText size={19} />}
       </span>
       <div className="flex-1 min-w-0">
-        <p className="text-[15px] text-white truncate">{title}</p>
-        <p className="text-sm text-white/40 uppercase tracking-wider">{subtitle ?? kind}</p>
+        <p className="text-[16px] font-medium text-white truncate">{title}</p>
+        <p className="text-[13px] text-white/55 capitalize">{subtitle ?? kind}</p>
       </div>
       {inGroupCount !== undefined && inGroupCount > 0 && (
         <span className="flex items-center gap-1 text-sm text-yellow-300/80 bg-yellow-500/10 rounded-full px-2 py-1 mr-1 tabular-nums" title={`In ${inGroupCount} group${inGroupCount === 1 ? '' : 's'}`}>

@@ -28,11 +28,12 @@ import jpeg from 'jpeg-js'
 import { readStructure, CANNY, type HoldMode } from './image-structure'
 import path from 'path'
 import { broadcast } from './routes/system'
-import { advanceSeed, paramsFor, type ImageParams } from './image-params'
+import { advanceSeed, paramsFor, rebalanceWeights, type ImageParams } from './image-params'
 import { estimateRender, humanMs, recordRender } from './image-timing'
 import { serviceUrl, serviceUrlSettled, onAiServiceChange } from './ai-devices'
-import type { AiExchange } from './image-prompt'
-import { composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
+import { freeLlama, setVramHooks } from './llm-backend'
+import type { AiExchange, PromptLength } from './image-prompt'
+import { animateModel, composeAnimatePrompt, composeKontextInstruction, composeRedrawPrompt, visionModel, improvePrompt, preparePrompt, peopleIn, splitPeople, REGION_MAX_PEOPLE, prompterModel, readPrompter, locateBox, resolvePromptOption, ORIGINAL_OPTION, ORIGINAL_NAME } from './image-prompt'
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -95,6 +96,8 @@ const DEFAULT_NEGATIVE = process.env['COMFYUI_NEGATIVE']
 // actually notice; a megapixel PNG is a couple of MB, so a full gallery is a
 // few hundred MB of the volume. IMAGE_MAX_STORED lowers it on a tight disk.
 const MAX_STORED = Number(process.env['IMAGE_MAX_STORED'] ?? 200)
+// Pictures drawn for model comparisons, kept apart from the gallery's 200.
+const MAX_COMPARE_STORED = Number(process.env['IMAGE_MAX_COMPARE_STORED'] ?? 400)
 
 // Guard rails on what the model is allowed to ask for. A model that emits
 // width: 8192 would OOM the card and take the container down with it.
@@ -166,8 +169,14 @@ export const QUALITY_STEPS: Record<string, number> = {
   draft:    12,   // rough idea, fastest
   standard: 26,
   high:     44,   // diminishing returns past here on most models
+  // Each model's own best: the top of its published step range, and the canvas
+  // it draws its finest at (see `best` on BUILTIN_WORKFLOWS). 0 because the
+  // number differs per model; startImage() reads it from the style. The
+  // default since 2026-12-25, when Daniel asked for every model's defaults to
+  // be its best quality rather than one middling count for all of them.
+  best:     0,
 }
-export const DEFAULT_QUALITY = 'standard'
+export const DEFAULT_QUALITY = 'best'
 
 function qualityFile(): string {
   return path.join(process.env['CACHE_DIR'] ?? '/tmp/touchsphere-cache', 'image-quality.json')
@@ -345,6 +354,9 @@ export async function structureAvailable(): Promise<boolean> {
 // Which loader input answers for each folder named in a style's `needs`.
 // `needs` is written as `<folder>/<filename>` because that is where the user has
 // to physically put the file; this maps that back to the node that reports it.
+// `nodes/<ClassName>` is the one entry that is not a file: a ComfyUI node the
+// graph uses that an older ComfyUI, or a box without its custom pack, lacks.
+const NEEDS_NODE = 'nodes'
 const NEEDS_LOADER: Record<string, [node: string, input: string]> = {
   diffusion_models: ['UNETLoader', 'unet_name'],
   text_encoders:    ['CLIPLoader', 'clip_name'],
@@ -370,15 +382,29 @@ const NEEDS_LOADER: Record<string, [node: string, input: string]> = {
  */
 export async function missingFiles(needs: string[]): Promise<string[]> {
   const wanted = new Map<string, string[]>()      // folder → filenames
+  const nodes = new Set<string>()                 // `nodes/` entries: class names
   for (const n of needs) {
     const slash = n.indexOf('/')
     if (slash < 0) continue
     const folder = n.slice(0, slash)
+    if (folder === NEEDS_NODE) { nodes.add(n.slice(slash + 1)); continue }
     if (!(folder in NEEDS_LOADER)) continue
     wanted.set(folder, [...(wanted.get(folder) ?? []), n.slice(slash + 1)])
   }
 
   const missing: string[] = []
+  // A node is asked for by name. An unknown class answers 200 with {}, so the
+  // body is what says it exists. A box that can't be asked is left alone, the
+  // same as for files below.
+  const nodeAnswers = await Promise.all([...nodes].map(async cls => {
+    try {
+      const r = await comfyFetch(`/object_info/${encodeURIComponent(cls)}`, undefined, 8000)
+      return { cls, have: !r.ok || Object.keys(await r.json() as object).length > 0 }
+    } catch {
+      return { cls, have: true }
+    }
+  }))
+  for (const a of nodeAnswers) if (!a.have) missing.push(`${NEEDS_NODE}/${a.cls}`)
   for (const [folder, files] of wanted) {
     const [node, input] = NEEDS_LOADER[folder]!
     let installed: string[]
@@ -477,6 +503,10 @@ export interface ImageSettings {
   controlnet?: string
   /** The model's own inpainting patch that shaped a masked edit, when one was installed (Anima's LLLite file). */
   inpaintPatch?: string
+  /** Krea 2 prompt rebalance as applied ("1, 1, … ×2"), or why it was not. */
+  rebalance?: string
+  /** Ideogram's snapback, when it was bypassed because the edit was about the whole picture. */
+  snapback?: string
   /**
    * Why a masked edit on a style that HAS a patch ran without it: switched
    * off in Advanced, or the file was not on the box. Absent when it was used,
@@ -531,10 +561,20 @@ export interface ImageSettings {
    * is worth reading.
    */
   conversation?:   AiExchange[]
+  /**
+   * Which model did each AI step behind this picture, in order, and whether a
+   * backup stood in for the main model. A short copy of `conversation` that
+   * rides in the gallery list, which leaves the conversations out.
+   */
+  ai?:             Array<{ purpose: string; model: string; backupFor?: string; backupWhy?: string }>
   /** Drawn in two passes: the composition at this size, then enlarged and re-detailed (SDXL above ~1.3 MP). */
   hiresFrom?:      string
+  /** Two or more people: how many, the size before widening, and the per-person prompts if those were used. */
+  group?:          { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** A clip: how many seconds of motion were asked for. */
   seconds?:        number
+  /** A clip: the settings it was animated with (see AnimSettings). */
+  anim?:           AnimSettings
   /** Booster text appended to the prompt for this style, when there was any. */
   optimizations?:  string
   /**
@@ -586,6 +626,13 @@ export interface StoredImage {
    * need nothing new — the PNG is the poster, the video is what plays.
    */
   video?:  string
+  /**
+   * The model comparison this picture was drawn for (image-compare.ts). Such a
+   * picture lives on its board rather than in the gallery: the Draw panel's
+   * grid leaves it out, and it is pruned against its own cap so a 40-picture
+   * test cannot push the user's own pictures off the end of the gallery.
+   */
+  compare?: string
   /** ISO timestamp. */
   at:      string
 }
@@ -610,7 +657,7 @@ export function listImages(): StoredImage[] {
         !!e && typeof e === 'object' &&
         typeof (e as StoredImage).id === 'string' &&
         typeof (e as StoredImage).file === 'string')
-      .slice(0, MAX_STORED)
+      .slice(0, MAX_STORED + MAX_COMPARE_STORED)
   } catch {
     return []
   }
@@ -631,8 +678,14 @@ function saveIndex(entries: StoredImage[]): void {
 
 /** Add to the gallery and drop the oldest over the cap, files and all. */
 function remember(entry: StoredImage): void {
-  const kept = [entry, ...listImages().filter(e => e.id !== entry.id)]
-  const dropped = kept.splice(MAX_STORED)
+  const all = [entry, ...listImages().filter(e => e.id !== entry.id)]
+  // Two caps, one per kind: the gallery's own pictures and the ones drawn for
+  // a model comparison. Each is pruned oldest-first against its own number.
+  const own = all.filter(e => !e.compare)
+  const tests = all.filter(e => e.compare)
+  const dropped = [...own.splice(MAX_STORED), ...tests.splice(MAX_COMPARE_STORED)]
+  const gone = new Set(dropped.map(e => e.id))
+  const kept = all.filter(e => !gone.has(e.id))
   saveIndex(kept)
   for (const old of dropped) {
     if (old.video) { try { fs.unlinkSync(path.join(imagesDir(), old.video)) } catch { /* already gone */ } }
@@ -681,7 +734,7 @@ export function adoptOrphanImages(): number {
   if (adopted.length === 0) return 0
   // Merged by time so a recovered picture sits where it was drawn, not at the top.
   const all = [...adopted, ...listImages()].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''))
-  saveIndex(all.slice(0, MAX_STORED))
+  saveIndex(all.slice(0, MAX_STORED + MAX_COMPARE_STORED))
   console.log(`[image] adopted ${adopted.length} orphaned picture(s) back into the gallery: ${adopted.map(a => a.file).join(', ')}`)
   return adopted.length
 }
@@ -699,8 +752,11 @@ export function forgetImage(id: string): boolean {
 
 /** Empty the gallery: every render and upload, and the files behind them. */
 export function clearImages(): number {
-  const all = listImages()
-  saveIndex([])
+  // The gallery's own pictures. A comparison's pictures belong to its board
+  // and go when the board is deleted, not with "Clear all" in the grid.
+  const everything = listImages()
+  const all = everything.filter(e => !e.compare)
+  saveIndex(everything.filter(e => e.compare))
   for (const e of all) {
     try { fs.unlinkSync(path.join(imagesDir(), e.file)) } catch { /* already gone */ }
     if (e.video) { try { fs.unlinkSync(path.join(imagesDir(), e.video)) } catch { /* already gone */ } }
@@ -798,6 +854,8 @@ export type JobStatus = 'queued' | 'running' | 'ready' | 'failed' | 'cancelled'
 
 export interface ImageJob {
   id:       string
+  /** The model comparison this render belongs to. Absent for an ordinary picture. */
+  compare?: string
   prompt:   string
   negative: string
   width:    number
@@ -887,6 +945,17 @@ export interface ImageJob {
   inpaintPatch: string
   /** The upscaler that enlarges a render drawn at the style's native size ('' = plain resize). See `nativePixels`. */
   nativeUpscaler: string
+  /**
+   * Krea 2 prompt rebalance, resolved at queue time from Draw → Advanced: the
+   * 12 gains, the global multiplier and whether the magnitude is held. Null
+   * when off or the style has no stacked conditioning. run() clears it (and
+   * sets `rebalanceMissing`) when the box lacks the node: a render is never
+   * failed over an optional nudge.
+   */
+  rebalance: { weights: number[]; multiplier: number; renormalize: boolean } | null
+  /** False when buildGraph bypassed Ideogram's snapback for a whole-picture edit. */
+  snapback?: boolean
+  rebalanceMissing?: boolean
   /**
    * The user switched the patch OFF — for this style (Draw → Advanced) or for
    * everything (Settings → Drawing) — so run() does not even look for the
@@ -987,6 +1056,12 @@ export interface ImageJob {
   improveState:   '' | 'rewritten' | 'skipped' | 'failed'
   /** Why it was skipped or failed, in a sentence. '' when it rewrote the prompt. */
   improveWhy:     string
+  /**
+   * Two or more people in the prompt (see peopleIn()): how many, the size the
+   * picture had before it was widened for them, and, with the "own part of the
+   * picture" switch on, one prompt per person from left to right.
+   */
+  group?: { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** When it was asked for. Distinct from startedAt, which run() resets. */
   queuedAt: number
   /** Set once status is 'ready'. Serve via /api/image/file/<file>. */
@@ -994,6 +1069,8 @@ export interface ImageJob {
   /** ANIMATE: the clip's length in seconds, and its mp4 once it exists. */
   seconds?: number
   video?:   string
+  /** ANIMATE: the sampling settings, resolved to real numbers at queue time. */
+  anim?:    AnimSettings
   error?:   string
   startedAt: number
   endedAt?:  number
@@ -1212,6 +1289,7 @@ function wire(job: ImageJob) {
     ...(job.file  ? { file: job.file, url: `/api/image/file/${job.file}` } : {}),
     ...(job.video ? { video: job.video, videoUrl: `/api/image/file/${job.video}` } : {}),
     ...(job.seconds ? { seconds: job.seconds } : {}),
+    ...(job.compare ? { compare: job.compare } : {}),
     ...(job.error ? { error: job.error } : {}),
     // Whether the improver was asked for, and what it did. Sent from the first
     // frame so the queue and the frame can say "will be improved" before it runs.
@@ -1274,6 +1352,8 @@ function refreshQueue(): void {
 
 export interface ImageRequest {
   prompt:    string
+  /** The model comparison this render belongs to (image-compare.ts), carried onto the stored picture. */
+  compare?:  string
   negative?: string
   width?:    number
   height?:   number
@@ -1458,18 +1538,28 @@ export function startImage(req: ImageRequest): ImageJob {
   // Its size is its own — the source's, four times over.
   const upscales = styleUpscales(style)
   const animates = styleAnimates(style)
+  const onBest = selectedQuality() === 'best'
+  const bestPixels = onBest ? (styleBest(style).pixels ?? 0) : 0
   const edits = styleEdits(style) || upscales || animates
-  const size = source
+  const size0 = source
     ? upscales
       ? { width: source.width * 4, height: source.height * 4 }
       : animates
-      ? animateSize(source.width, source.height)
+      ? animateSize(source.width, source.height, p.videoRes, styleIsH3(style) ? 32 : 16)
       : edits
       ? editSize(style, source.width, source.height)
       : sizeForMegapixels(source.width, source.height, p.megapixels > 0 ? p.megapixels : 1, p.multipleOf)
     : p.megapixels > 0
       ? sizeForMegapixels(asked.width, asked.height, p.megapixels, p.multipleOf)
+      // On Best, a model with a published best canvas draws there, in the
+      // shape the orientation asked for; the fixed orientation sizes (under a
+      // megapixel) are below what most of these models were trained at.
+      : bestPixels > 0
+      ? sizeForMegapixels(asked.width, asked.height, bestPixels, Math.max(64, p.multipleOf))
       : asked
+  // A style with a published side range (Krea 2) is fitted into it, fresh
+  // render or redraw alike. Editors, upscalers and clips keep their own size.
+  const size = edits ? size0 : fitSideRange(size0, style, Math.max(16, p.multipleOf))
   // How much of the source is thrown away. An editor takes none of this: it
   // runs at denoise 1 over the encoded source and decides what to keep from the
   // instruction, so the three strength words simply do not apply to it.
@@ -1484,6 +1574,7 @@ export function startImage(req: ImageRequest): ImageJob {
     ? Math.max(1, Math.min(150, Math.round(Number(req.steps))))
     : p.steps > 0 ? p.steps
     : styleIgnoresQuality(style) ? 0
+    : onBest ? (styleBest(style).steps ?? 0)
     : (QUALITY_STEPS[selectedQuality()] ?? 0)
 
   const job: ImageJob = {
@@ -1495,7 +1586,7 @@ export function startImage(req: ImageRequest): ImageJob {
     // default. `??` and not `||` throughout, because an override of '' is a
     // real answer meaning "add nothing" and must not fall through to the
     // built-in it was set to switch off.
-    negative:  (req.negative ?? p.negative ?? (styleNegative(style) || DEFAULT_NEGATIVE))
+    negative:  (req.negative ?? p.negative ?? (styleNegative(style) ?? DEFAULT_NEGATIVE))
       .slice(0, limit),
     prefix:         (p.prefix ?? stylePrefixFor(style)).slice(0, limit),
     optimizations:  (p.optimizations ?? styleOptimizations(style)).slice(0, limit),
@@ -1538,6 +1629,13 @@ export function startImage(req: ImageRequest): ImageJob {
     // Off if EITHER switch says so: the global one in Settings → Drawing, or
     // this style's own in Draw → Advanced.
     inpaintPatchOff: !p.inpaintPatch || !inpaintPatchOn(),
+    rebalance: (() => {
+      if (!styleRebalances(style) || styleEdits(style)) return null
+      const weights = rebalanceWeights(p.rebalance ?? '')
+      return weights
+        ? { weights, multiplier: p.rebalanceMultiplier > 0 ? p.rebalanceMultiplier : 1, renormalize: !!p.rebalanceRenormalize }
+        : null
+    })(),
     source:     source?.id ?? '',
     sourceFile: source?.file ?? '',
     sourceWidth:  source?.width ?? 0,
@@ -1597,9 +1695,10 @@ export function startImage(req: ImageRequest): ImageJob {
     improveWhy:     '',
     queuedAt:  Date.now(),
     startedAt: Date.now(),
+    ...(req.compare ? { compare: req.compare } : {}),
     // Animate's improver is its own (composeAnimatePrompt) and runs only when
     // asked for explicitly: the Animate sheet sends it, the voice tool does not.
-    ...(animates ? { seconds: clampSeconds(req.seconds), improve: req.improve === true } : {}),
+    ...(animates ? { seconds: clampSeconds(req.seconds, style), improve: req.improve === true, anim: animSettings(style, p) } : {}),
   }
   job.plannedSteps = job.steps > 0 ? job.steps : styleDefaults(style).steps
   refreshEstimate(job)
@@ -1740,7 +1839,7 @@ async function run(job: ImageJob): Promise<void> {
     try { bytes = fs.readFileSync(path.join(imagesDir(), job.sourceFile)) } catch { bytes = null }
     const seen = bytes
       ? await composeRedrawPrompt(bytes, job.prompt, {
-          label: styleLabel(job.model), guidance: stylePromptGuide(job.model), maxChars: promptLimit(job.model),
+          label: styleLabel(job.model), guidance: stylePromptGuide(job.model), maxChars: promptLimit(job.model), length: stylePromptLength(job.model),
         })
       : null
     job.improveMs += seen?.ms ?? 0
@@ -1763,7 +1862,7 @@ async function run(job: ImageJob): Promise<void> {
     // Animate: the first frame is SHOWN to the vision model with the motion
     // typed, and it writes the motion the way the animator follows best.
     push(job, 'improving',
-      `Showing the first frame to ${visionModel()} so it can write your motion the way ` +
+      `Showing the first frame to ${animateModel()} so it can write your motion the way ` +
       `${styleLabel(job.model)} follows best: one clear action, step by step, that fits what is in the picture.`)
     let bytes: Buffer | null = null
     try { bytes = fs.readFileSync(path.join(imagesDir(), job.sourceFile)) } catch { bytes = null }
@@ -1805,16 +1904,33 @@ async function run(job: ImageJob): Promise<void> {
       `Rewriting the prompt for ${styleLabel(job.model)}${withOption} before drawing it. This is a ` +
       `separate model (${prompterModel()}) on a brand new conversation, so nothing else ` +
       'you have asked for today can colour it.')
-    const better = await improvePrompt(job.prompt, {
+    // The pre-improver first (Settings → Drawing → "Put my request in the
+    // brief format first"): the request becomes the brief the model tests
+    // are written in, and the chosen way of asking specialises THAT. Never
+    // fails the render — a miss hands the improver the typed words as before.
+    const typed = job.prompt
+    let brief = typed
+    if (readPrompter().preEnabled) {
+      push(job, 'improving', 'Putting your request into the brief format first (who, what they look like and wear, ' +
+        'the action, the place, the light, the style, the shot), then rewriting it for ' + `${styleLabel(job.model)}.`)
+      const pre = await preparePrompt(typed)
+      job.improveMs += pre.ms
+      if (pre.conversation) job.conversation.push(pre.conversation)
+      if (pre.changed) brief = pre.prompt
+      else console.warn(`[image] ${job.id} pre-improver kept your words (${pre.ms}ms) — ${pre.why}`)
+    }
+    const better = await improvePrompt(brief, {
       label:    styleLabel(job.model),
       guidance: stylePromptGuide(job.model),
       bestPractices: styleImproverGuide(job.model),
       maxChars: promptLimit(job.model),
-    }, job.promptOption)
+      length:   stylePromptLength(job.model),
+      prose:    stylePromptStyle(job.model) === 'prose',
+    }, job.promptOption, brief !== typed ? typed : undefined)
     job.improveMs += better.ms
     if (better.conversation) job.conversation.push(better.conversation)
     if (better.changed) {
-      job.promptOriginal = better.original
+      job.promptOriginal = typed
       job.improvedBy = better.model
       job.improvedWith = better.option ?? ''
       job.improverNotes = better.notes ?? ''
@@ -1828,9 +1944,57 @@ async function run(job: ImageJob): Promise<void> {
       // never answered" must not look the same on the finished picture.
       const why = better.why || `${better.model} handed back your words unchanged`
       job.improveState = 'failed'
-      job.improveWhy = why
-      improveNote = ` The prompt was left exactly as you wrote it — ${why}.`
+      if (brief !== typed) {
+        // The brief alone is still the format the tests drew from: better
+        // than the bare request, so it is what gets drawn.
+        job.promptOriginal = typed
+        job.prompt = brief
+        job.improveWhy = `${why}; the brief it was given was drawn instead`
+        improveNote = ` The model-specific rewrite did not work (${why}), so the brief of your request was drawn.`
+      } else {
+        job.improveWhy = why
+        improveNote = ` The prompt was left exactly as you wrote it — ${why}.`
+      }
       console.warn(`[image] ${job.id} prompt not improved by ${better.model} (${better.ms}ms) — ${why}`)
+    }
+  }
+
+  // Two or more people. Researched and tested on Anima 3.8B (2026-12-25):
+  // a square picture under a megapixel has no room for two figures, and the
+  // model squeezes them into one or drops one; the same prompt drawn wide at
+  // a megapixel kept both, sharper. Only a fresh picture: a redraw keeps its
+  // source's shape, and an editor, upscaler or clip its own.
+  if (!job.source && !styleEdits(job.model) && !styleUpscales(job.model) && !styleAnimates(job.model)) {
+    const people = peopleIn(job.prompt)
+    if (people >= 2) {
+      const fid = fidelitySettings()
+      job.group = { people }
+      if (fid.groupWide && job.width <= job.height * 1.2) {
+        const from = `${job.width}×${job.height}`
+        const mp = Math.max(1, (job.width * job.height) / 1_000_000)
+        const size = fitSideRange(sizeForMegapixels(3, 2, mp, 64), job.model, 64)
+        job.width = size.width
+        job.height = size.height
+        job.group.widenedFrom = from
+        improveNote += ` It has ${people} people, so it is drawn wide at ${job.width}×${job.height} instead of ${from}, giving each of them room.`
+      }
+      if (fid.groupRegions) {
+        if (people > REGION_MAX_PEOPLE) {
+          job.group.regionsWhy = `more than ${REGION_MAX_PEOPLE} people`
+        } else {
+          push(job, 'improving', `Giving each of the ${people} people their own part of the picture…`)
+          const split = await splitPeople(job.prompt, people)
+          job.improveMs += split.ms
+          if (split.conversation) job.conversation.push(split.conversation)
+          if (split.regions) {
+            job.group.regions = split.regions
+            improveNote += ` Each person also gets their own prompt over their part of the picture, left to right.`
+          } else {
+            job.group.regionsWhy = split.why
+            improveNote += ` Each person could not be given their own part of the picture (${split.why}), so it is drawn from the one prompt.`
+          }
+        }
+      }
     }
   }
 
@@ -1899,6 +2063,14 @@ async function run(job: ImageJob): Promise<void> {
     if (drawsSmallAndEnlarges(job)) {
       const have = await loaderOptions('UpscaleModelLoader', 'model_name').catch(() => [] as string[])
       job.nativeUpscaler = have.find(f => f.split(/[\\/]/).pop() === NATIVE_UPSCALER) ?? ''
+    }
+    if (job.rebalance && !(await rebalanceAvailable())) {
+      console.log(
+        `[image] ${job.id} prompt rebalance is on for ${styleLabel(job.model)} but the image server has no ${REBALANCE_NODE} node — ` +
+        'drawing without it; clone github.com/huwhitememes/comfyui-krea2-conditioning into ComfyUI/custom_nodes and restart ComfyUI',
+      )
+      job.rebalance = null
+      job.rebalanceMissing = true
     }
     if (job.source && (job.maskFile || job.region) && !edits) {
       const want = styleInpaintPatch(job.model)
@@ -2018,7 +2190,24 @@ async function run(job: ImageJob): Promise<void> {
     } else {
       const promptId = await queuePrompt(graph)
       console.log(`[image] ${job.id} → comfy prompt ${promptId}`)
-      outputs = await awaitOutput(promptId, job)
+      try {
+        outputs = await awaitOutput(promptId, job)
+      } catch (err) {
+        // The Anima 3.8B node pack keeps only its last 64 prompt encodings
+        // (RUN_WINDOW in semantic_v2_runtime.py), while ComfyUI keeps the
+        // unchanged negative's encoding cached from many renders ago. Once 64
+        // newer ones exist, every render fails with "no longer registered".
+        // Clearing ComfyUI's cache (free_memory, models stay loaded) makes the
+        // negative encode afresh; one retry.
+        if (!(err instanceof Error) || !/no longer registered/.test(err.message)) throw err
+        console.warn(`[image] ${job.id} the Anima 3.8B prompt cache expired; clearing ComfyUI's cache and drawing again`)
+        await comfyFetch('/free', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ unload_models: false, free_memory: true }),
+        }, 5000).catch(() => undefined)
+        await new Promise(r => setTimeout(r, 2000))
+        outputs = await awaitOutput(await queuePrompt(graph), job)
+      }
     }
     const output = outputs.find(o => /\.png$/i.test(o.filename)) ?? outputs[0]!
     push(job, 'saving',
@@ -2151,6 +2340,7 @@ async function run(job: ImageJob): Promise<void> {
       ...(job.video ? { video: job.video } : {}),
       width: job.width, height: job.height, seed: job.seed,
       ...(job.model ? { model: job.model } : {}),
+      ...(job.compare ? { compare: job.compare } : {}),
       // Recorded from the graph that was sent, not from the job's overrides —
       // see renderedWith(). Written AFTER endedAt so the render time is real.
       settings: renderedWith(job, graph, changed),
@@ -2283,6 +2473,45 @@ function animaGraph(unet: string, steps: number, cfg: number, sampler = 'euler',
 }
 
 /**
+ * Anima 3.8B (lylogummy) and the Anima-Gem 3.8B merge built on it (aivv73),
+ * 2026-12-23. A 52-layer Anima that reads its prompt with TWO encoders, the
+ * usual Qwen-3 0.6B beside a Qwen3.5 4B "semantic" one, through the
+ * GumGum10/comfyui-anima-3-8B node pack (commit 381c13a; its requirements are
+ * already in the image, and it patches ComfyUI's Anima detection at start, so
+ * the pack must be in ComfyUI's custom_nodes and ComfyUI restarted once).
+ * Transcribed from the graphs measured on lokloComputer: Anima38BV2Loader for
+ * the model, AnimaQwen35Loader for the 4B encoder, and one Anima38BV2Prompt
+ * per side whose output 0 ("expanded") feeds the sampler. The prompt input is
+ * named `prompt`, which conditioningText() and the prompt writer already take.
+ * Same Qwen-Image VAE as every Anima, so img2img and masks find it through the
+ * VAEDecode's link as usual.
+ */
+function anima38Graph(model: string, steps: number, cfg: number, sampler: string, scheduler: string): ComfyGraph {
+  const prompt = (text: string) => ({
+    class_type: 'Anima38BV2Prompt',
+    inputs: { model: ['1', 0], native_clip: ['2', 0], qwen35_clip: ['3', 0], prompt: text },
+  })
+  return {
+    '1': { class_type: 'Anima38BV2Loader', inputs: { model_name: model } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen_3_06b_base.safetensors', type: 'stable_diffusion', device: 'default' } },
+    '3': { class_type: 'AnimaQwen35Loader', inputs: { qwen35_model: 'qwen35_4b.safetensors' } },
+    '4': prompt(''),
+    '5': prompt(''),
+    '6': { class_type: 'EmptySD3LatentImage', inputs: { width: 896, height: 1152, batch_size: 1 } },
+    '7': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps, cfg, sampler_name: sampler, scheduler, denoise: 1,
+        model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
+      },
+    },
+    '8': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+    '9': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['8', 0] } },
+    '10': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['9', 0] } },
+  }
+}
+
+/**
  * NetaYume Lumina v3.5 — an anime fine-tune of Lumina-Image-2.0 (Next-DiT).
  *
  * Transcribed from ComfyUI's own bundled `image_netayume_lumina_t2i` template,
@@ -2391,6 +2620,9 @@ function sdxlAnimeGraph(
 function editSize(style: string, w: number, h: number): { width: number; height: number } {
   // Qwen-Image 2.1's encoder snaps to multiples of 32 rather than 8.
   if (style === `${WORKFLOW_PREFIX}qwen-image-2.1-edit`) return sizeForMegapixels(w, h, 1, 32)
+  // Ideogram 4.6: measured on the 4090 box, sizes in sixteens or thirty-twos
+  // sometimes came back with the edit missing; multiples of 64 worked every time.
+  if (style === `${WORKFLOW_PREFIX}ideogram-4.6-edit`) return sizeForMegapixels(w, h, 1, 64)
   return sizeForMegapixels(w, h, 1, 8)
 }
 
@@ -2438,14 +2670,172 @@ const MAX_SECONDS = Number(process.env['ANIMATE_MAX_SECONDS'] ?? 20)
  * (each extra segment's frames add ~0.25 GB), and because the character drifts
  * a little more with every segment, since each one only sees the last frame.
  */
-function clampSeconds(n: unknown): number {
+function clampSeconds(n: unknown, style = ''): number {
   const v = typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : DEFAULT_SECONDS
-  return Math.max(1, Math.min(MAX_SECONDS, v))
+  const max = isH3Graph(style.startsWith(WORKFLOW_PREFIX) ? workflowGraph(style.slice(WORKFLOW_PREFIX.length)) : null)
+    ? H3_MAX_SECONDS : MAX_SECONDS
+  return Math.max(1, Math.min(max, v))
+}
+
+// ── MiniMax H3: one pass, picture in, clip WITH SOUND out ────────────────────
+
+/** H3 is trained at 24 fps and draws a whole clip in one pass (no shot chain). */
+const H3_FPS = 24
+/**
+ * H3's time on loklo_pc's 4090 (2026-12-26, 5 s at 768×1120, models loaded
+ * fresh each clip): 615 s at 20 steps, 335 s at 8 with the turbo LoRA, so
+ * about 2.5 minutes of loading and decoding plus 0.39 minutes a step.
+ */
+const H3_FIXED_MINUTES = 2.5
+const H3_MINUTES_PER_STEP = 0.39
+/** The model's floor is 4 s; its ceiling 15 s, held at 10 for the 4090's 24 GB. */
+const H3_MIN_SECONDS = 4
+const H3_MAX_SECONDS = Number(process.env['ANIMATE_H3_MAX_SECONDS'] ?? 10)
+
+/** True for a MiniMax H3 graph (its own image-to-video node), as opposed to Wan's. */
+function isH3Graph(graph: ComfyGraph | null): boolean {
+  return !!graph && Object.values(graph).some(n => n.class_type === 'MiniMaxH3ImageToVideo')
+}
+
+/** True for an animating style drawn with MiniMax H3. */
+export function styleIsH3(style: string): boolean {
+  return styleAnimates(style) && isH3Graph(workflowGraph(style.slice(WORKFLOW_PREFIX.length)))
+}
+
+/**
+ * H3's frame count for `sec` seconds: its latent holds 17 frames per step plus
+ * 5, so the count snaps UP to 17k + 5 (the template's own math: 5 s → 124).
+ */
+function h3Frames(sec: number): number {
+  const f = Math.max(5, Math.round(Math.max(H3_MIN_SECONDS, sec) * H3_FPS))
+  return f + ((5 - (f % 17)) % 17 + 17) % 17
+}
+
+/** The short side of a 2:3 clip at the default size: 768×1152, measured to fit a 5 s shot. */
+const DEFAULT_VIDEO_RES = 768
+
+/**
+ * How a clip is sampled, resolved to real numbers when it is queued (so a
+ * clip waiting in the line keeps the settings it was asked with) and recorded
+ * on the finished clip. Saved per style in image-params.json and edited in the
+ * Animate sheet's Settings; every knob left on Auto takes the graph's number.
+ */
+export interface AnimSettings {
+  /** Total sampling steps, shared by the two experts. */
+  steps:       number
+  /** Of those, how many the high-noise expert (the motion) takes. */
+  highSteps:   number
+  cfg:         number
+  shift:       number
+  sampler:     string
+  scheduler:   string
+  /** The short side of the frame (768 → 768×1152 at 2:3). */
+  res:         number
+  /** The longest piece the clip is drawn in. */
+  shotSeconds: number
+}
+
+/** What an animating style's own graph says, for "Auto" to name a number. */
+export function animDefaults(style: string): AnimSettings {
+  const graph = style.startsWith(WORKFLOW_PREFIX) ? workflowGraph(style.slice(WORKFLOW_PREFIX.length)) : null
+  const nodes = graph ? Object.values(graph) : []
+  const samplers = nodes.filter(n => n.class_type === 'KSamplerAdvanced')
+  const high = samplers.find(n => n.inputs['add_noise'] === 'enable') ?? samplers[0]
+  const shiftNode = nodes.find(n => n.class_type === 'ModelSamplingSD3')
+  const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
+  const sched = nodes.find(n => n.class_type === 'BasicScheduler')
+  if (isH3Graph(graph) && sched) {
+    const pick = nodes.find(n => n.class_type === 'KSamplerSelect')
+    return {
+      steps:       num(sched.inputs['steps'], 20),
+      highSteps:   0,
+      cfg:         1,
+      shift:       0,
+      sampler:     typeof pick?.inputs['sampler_name'] === 'string' ? String(pick.inputs['sampler_name']) : 'res_multistep',
+      scheduler:   typeof sched.inputs['scheduler'] === 'string' ? String(sched.inputs['scheduler']) : 'simple',
+      res:         DEFAULT_VIDEO_RES,
+      shotSeconds: H3_MAX_SECONDS,
+    }
+  }
+  const steps = num(high?.inputs['steps'], 8)
+  return {
+    steps,
+    highSteps:   Math.min(steps - 1, num(high?.inputs['end_at_step'], Math.round(steps * 3 / 8))),
+    cfg:         num(high?.inputs['cfg'], 1),
+    shift:       num(shiftNode?.inputs['shift'], 5),
+    sampler:     typeof high?.inputs['sampler_name'] === 'string' ? String(high.inputs['sampler_name']) : 'euler',
+    scheduler:   typeof high?.inputs['scheduler'] === 'string' ? String(high.inputs['scheduler']) : 'simple',
+    res:         DEFAULT_VIDEO_RES,
+    shotSeconds: SEGMENT_SECONDS,
+  }
+}
+
+/**
+ * The saved knobs over the graph's defaults. The expert switch on Auto keeps
+ * the graph's SHARE (3 of 8) at any step count, since what it marks is a point
+ * in the noise schedule rather than a step number; a typed switch is kept
+ * inside the run so both experts always take at least one step.
+ */
+function animSettings(style: string, p: ImageParams): AnimSettings {
+  const d = animDefaults(style)
+  const steps = p.steps > 0 ? Math.max(2, p.steps) : d.steps
+  const autoHigh = Math.round(steps * d.highSteps / Math.max(1, d.steps))
+  const highSteps = Math.max(1, Math.min(steps - 1, p.highSteps > 0 ? p.highSteps : autoHigh))
+  return {
+    steps,
+    highSteps,
+    cfg:         p.cfg > 0 ? p.cfg : d.cfg,
+    shift:       p.shift > 0 ? p.shift : d.shift,
+    sampler:     p.sampler || d.sampler,
+    scheduler:   p.scheduler || d.scheduler,
+    res:         p.videoRes > 0 ? p.videoRes : d.res,
+    shotSeconds: p.shotSeconds > 0 ? Math.min(SEGMENT_SECONDS, p.shotSeconds) : d.shotSeconds,
+  }
+}
+
+/** Write a clip's settings into the two-expert Wan graph. */
+function applyAnimSettings(graph: ComfyGraph, a: AnimSettings): void {
+  for (const node of Object.values(graph)) {
+    // H3: one scheduler, one sampler pick, no cfg (BasicGuider) and no shift.
+    if (node.class_type === 'BasicScheduler') { node.inputs['steps'] = a.steps; node.inputs['scheduler'] = a.scheduler }
+    if (node.class_type === 'KSamplerSelect') node.inputs['sampler_name'] = a.sampler
+    if (node.class_type === 'ModelSamplingSD3') node.inputs['shift'] = a.shift
+    if (node.class_type !== 'KSamplerAdvanced') continue
+    node.inputs['steps'] = a.steps
+    node.inputs['cfg'] = a.cfg
+    node.inputs['sampler_name'] = a.sampler
+    node.inputs['scheduler'] = a.scheduler
+    // The high-noise expert adds the noise and stops at the switch; the
+    // low-noise one picks up there and runs to the end.
+    if (node.inputs['add_noise'] === 'enable') node.inputs['end_at_step'] = a.highSteps
+    else node.inputs['start_at_step'] = a.highSteps
+  }
+}
+
+/**
+ * How much heavier a clip's settings are than the measured default (8 steps,
+ * cfg 1, 768×1152): steps scale it linearly, pixels roughly linearly, and cfg
+ * above 1 samples the negative too, which doubles each step.
+ */
+function animCost(job: ImageJob): number {
+  const a = job.anim
+  if (!a) return 1
+  const pixels = (job.width * job.height) / (768 * 1152)
+  return (a.steps / 8) * pixels * (a.cfg > 1 ? 2 : 1)
+}
+
+/** "about 10 minutes per 5 seconds", scaled by animCost and said for this shot. */
+function animEtaText(job: ImageJob, seconds: number): string {
+  const min = styleIsH3(job.model)
+    ? Math.max(1, Math.round(H3_FIXED_MINUTES + H3_MINUTES_PER_STEP * (job.anim?.steps ?? 20) * (job.width * job.height) / (768 * 1120) * Math.max(H3_MIN_SECONDS, seconds) / 5))
+    : Math.max(1, Math.round(10 * animCost(job) * seconds / 5))
+  return `about ${min} minute${min === 1 ? '' : 's'} for this ${Math.round(seconds * 10) / 10}-second shot`
 }
 
 /** Seconds per segment for a clip of `total` seconds: as even as possible, none over SEGMENT_SECONDS. */
-function segmentPlan(total: number): number[] {
-  const n = Math.max(1, Math.ceil(total / SEGMENT_SECONDS))
+function segmentPlan(total: number, shot = SEGMENT_SECONDS): number[] {
+  const len = shot > 0 ? Math.min(SEGMENT_SECONDS, shot) : SEGMENT_SECONDS
+  const n = Math.max(1, Math.ceil(total / len))
   const base = total / n
   return Array.from({ length: n }, () => base)
 }
@@ -2477,6 +2867,24 @@ function reachable(graph: ComfyGraph, roots: string[]): ComfyGraph {
  * killer (12.8 GB resident) while the second loaded. Measured: 13.5 GB in use
  * before, 3.1 GB after.
  */
+// llama-server (llm-backend.ts) wants most of the same card for the picture
+// reader; it asks an idle ComfyUI to let go first, the way a clip does.
+setVramHooks({
+  busy: async () => {
+    const res = await comfyFetch('/queue', undefined, 5000)
+    if (!res.ok) return false
+    const q = await res.json() as { queue_running?: unknown[] }
+    return (q.queue_running ?? []).length > 0
+  },
+  free: async () => {
+    await comfyFetch('/free', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ unload_models: true, free_memory: true }),
+    }, 5000).catch(() => undefined)
+  },
+})
+
 async function freeComfy(): Promise<void> {
   await comfyFetch('/free', {
     method: 'POST',
@@ -2516,6 +2924,16 @@ async function carryOver(refs: OutputRef[], ext: RegExp, name: string): Promise<
  * against 594 s split in two, with identical output.
  */
 async function renderClip(job: ImageJob, base: ComfyGraph): Promise<OutputRef[]> {
+  if (isH3Graph(base)) {
+    // One prompt draws the whole clip with its sound; /free around it because
+    // H3's 21 GB transformer and 16 GB encoder fill the box's RAM on their own.
+    const sec = job.seconds ?? DEFAULT_SECONDS
+    await freeComfy()
+    push(job, 'animating', `Animating with sound at ${job.width}×${job.height}${job.anim ? `, ${job.anim.steps} steps` : ''}: ${animEtaText(job, sec)}.`)
+    const out = await runPass(job, base, 'clip')
+    await freeComfy()
+    return out
+  }
   const byClass = (c: string) => Object.keys(base).filter(id => base[id]!.class_type === c)
   const loadId = byClass('LoadImage')[0]
   const i2v = byClass('WanImageToVideo')[0]
@@ -2530,7 +2948,7 @@ async function renderClip(job: ImageJob, base: ComfyGraph): Promise<OutputRef[]>
     throw new Error("this animating style's workflow is not a Wan image-to-video graph")
   }
   const vaeLink = base[decodeId]!.inputs['vae'] as [string, number]
-  const plan = segmentPlan(job.seconds ?? DEFAULT_SECONDS)
+  const plan = segmentPlan(job.seconds ?? DEFAULT_SECONDS, job.anim?.shotSeconds)
   const n = plan.length
   const tag = (k: number, what: string) => `touchsphere-clip-${job.id}-${k}-${what}`
   const latents: string[] = []
@@ -2544,7 +2962,7 @@ async function renderClip(job: ImageJob, base: ComfyGraph): Promise<OutputRef[]>
     for (const id of samplers) g[id]!.inputs['noise_seed'] = job.seed + k
     const shot = n > 1 ? ` shot ${k + 1} of ${n}` : ''
 
-    push(job, 'animating', `Animating${shot} at ${job.width}×${job.height}: about 10 minutes per 5 seconds.`)
+    push(job, 'animating', `Animating${shot} at ${job.width}×${job.height}${job.anim ? `, ${job.anim.steps} steps at cfg ${job.anim.cfg}` : ''}: ${animEtaText(job, plan[k]!)}.`)
     g['t_save'] = { class_type: 'SaveLatent', inputs: { samples: [last, 0], filename_prefix: `latents/${tag(k, 'l')}` } }
     const roots = ['t_save']
     if (k < n - 1) {
@@ -2587,10 +3005,12 @@ async function renderClip(job: ImageJob, base: ComfyGraph): Promise<OutputRef[]>
  * 16 (the Wan VAE's 8 × its 2×2 patch). 480p rather than 720p because 720p is
  * about twice the time on a 4090 and the model card's own example runs at 480.
  */
-export function animateSize(w: number, h: number): { width: number; height: number } {
-  const area = 768 * 1152
+export function animateSize(w: number, h: number, res = 0, step = 16): { width: number; height: number } {
+  const short = res > 0 ? res : DEFAULT_VIDEO_RES
+  const area = short * short * 1.5
   const aspect = w > 0 && h > 0 ? w / h : 832 / 480
-  const snap = (n: number) => Math.max(256, Math.round(n / 16) * 16)
+  // H3 wants multiples of 32 (its node's step); Wan, 16.
+  const snap = (n: number) => Math.max(256, Math.round(n / step) * step)
   return { width: snap(Math.sqrt(area * aspect)), height: snap(Math.sqrt(area / aspect)) }
 }
 
@@ -2651,6 +3071,120 @@ function aniSoraGraph(): ComfyGraph {
   }
 }
 
+const H3_GUIDE =
+  'This animates a picture WITH SOUND: MiniMax H3 reads the first frame and a structured prompt in ' +
+  'English. Write it in four short parts, each on its own line: a look line ("2D anime look, clean ' +
+  'cel shading, keep the character and art style exactly as in the first frame"), then "Scene:" with ' +
+  'the motion as concrete actions in order, then "Camera:" (static, slow push-in, pan), then ' +
+  '"Audio:" naming the sounds. Name something clearly audible, a voice, music or a loud effect, and ' +
+  'say it is close and present: ambience alone (wind, distant traffic) comes out nearly silent. ' +
+  'Dialogue works and lip-syncs: give the exact line in double quotes and its language, e.g. she ' +
+  'says softly in English: "Want to stay a little longer?". ' +
+  'Bigger moves and camera moves work. Do not describe what the picture already shows. End with ' +
+  '"No text, subtitles, logos or watermarks."'
+
+type H3Variant = 'base' | 'turbo' | 'fast' | 'dasiwa'
+
+const H3_UNET: Record<H3Variant, string> = {
+  base:   'minimax_h3_fl2va_pruned_int8_convrot.safetensors',
+  turbo:  'minimax_h3_fl2va_pruned_int8_convrot.safetensors',
+  fast:   'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors',
+  dasiwa: 'dasiwa_minimax_h3_ref2va_v5xs_pruned_graviton_turbo_int8_row-wise_convrot_runtime_mixed.safetensors',
+}
+const H3_TURBO_LORA = 'minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors'
+
+const H3_LABEL: Record<H3Variant, string> = {
+  base:   'MiniMax H3 (sound)',
+  turbo:  'MiniMax H3 Turbo (sound)',
+  fast:   'FastH3 V2 (sound)',
+  dasiwa: 'DaSiWa H3 v5 Turbo (sound)',
+}
+
+function h3Style(variant: H3Variant) {
+  return {
+    label: H3_LABEL[variant],
+    graph: minimaxH3Graph(variant),
+    animates: true,
+    ignoresQuality: true,
+    promptStyle: 'prose' as const,
+    promptGuide: H3_GUIDE,
+    negative: '',
+    // Base and Turbo: Comfy-Org/MiniMax-H3 (the 24 GB build); the turbo LoRA is
+    // lightx2v's, mirrored there. FastH3: FastVideo/FastVideo-FastH3-Comfy.
+    // DaSiWa: the community merge (Civitai 2877206, the GXS v5 Turbo file, also
+    // mirrored byte for byte at brurpo/DaSiWa-MiniMax-H3-Hybrid). All of them
+    // share H3's encoder and VAEs, and all are under the MiniMax H3 Community
+    // License: see minimaxH3Graph.
+    needs: [
+      `diffusion_models/${H3_UNET[variant]}`,
+      'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
+      'vae/minimax_h3_video_vae_int8_convrot.safetensors',
+      'vae/minimax_h3_audio_vae_fp32.safetensors',
+      ...(variant === 'turbo' ? [`loras/${H3_TURBO_LORA}`] : []),
+    ],
+  }
+}
+
+/**
+ * MiniMax H3 FL2VA (MiniMax, 33B, the MiniMax H3 Community License: not to be
+ * used, or its clips shown, in the US, EU, UK or South Korea; see the repo's
+ * LICENSE), first frame to video WITH SOUND, transcribed from ComfyUI's own
+ * `video_minimax_h3_t2v` template with the first frame wired in and the
+ * context-window and latent-upscale branches dropped (the template ships both
+ * off). Comfy-Org's 24 GB build: the pruned int8 transformer (21 GB), the
+ * nvfp4 Qwen3-VL 32B encoder (16 GB) and the int8 video VAE. 20 steps of
+ * res_multistep through a BasicGuider (no cfg), as the template runs.
+ *
+ * The other three are the same graph with another transformer and 8 steps:
+ *  - `turbo` adds lightx2v's 8-step LoRA to the base transformer.
+ *  - `fast` is FastVideo's FastH3 8-Step V2, a DMD2-distilled H3 trained with
+ *    Video Sparse Attention. Wired as ComfyUI's own `video_fastvideo_fasth3_i2v`
+ *    template: video shift 10 (not 12), the int8 "comfy kitchen" attention,
+ *    and VSA keeping 10% of the tiles from 20% of the schedule on. Measured on
+ *    loklo_pc (2026-12-27): ~4.7 min for 5 s at 768x1120, the line of a
+ *    dialogue prompt exact.
+ *  - `dasiwa` is DaSiWa GXS v5 Turbo, a community merge of H3 with a turbo
+ *    built in (its card: euler, 4 or 8 steps, shifts 6-12 / 3-5, so the
+ *    model's own 12 / 3 stand). Same timing; louder ambience than the rest.
+ */
+function minimaxH3Graph(variant: H3Variant): ComfyGraph {
+  const turbo = variant === 'turbo'
+  const fast = variant === 'fast'
+  const model: [string, number] = turbo ? ['20', 0] : fast ? ['23', 0] : ['2', 0]
+  return {
+    '1':  { class_type: 'LoadImage', inputs: { image: '' } },
+    '2':  { class_type: 'UNETLoader', inputs: { unet_name: H3_UNET[variant], weight_dtype: 'default' } },
+    '3':  { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', type: 'minimax', device: 'default' } },
+    '4':  { class_type: 'VAELoader', inputs: { vae_name: 'minimax_h3_video_vae_int8_convrot.safetensors' } },
+    '5':  { class_type: 'VAELoader', inputs: { vae_name: 'minimax_h3_audio_vae_fp32.safetensors' } },
+    '6':  { class_type: 'MiniMaxH3ImageToVideo', inputs: {
+      clip: ['3', 0], vae: ['4', 0], prompt: '', width: 768, height: 1152, length: 124, first_frame: ['1', 0],
+    } },
+    '7':  { class_type: 'RandomNoise', inputs: { noise_seed: 0 } },
+    '8':  { class_type: 'KSamplerSelect', inputs: { sampler_name: variant === 'dasiwa' ? 'euler' : 'res_multistep' } },
+    '9':  { class_type: 'BasicScheduler', inputs: { model, scheduler: 'simple', steps: variant === 'base' ? 20 : 8, denoise: 1 } },
+    '10': { class_type: 'BasicGuider', inputs: { model, conditioning: ['6', 0] } },
+    '11': { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['7', 0], guider: ['10', 0], sampler: ['8', 0], sigmas: ['9', 0], latent_image: ['6', 1] } },
+    '12': { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['4', 0] } },
+    '13': { class_type: 'VAEDecodeAudio', inputs: { samples: ['11', 0], vae: ['5', 0] } },
+    '14': { class_type: 'CreateVideo', inputs: { images: ['12', 0], audio: ['13', 0], fps: 24 } },
+    '15': { class_type: 'SaveVideo', inputs: { video: ['14', 0], filename_prefix: 'touchsphere/clip', format: 'mp4', codec: 'h264' } },
+    '16': { class_type: 'ImageFromBatch', inputs: { image: ['12', 0], batch_index: 0, length: 1 } },
+    '17': { class_type: 'SaveImage', inputs: { images: ['16', 0], filename_prefix: 'touchsphere/clip-poster' } },
+    ...(turbo ? { '20': { class_type: 'LoraLoaderModelOnly', inputs: {
+      model: ['2', 0], lora_name: H3_TURBO_LORA, strength_model: 1,
+    } } } : {}),
+    ...(fast ? {
+      '21': { class_type: 'MiniMaxH3SigmaShift', inputs: { model: ['2', 0], shift_video: 10, shift_audio: 3 } },
+      '22': { class_type: 'ModelAttentionBackend', inputs: { model: ['21', 0], attention: 'comfy kitchen attention' } },
+      '23': { class_type: 'BlockSparseAttention', inputs: {
+        model: ['22', 0], selection: 'vsa', 'selection.keep_percent': 10, start_percent: 0.2, end_percent: 1,
+        dense_blocks: '', min_tokens: 12288, extra_tokens: 256, sink_conditioning: 'exact_kv_and_rows', verbose: false,
+      } },
+    } : {}),
+  }
+}
+
 /**
  * MOSS-Image SFT (OpenMOSS, 5B, Apache 2.0), transcribed from ComfyUI's own
  * `image_moss_image_t2i` template with its prompt-upsampler branch and the
@@ -2677,6 +3211,180 @@ function mossImageGraph(): ComfyGraph {
     },
     '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
     '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['8', 0] } },
+  }
+}
+
+/**
+ * Krea 2 Turbo (Krea, 12B, Krea 2 Community License: free under US$1M a year)
+ * — the general painter. Transcribed from ComfyUI's own Krea 2 text-to-image
+ * template: Comfy-Org's fp8 transformer, Qwen3-VL 4B as the encoder (CLIPLoader
+ * type `krea2`) and the Qwen-Image VAE Anima already uses. Distilled: 8 steps
+ * at cfg 1, euler/simple, and no negative at all — the sampler's negative is a
+ * ConditioningZeroOut of the positive, the FLUX shape, so buildGraph leaves it
+ * alone. Measured on lokloComputer (2026-12-11, nine prompts × two seeds against
+ * Qwen-Image 2.1): it matched or beat Qwen on every test — a real sword-fight
+ * pose, a two-line sign spelled right, a convincing photo — in about 7 s a
+ * picture where Qwen took about 53.
+ */
+function krea2TurboGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'krea2_turbo_fp8_scaled.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_4b_fp8_scaled.safetensors', type: 'krea2', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '5': { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['4', 0] } },
+    '6': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '7': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps: 8, cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
+        model: ['1', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
+      },
+    },
+    '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
+    '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['8', 0] } },
+  }
+}
+
+/**
+ * Krea 2 Raw (Krea, 12B, Krea 2 Community License): the undistilled base the
+ * Turbo was made from. Same encoder and VAE, but real classifier-free guidance,
+ * so the negative is a text encode of its own rather than a ZeroOut. Krea's own
+ * inference README runs it at 52 steps and cfg 3.5 and says it was trained up
+ * to 1k, which is what `sideRange` holds it to. Slower than Turbo by about
+ * 13x (52 steps with two passes each against 8 with one) and meant mainly as
+ * the base LoRAs are trained on; offered so it can be compared by eye.
+ *
+ * Its timestep shift depends on the size. ComfyUI loads every Krea 2 at
+ * Turbo's fixed mu of 1.15; Krea's own sampler (krea-2 sampling.py) gives Raw
+ * a mu drawn linearly in image tokens from 0.5 at 256 px to 1.15 at 1280 px,
+ * so a 1024 square wants about 0.91 and a 512 square about 0.58. The
+ * ModelSamplingFlux patch below is that same line: ComfyUI's node runs it
+ * through 256 and 4096 tokens (256 px and 1024 px at 16 px a token), and
+ * Krea's line passes 0.5 and 0.90625 there. buildGraph gives it the job's size.
+ */
+export const KREA2_RAW_SHIFT = { base: 0.5, max: 0.90625 }
+function krea2RawGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'krea2_raw_fp8_scaled.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_4b_fp8_scaled.safetensors', type: 'krea2', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'qwen_image_vae.safetensors' } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '5': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '6': { class_type: 'EmptyLatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '10': {
+      class_type: 'ModelSamplingFlux',
+      inputs: { model: ['1', 0], max_shift: KREA2_RAW_SHIFT.max, base_shift: KREA2_RAW_SHIFT.base, width: 1024, height: 1024 },
+    },
+    '7': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps: 52, cfg: 3.5, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
+        model: ['10', 0], positive: ['4', 0], negative: ['5', 0], latent_image: ['6', 0],
+      },
+    },
+    '8': { class_type: 'VAEDecode', inputs: { samples: ['7', 0], vae: ['3', 0] } },
+    '9': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['8', 0] } },
+  }
+}
+
+/**
+ * AniMos v2a (ZoeJoe, 2026-12-05, kefallrain/AniMos-v2): a full-parameter
+ * anime fine-tune of MOSS-Image Base, int8 with its attention kept in bf16. The
+ * MOSS encoder and VAE, so a box with MOSS installed needs one more file. Its
+ * card's settings rather than the MOSS template's: AuraFlow shift 5, skip-layer
+ * guidance on single layer 22 for the whole schedule, 50 steps at cfg 3 with
+ * euler/simple, and "nsfw" as the negative. Measured on lokloComputer
+ * (2026-12-11, against MOSS-Image, WAI v16 and Anima on the same seeds): the
+ * closest likeness of any model on the named-character prompts, text spelled
+ * perfectly, at about MOSS's speed (~75 s on the 4090).
+ */
+function animosV2aGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'animos_v2a_int8_convrot_bf16attn.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3.5_9b_w4a8_gptq.safetensors', type: 'moss_image', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'flux2-vae_small.safetensors' } },
+    '4': { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['1', 0], shift: 5 } },
+    '5': {
+      class_type: 'SkipLayerGuidanceDiTSimple',
+      inputs: { model: ['4', 0], double_layers: '', single_layers: '22', start_percent: 0, end_percent: 1 },
+    },
+    '6': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '7': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '8': { class_type: 'EmptyFlux2LatentImage', inputs: { width: 1024, height: 1024, batch_size: 1 } },
+    '9': {
+      class_type: 'KSampler',
+      inputs: {
+        seed: 0, steps: 50, cfg: 3, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
+        model: ['5', 0], positive: ['6', 0], negative: ['7', 0], latent_image: ['8', 0],
+      },
+    },
+    '10': { class_type: 'VAEDecode', inputs: { samples: ['9', 0], vae: ['3', 0] } },
+    '11': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['10', 0] } },
+  }
+}
+
+/**
+ * Ideogram 4.6 Dev as an EDITOR (Ideogram, 9.3B, released 2026-12-09; weights
+ * under ideogram-4-6-non-commercial, free below US$1M revenue; gated on Hugging
+ * Face with automatic approval). Needs ComfyUI 0.48 or newer for
+ * Ideogram4Scheduler, ReferenceMultiLatent's "keep resolution" and
+ * Ideogram46Snapback.
+ *
+ * From ComfyUI's Ideogram 4.6 edit template, with two deliberate changes:
+ *
+ *   • SamplerCustom at cfg 1 with a ConditioningZeroOut negative in place of
+ *     SamplerCustomAdvanced + BasicGuider + RandomNoise. The same sampling —
+ *     cfg 1 never evaluates the negative — but in the one sampler shape every
+ *     part of this file already reads (seed, steps through `sigmas`, the
+ *     positive/negative links), so nothing else had to learn a guider.
+ *   • An ImageScale between the source and everything that reads it, set by
+ *     buildGraph to the size editSize() chose (~1 MP at the source's shape, in
+ *     sixteens). ReferenceMultiLatent keeps the resolution it is given, and the
+ *     snapback pass compares the result against the same scaled picture, so
+ *     the two always line up.
+ *
+ * The scheduler takes the output size too (its shift depends on it), and the
+ * "magic prompt" LoRA the template offers is left out: it rewrites short
+ * instructions and was seen adding text nobody asked for. Snapback is on, as
+ * shipped: it puts back every pixel the edit did not mean to touch, which is
+ * what made it change less of the untouched picture than Qwen-Image 2.1 Edit
+ * on 9 of 11 edits on lokloComputer (2026-12-11), at 18 s an edit against 61.
+ */
+function ideogram46EditGraph(): ComfyGraph {
+  return {
+    '1': { class_type: 'UNETLoader', inputs: { unet_name: 'ideogram_4.6_int8_convrot.safetensors', weight_dtype: 'default' } },
+    '2': { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'ideogram4', device: 'default' } },
+    '3': { class_type: 'VAELoader', inputs: { vae_name: 'flux2-vae.safetensors' } },
+    '4': { class_type: 'CLIPTextEncode', inputs: { text: '', clip: ['2', 0] } },
+    '5': { class_type: 'LoadImage', inputs: { image: '' } },
+    '6': {
+      class_type: 'ImageScale',
+      inputs: { image: ['5', 0], upscale_method: 'lanczos', width: 1024, height: 1024, crop: 'center' },
+    },
+    '7': {
+      class_type: 'ReferenceMultiLatent',
+      inputs: { positive: ['4', 0], vae: ['3', 0], 'images.image0': ['6', 0], resolution: 'keep resolution' },
+    },
+    '8': { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['7', 0] } },
+    '9': { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
+    '10': {
+      class_type: 'Ideogram4Scheduler',
+      inputs: { steps: 12, width: 1024, height: 1024, mu: 1.25, std: 2.25, alpha: 0.25 },
+    },
+    '11': {
+      class_type: 'SamplerCustom',
+      inputs: {
+        model: ['1', 0], add_noise: true, noise_seed: 0, cfg: 1,
+        positive: ['7', 0], negative: ['8', 0], sampler: ['9', 0], sigmas: ['10', 0], latent_image: ['7', 2],
+      },
+    },
+    '12': { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['3', 0] } },
+    '13': {
+      class_type: 'Ideogram46Snapback',
+      inputs: { image: ['12', 0], reference: ['6', 0], change_threshold: 15, blur: 8, feather: 60, shade_match: true },
+    },
+    '14': { class_type: 'SaveImage', inputs: { filename_prefix: 'touchsphere', images: ['13', 0] } },
   }
 }
 
@@ -2965,6 +3673,8 @@ const ANIMA_NEGATIVE =
 
 /** The aesthetic fine-tune's pair: same idea, no score tags on either side. */
 const ANIMA_AES_PREFIX = { positive: 'masterpiece, best quality, safe, ', negative: '' }
+/** Turbo v1.2's card: no quality tags ("unless they improve a specific prompt"); `safe` stays for the kiosk. */
+const ANIMA_TURBO12_PREFIX = { positive: 'safe, ', negative: '' }
 const ANIMA_AES_NEGATIVE =
   'nsfw, worst quality, low quality, artist name, blurry, jpeg artifacts, chromatic aberration'
 
@@ -3001,6 +3711,15 @@ const ANIMA_PROMPT_GUIDE =
   'the scene calls for as its own plain tag and nothing more. Do not invent details of clothing.\n' +
   'STYLE CHANGES on a character ("as a cyberpunk"): character, series and creator tags first, the ' +
   'new style after them, so identity wins.\n' +
+  'TWO OR MORE CHARACTERS (a crossover above all — the Anima 3.8B card and the community guidebook both ' +
+  'say a bare list of names makes the model blend them into one person): FIRST the count tag that matches ' +
+  'the people asked for — 2girls, 2boys, or 1boy, 1girl — never 1girl, 1boy or solo for two people. Then ' +
+  'each character tag immediately followed by its own series tag. Then, after the tags, ONE SENTENCE PER ' +
+  'CHARACTER, left to right, naming them in full with their series ("On the left, Son Goku from Dragon ' +
+  'Ball grips the table with both hands."), with what that one wears and does. Never he, she or they when ' +
+  'there is more than one person: repeat the name. Each character\'s appearance and clothes go ONLY in that ' +
+  'character\'s own sentence, never in the shared tags, so nothing moves from one to the other. Then one ' +
+  'sentence for what they do together. No weight on one character above another.\n' +
   'NEVER: quality tags (masterpiece, best quality, absurdres — they are added for you), realism or ' +
   'photo tags (this is an illustration model and its card says so), text longer than one word.\n' +
   'IF A PICTURE MISSED: raise the weight on the character tag with the (tag:1.4) syntax, on the ' +
@@ -3071,26 +3790,28 @@ const CHARACTER_ALIASES: Array<[RegExp, string]> = [
   [/\battack on titan\b/i, 'shingeki no kyojin'],
   [/\bkrillin\b/i, 'kuririn'],
   [/\bbulma\b/i, 'bulma'],
-  [/\bzoro\b(?=[\s\S]*\bone piece\b)/i, 'roronoa zoro'],
-  [/\bluffy\b(?=[\s\S]*\bone piece\b)/i, 'monkey d. luffy'],
+  [/\b(?:roronoa\s+)?zoro(?:\s+roronoa)?\b(?=[\s\S]*\bone piece\b)/i, 'roronoa zoro'],
+  [/\b(?:monkey\s+d\.?\s+)?luffy(?:\s+monkey\s+d\.?)?\b(?=[\s\S]*\bone piece\b)/i, 'monkey d. luffy'],
   // Characters a small local model keeps getting wrong in fight prompts: the
   // Western name order, a dropped surname, or a garbled romanisation
   // ("roro nozoro"). Danbooru files Japanese names family-name first, with
   // long vowels written out (gojou, ryoumen, tanjirou).
-  [/\b(?:roro ?nozoro|roro rojin|zoro rojin|roronoa)\b/i, 'roronoa zoro'],
-  [/\bmihawk\b(?=[\s\S]*\bone piece\b)/i, 'dracule mihawk'],
-  [/\b(?:son )?goku\b(?=[\s\S]*\bdragon ?ball\b)/i, 'son goku'],
-  [/\bgojo(?: satoru)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'gojou satoru'],
-  [/\b(?:ryomen )?sukuna\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'ryoumen sukuna'],
-  [/\bitadori(?: yuji)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'itadori yuuji'],
+  [/\b(?:roro ?nozoro|roro rojin|zoro rojin|roronoa(?:\s+zoro)?)\b/i, 'roronoa zoro'],
+  [/\b(?:dracule\s+)?mihawk(?:\s+dracule)?\b(?=[\s\S]*\bone piece\b)/i, 'dracule mihawk'],
+  [/\b(?:son\s+)?gok(?:u|ū|uu)(?:\s+son)?\b(?=[\s\S]*\bdragon ?ball\b)/i, 'son goku'],
+  [/\b(?:satoru\s+)?goj(?:o|ou|ō)(?:\s+satoru)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'gojou satoru'],
+  [/\b(?:ryou?men\s+)?sukuna(?:\s+ryou?men)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'ryoumen sukuna'],
+  [/\b(?:yuu?ji\s+)?itadori(?:\s+yuu?ji)?\b(?=[\s\S]*\bjujutsu kaisen\b)/i, 'itadori yuuji'],
   [/\blevi(?: ackerman)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'levi (shingeki no kyojin)'],
-  [/\bmikasa\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'mikasa ackerman'],
+  [/\b(?:ackerman\s+)?mikasa(?:\s+ackerman)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'mikasa ackerman'],
   [/\beren(?: jaeger| yeager)?\b(?=[\s\S]*\b(?:attack on titan|shingeki no kyojin)\b)/i, 'eren yeager'],
-  [/\bsasuke(?: uchiha)?\b/i, 'uchiha sasuke'],
-  [/\bitachi(?: uchiha)?\b/i, 'uchiha itachi'],
-  [/\bkakashi(?: hatake)?\b/i, 'hatake kakashi'],
-  [/\btanjiro(?: kamado)?\b/i, 'kamado tanjirou'],
-  [/\bnezuko(?: kamado)?\b/i, 'kamado nezuko'],
+  [/\b(?:uzumaki\s+naruto|naruto\s+uzumaki)\b/i, 'uzumaki naruto'],
+  [/\b(?:haruno\s+sakura|sakura\s+haruno)\b/i, 'haruno sakura'],
+  [/\b(?:uchiha\s+)?sasuke(?:\s+uchiha)?\b/i, 'uchiha sasuke'],
+  [/\b(?:uchiha\s+)?itachi(?:\s+uchiha)?\b/i, 'uchiha itachi'],
+  [/\b(?:hatake\s+)?kakashi(?:\s+hatake)?\b/i, 'hatake kakashi'],
+  [/\b(?:kamado\s+)?tanjirou?(?:\s+kamado)?\b/i, 'kamado tanjirou'],
+  [/\b(?:kamado\s+)?nezuko(?:\s+kamado)?\b/i, 'kamado nezuko'],
 ]
 
 export function applyAnimaFidelity(prompt: string, original = ''): { prompt: string; added: string } {
@@ -3105,7 +3826,24 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
       .replace(/\s{2,}/g, ' ').replace(/\s+,/g, ',').replace(/,\s*,/g, ',').trim()
   }
   for (const [alias, tag] of CHARACTER_ALIASES) {
-    if (alias.test(out) && !out.toLowerCase().includes(tag)) { out = out.replace(alias, tag); added.push(tag) }
+    // Every spelling becomes the tag, in either name order, so "satoru gojo"
+    // cannot come out as "satoru gojou satoru" and "monkey d luffy" as
+    // "monkey d monkey d. luffy". Counted as added only when it was not there.
+    // A bracketed tag ("lunch (dragon ball)", "power (chainsaw man)") stands for
+    // an ordinary word, so only its first use is swapped, and only when the
+    // tag is not already there — "launch an attack" must stay a launch.
+    const had = out.toLowerCase().includes(tag)
+    if (tag.includes('(')) {
+      if (!had && alias.test(out)) { out = out.replace(alias, tag); added.push(tag) }
+      continue
+    }
+    // Once the series is named anywhere, every mention counts — the
+    // lookahead only says "this is the one from that series", and a later
+    // sentence about the same person comes after the series tag, not before.
+    if (!alias.test(out)) continue
+    const all = new RegExp(alias.source.replace(/\(\?=\[\\s\\S\]\*[^]*\)$/, ''), alias.flags.includes('g') ? alias.flags : alias.flags + 'g')
+    out = out.replace(all, tag)
+    if (!had) added.push(tag)
   }
   // "lunch (dragon ball) (dragon ball)": the model had already written the
   // bracketed series after the dub name the alias replaced.
@@ -3113,7 +3851,7 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
   // The model glues the series straight onto a character ("gojou satoru
   // jujutsu kaisen"), which the encoder reads as one unknown name.
   out = out.replace(
-    /\b(gojou satoru|ryoumen sukuna|itadori yuuji|roronoa zoro|dracule mihawk|monkey d\. luffy|son goku)\s+(jujutsu kaisen|one piece|dragon ?ball)\b/gi,
+    /\b(gojou satoru|ryoumen sukuna|itadori yuuji|roronoa zoro|dracule mihawk|monkey d\. luffy|son goku|uzumaki naruto|haruno sakura)\s+(jujutsu kaisen|one piece|dragon ?ball|naruto)\b/gi,
     '$1, $2')
   if (f.creator && !/(^|[,\s])@/.test(out)) {
     for (const [series, creator] of ANIMA_CREATORS) {
@@ -3122,9 +3860,11 @@ export function applyAnimaFidelity(prompt: string, original = ''): { prompt: str
       // Insert after the tag the series name sits in — up to the next comma.
       const tagEnd = out.indexOf(',', m.index)
       const at = tagEnd === -1 ? out.length : tagEnd
+      if (out.toLowerCase().includes(creator)) continue
       out = `${out.slice(0, at)}, ${creator}${out.slice(at)}`
       added.push(creator)
-      break
+      // A crossover gets each series' own creator after that series' tag,
+      // so neither character is drawn in the other one's hand.
     }
   }
   // The user's own extra tags for named characters, when the prompt names one
@@ -3150,8 +3890,12 @@ export interface FidelitySettings {
   meta: string
   /** Tags of the user's own, added when a prompt names a known series. */
   extra: string
+  /** Two or more people: draw a landscape picture of at least one megapixel. */
+  groupWide: boolean
+  /** Two or more people: each one also gets their own prompt over their part of the picture. */
+  groupRegions: boolean
 }
-export const DEFAULT_FIDELITY: FidelitySettings = { creator: true, meta: 'official style', extra: '' }
+export const DEFAULT_FIDELITY: FidelitySettings = { creator: true, meta: 'official style', extra: '', groupWide: true, groupRegions: false }
 const FIDELITY_META = new Set(['official style', 'anime screencap', 'official art', ''])
 
 function fidelityFile(): string {
@@ -3165,6 +3909,8 @@ export function fidelitySettings(): FidelitySettings {
       creator: raw.creator !== false,
       meta: typeof raw.meta === 'string' && FIDELITY_META.has(raw.meta) ? raw.meta : DEFAULT_FIDELITY.meta,
       extra: typeof raw.extra === 'string' ? raw.extra.slice(0, 300) : '',
+      groupWide: raw.groupWide !== false,
+      groupRegions: raw.groupRegions === true,
     }
   } catch {
     return { ...DEFAULT_FIDELITY }
@@ -3177,6 +3923,8 @@ export function setFidelity(patch: Partial<FidelitySettings>): FidelitySettings 
     ...(typeof patch.creator === 'boolean' ? { creator: patch.creator } : {}),
     ...(typeof patch.meta === 'string' && FIDELITY_META.has(patch.meta) ? { meta: patch.meta } : {}),
     ...(typeof patch.extra === 'string' ? { extra: patch.extra.slice(0, 300) } : {}),
+    ...(typeof patch.groupWide === 'boolean' ? { groupWide: patch.groupWide } : {}),
+    ...(typeof patch.groupRegions === 'boolean' ? { groupRegions: patch.groupRegions } : {}),
   }
   const dir = path.dirname(fidelityFile())
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
@@ -3185,7 +3933,7 @@ export function setFidelity(patch: Partial<FidelitySettings>): FidelitySettings 
   try {
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8')
     fs.renameSync(tmp, p)
-    console.log(`[image] character fidelity: creator=${next.creator} meta="${next.meta}" extra="${next.extra}"`)
+    console.log(`[image] character fidelity: creator=${next.creator} meta="${next.meta}" extra="${next.extra}" groupWide=${next.groupWide} groupRegions=${next.groupRegions}`)
   } catch (err) {
     try { fs.unlinkSync(tmp) } catch { /* nothing */ }
     console.error('[image] failed to save the fidelity settings:', err)
@@ -3209,6 +3957,12 @@ const ANIMA_OPTIMIZATIONS = 'official style'   // the default; styleOptimization
 const ANIMA_SHARED = [
   'text_encoders/qwen_3_06b_base.safetensors',
   'vae/qwen_image_vae.safetensors',
+]
+/** What both 3.8B Anima styles need beyond the model file: the 4B encoder and the node pack. */
+const ANIMA38_SHARED = [
+  ...ANIMA_SHARED,
+  'text_encoders/qwen35_4b.safetensors',
+  'nodes/Anima38BV2Loader',
 ]
 
 /**
@@ -3341,6 +4095,8 @@ const PROSE_CHARACTER_RULES =
   'sentence on what passes between them.\n' +
   'ACTION AND FIGHTS: one frozen instant, said definitely — who strikes, with what, where it lands, how ' +
   'the other reacts — then the motion around it (speed lines, impact flash, debris, dust).\n' +
+  'COUNTS AND OUTCOMES: say the exact number of every kind of person and animal; when the user says who is ' +
+  'winning, losing or stronger, show it with something visible, not a word like "winning".\n' +
   'NEVER: tag lists, quality words (masterpiece, 8k, best quality), hedging, a closing sentence about ' +
   'mood, or anything about what you do NOT want (there is no negative prompt).'
 
@@ -3351,17 +4107,134 @@ const FLUX3_KLEIN_IMPROVER_GUIDE =
   '"2D anime illustration, cel shading, clean line art" explicitly for anything from an anime, or it drifts ' +
   'towards a painterly, semi-real look.\n' + PROSE_CHARACTER_RULES
 
+/**
+ * Qwen-Image 2.1. Structure from Qwen's own prompt enhancer
+ * (Qwen/Qwen-Image-2.1-PE-T2I, system_prompt.txt): an opening sentence naming
+ * the medium and the subject, then the frame walked region by region with
+ * positional phrases, lighting in its own sentence, exactly one closing
+ * sentence, observed rather than instructed, enumerated rather than summed up,
+ * no quality boosters. The never-write-"no" rule is the prompt book's (a
+ * "no laptop" draws a laptop: at cfg 1 there is no negative to carry it). The
+ * character rules are the ones every page here carries.
+ */
 const QWEN_IMAGE_IMPROVER_GUIDE =
-  'THIS MODEL: Qwen-Image 2.1 reads long, specific English (or Chinese) through Qwen3-VL 8B and was ' +
-  'trained on long descriptions of finished pictures; it knows many anime characters and series by name. ' +
-  'Describe the picture as if you were looking at it. Any words that should appear in the picture go in ' +
-  'double quotes.\n' + PROSE_CHARACTER_RULES
+  'THIS MODEL: Qwen-Image 2.1 reads English through Qwen3-VL 8B and was trained on long, observational ' +
+  'descriptions of finished pictures; its own prompt enhancer writes one paragraph of about twenty ' +
+  'sentences. It draws what the words literally say, in the order they say it, so what the user asked for ' +
+  'must be unmistakable in the first two sentences and must never be crowded out by the detail after them.\n' +
+  'GOAL: a named character must look exactly as they do in their own series. Everything else bends to that.\n' +
+  'OPENING SENTENCE (about twenty words): "The image is a <vertical / wide / square> <style> <medium> of ' +
+  '<subject doing the main action>, <setting and palette>." Never leave out the medium (illustration, ' +
+  'photograph, painting, 3D render). For a named character the subject is their full name and their series, ' +
+  'and the style is the series\' own look: "The image is a vertical anime illustration in the official style ' +
+  'of <series> of <character> from <series>, <doing what>, <where>."\n' +
+  'THEN WALK THE FRAME: the background, then each figure — placement and pose, head and face, body and ' +
+  'clothes, what they hold — then the edges of the frame. Open about a third of the sentences with where the ' +
+  'thing is ("On the left of the frame, …", "In the foreground, …"). The lighting gets a sentence of its own.\n' +
+  'OBSERVE, DO NOT INSTRUCT: present tense, third person, describing what is in the picture. Never "create", ' +
+  '"make sure", "you" or "should".\n' +
+  'BE DEFINITE: enumerate rather than summarise ("three paper lanterns", not "some decorations"); give ' +
+  'colours a modifier (deep crimson, pale mint); one decided version of every detail, no "or" and no "maybe".\n' +
+  'NAMED CHARACTERS: the name together with the series is what reaches the character the model knows; never ' +
+  'replace it with a description, never invent a surname, never add a character the user did not name, and ' +
+  'if you do not know the character keep the name exactly as typed. Defining features (hair colour and ' +
+  'style, eye colour, signature marks) ONLY when you are certain: a wrong colour overrides the name and draws ' +
+  'a stranger, so when unsure write none.\n' +
+  'CLOTHES: the signature outfit unless the scene calls for something else; then say plainly what they wear ' +
+  'and invent no details of it.\n' +
+  'TWO OR MORE CHARACTERS: one sentence per character, each with their name, series and place in the frame, ' +
+  'then a sentence on what passes between them (faces, holds, strikes).\n' +
+  'COUNTS AND OUTCOMES: say the exact number of every kind of person and animal early ("a single woman, ' +
+  'alone in the frame", "two cats"), because the model adds figures to a scene that does not count them. When ' +
+  'the user says who is winning, losing or stronger, show it with something visible in the first two ' +
+  'sentences: the captured pieces piled beside the winner, the loser knocked to one knee.\n' +
+  'ACTION AND FIGHTS: one frozen instant, said definitely — who strikes, with what, where it lands, how the ' +
+  'other reacts — then the motion around it (speed lines, impact flash, debris, dust).\n' +
+  'TEXT IN THE PICTURE: only when the user asked for it, the exact words in straight double quotes, with ' +
+  'where they sit, their size, weight and colour; a second line is described as a second line.\n' +
+  'CLOSING: exactly one sentence on the overall composition, palette, style and mood, and nothing after it.\n' +
+  'NEVER: tag lists or (word:1.2) weights (ignored by this model), quality words (masterpiece, 8k, best ' +
+  'quality, highly detailed), an aspect ratio, resolution or pixel count, or a negation — writing "no ' +
+  'laptop" draws a laptop. Describe the state you want instead ("a clean, empty desk").'
 
+/**
+ * MOSS-Image. From its card and its own prompt-enhancer skill
+ * (OpenMOSS/MOSS-Image, skills/moss-image-prompt-enhancer): cohesive prose
+ * captions built from subject and action, appearance, setting, camera, medium,
+ * lighting, materials, palette and mood; tags allowed in the card's order; no
+ * redundant quality tags; visible text verbatim with real line breaks.
+ */
 const MOSS_IMAGE_IMPROVER_GUIDE =
   'THIS MODEL: MOSS-Image (OpenMOSS, 5B) reads its prompt with Qwen3.5 9B, a language model, and was ' +
-  'trained mostly on English captions; it takes natural language, tag sequences or both, so write plain ' +
-  'English sentences and keep any booru tags the user typed. Describe the finished picture concretely, ' +
-  'medium and style first. Any words that should appear in the picture go in double quotes.\n' + PROSE_CHARACTER_RULES
+  'trained mostly on English captions written short, medium and detailed. Its own prompt enhancer writes one ' +
+  'cohesive prose caption, so write one detailed paragraph of plain English sentences that covers, in this ' +
+  'order: the subject and what they are doing, their appearance, the setting, the camera and framing, the ' +
+  'medium and style, the lighting, materials, palette and mood. It also understands booru tags: keep any tags ' +
+  'the user typed, near the front, in the order count, character, series, artist, then the rest. It follows ' +
+  'literal words, so say each thing once and definitely, with no "or" and no "maybe", and never write a ' +
+  'negation ("no hat" draws a hat) — describe what is there instead. Text that should appear in the picture ' +
+  'goes in double quotes exactly as it should read, with its role (title, sign, caption); put each line of it ' +
+  'on its own line.\n' + PROSE_CHARACTER_RULES
+
+const KREA2_IMPROVER_GUIDE =
+  'THIS MODEL: Krea 2 Turbo (Krea, 12B) reads its prompt with Qwen3-VL 4B, a language model, and was built ' +
+  'against the glossy "AI look": it rewards concrete description over quality words. Write one paragraph of ' +
+  'plain English sentences, never tags, in this order: the medium and look first ("a 2D anime illustration ' +
+  'with cel shading", "a 35mm film photograph"), then the subject and exactly what they are doing, their ' +
+  'appearance, the setting, the camera (angle, distance, lens) and the light, naming textures and materials. ' +
+  'It leans photographic, so a drawn picture must say it is drawn, and say so first. Leave out "masterpiece", ' +
+  '"best quality", "8k" and the like. There is no negative prompt and "no X" draws X, so only describe what ' +
+  'is there. Text that should appear in the picture goes in double quotes exactly as it should read, with ' +
+  'its role (sign, title).\n' + PROSE_CHARACTER_RULES
+
+/**
+ * The prose rules for a model that DOES sample a negative (Krea 2 Raw at
+ * cfg 3.5, AniMos and MOSS at cfg 3): the same rules, minus the claim that
+ * there is none. Writing a negation in the positive is still wrong — "no hat"
+ * draws a hat — but the reason is the encoder, and the negative is the
+ * dashboard's to fill.
+ */
+const PROSE_CHARACTER_RULES_WITH_NEGATIVE = PROSE_CHARACTER_RULES.replace(
+  'or anything about what you do NOT want (there is no negative prompt).',
+  'or anything about what you do NOT want — "no hat" draws a hat; the negative prompt is filled in for you.',
+)
+
+/**
+ * Krea 2 Raw: Turbo's page, with the two things that differ said plainly —
+ * it samples a real negative at cfg 3.5, and it was trained up to 1k.
+ */
+const KREA2_RAW_IMPROVER_GUIDE =
+  'THIS MODEL: Krea 2 Raw (Krea, 12B), the undistilled base Krea 2 Turbo was made from. It reads its prompt ' +
+  'with Qwen3-VL 4B, a language model, and rewards concrete description over quality words; Krea\'s own docs ' +
+  'say long, detailed prompts give the best results. Write one paragraph of plain English sentences, never ' +
+  'tags, in this order: the medium and look first ("a 2D anime illustration with cel shading", "a 35mm film ' +
+  'photograph"), then the subject and exactly what they are doing, their appearance, the setting, the camera ' +
+  '(angle, distance, lens) and the light, naming textures and materials. It leans photographic, so a drawn ' +
+  'picture must say it is drawn, and say so first. Leave out "masterpiece", "best quality", "8k" and the ' +
+  'like, and never write "no X" in the prompt — it draws X; the negative prompt is filled in for you. Text ' +
+  'that should appear in the picture goes in double quotes exactly as it should read, with its role.\n' +
+  PROSE_CHARACTER_RULES_WITH_NEGATIVE
+
+/**
+ * AniMos v2a (kefallrain/AniMos-v2): a full anime fine-tune of MOSS-Image,
+ * reading through MOSS's own Qwen3.5 9B encoder, so MOSS's prompt book still
+ * says how it reads. What the card adds: it was trained on anime pictures
+ * progressively at 512, 768 and 1024, it works from a bare prompt ("1girl")
+ * as well as a long description, and its negative is empty or "nsfw". So the
+ * page asks for a medium-length paragraph rather than MOSS's long caption, and
+ * names Danbooru-style character names as understood.
+ */
+const ANIMOS_IMPROVER_GUIDE =
+  'THIS MODEL: AniMos v2a, an anime fine-tune of MOSS-Image (5B). It reads its prompt with Qwen3.5 9B, a ' +
+  'language model, and was trained on anime art, so it already draws in an anime style: do not spend words ' +
+  'on "anime style", quality or resolution. It works from a short prompt as well as a long one; write one ' +
+  'clear paragraph of plain English sentences of moderate length rather than a long caption, in this order: ' +
+  'the character and what they are doing, their outfit, the setting, the camera and framing, the light. ' +
+  'Booru tags are understood too: keep any tags the user typed, near the front, in the order count, ' +
+  'character, series, then the rest. Say each thing once and definitely, with no "or" and no "maybe", and ' +
+  'never write a negation ("no hat" draws a hat). It follows lighting and effect words strongly, so ask for ' +
+  'glows, auras, rim light or deep shadows only when the user did; otherwise plain, even light. Text that ' +
+  'should appear in the picture goes in double quotes exactly as it should read.\n' + PROSE_CHARACTER_RULES_WITH_NEGATIVE
 
 const FUSAL_IMPROVER_GUIDE =
   'THIS MODEL: Qwen-Image 2.1 with the FUSAL anime style LoRA. It was trained on prompts written in labelled ' +
@@ -3490,6 +4363,15 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   ignoresQuality?: boolean
   /**
+   * What the Best quality preset (the default) draws this model with, from its
+   * own card: `steps` is the top of its published range (only for a style the
+   * preset steers; a distilled one keeps its graph's count), `pixels` the
+   * megapixels of the canvas it draws its finest at, used when Advanced leaves
+   * the size on Auto. Either absent = the graph's steps / the orientation's
+   * fixed size. Researched 2026-12-25; the sources are beside each entry.
+   */
+  best?: { steps?: number; pixels?: number }
+  /**
    * True for a style that EDITS a picture rather than drawing one: it has a
    * LoadImage of its own that the source goes into, wants the prompt as an
    * instruction ("make it night"), and has no strength to choose because it
@@ -3528,47 +4410,164 @@ const BUILTIN_WORKFLOWS: Record<string, {
    * 1 MP was clean while 1.5 MP grained, 2 MP blotched and 3 MP was worst.
    */
   nativePixels?: number
+  /**
+   * The shortest and longest side, in pixels, this model was made for. A size
+   * outside it is scaled (shape kept) until both sides fit: Krea 2 Turbo is
+   * published for 1024-2048 px a side, and ComfyUI's guide says below that the
+   * picture goes soft, which Draw's Auto sizes (768x1152, 896x896) were.
+   */
+  sideRange?: [number, number]
+  /**
+   * The positive conditioning is Krea 2's 12 stacked Qwen3-VL layers, so
+   * Draw → Advanced may splice ConditioningKrea2Rebalance (the
+   * comfyui-krea2-conditioning node pack) in front of the sampler. See
+   * REBALANCE_NODE.
+   */
+  rebalance?: boolean
+  /**
+   * How long a prompt this model reads well, from its own card or prompt
+   * book: the range to aim for and the most it may be handed. Told to the
+   * prompt improver (and the redraw composer) as a hard rule after the
+   * chosen way of asking, and enforced on the answer — one too long is sent
+   * back once to be shortened, then cut at the last whole sentence (or tag)
+   * that fits rather than thrown away. Absent: MAX_PROMPT characters.
+   */
+  promptLength?: PromptLength
 }> = {
-  'flux3-image-klein': {
-    label: 'FLUX 3 Klein',
-    graph: flux3KleinGraph(),
-    // Distilled: 16 steps at cfg 1 are the model.
+  'krea-2-turbo': {
+    label: 'Krea 2 Turbo',
+    // Krea: 1024-2048 px a side; drawn near the top of it (2 MP) at its fixed 8 steps.
+    best: { pixels: 2 },
+    graph: krea2TurboGraph(),
+    // Distilled: 8 steps at cfg 1 are the model, so the quality row has no say.
     ignoresQuality: true,
-    // Read by Qwen3-VL 4B, a language model.
     promptStyle: 'prose',
-    // Condensed from the template's own prompt-upsampler instructions, which are
-    // BFL's description of the caption this model was trained to receive.
-    improverGuide: FLUX3_KLEIN_IMPROVER_GUIDE,
+    improverGuide: KREA2_IMPROVER_GUIDE,
+    promptLength: { unit: 'words', target: [50, 200], max: 300 },
+    // Krea's published range: 1024-2048 px a side (soft below, no gain above).
+    sideRange: [1024, 2048],
+    rebalance: true,
     promptGuide:
-      'Write one continuous paragraph of plain English, never a tag list, 100 to 300 words. Lead ' +
-      'with the medium and style (photograph, anime illustration, oil painting…), then the scene, ' +
-      'lighting and camera, then each subject with concrete colours, materials and state. Make the ' +
-      'layout reconstructable from words: say where each thing is in the frame (on the left, in ' +
-      'the foreground, upper right) and how things relate (holds, faces, behind). Be definite — ' +
-      'no hedging, no quality words, no closing sentence about mood; turn moods into what can be ' +
-      'seen. Any text in the picture goes verbatim in double quotes with its colour and placement. ' +
-      'There is NO negative prompt, so only ever describe what you want.',
+      'Write one concrete paragraph of plain English, never a tag list or (word:1.2) weights. Say the medium ' +
+      'first ("a 2D anime illustration", "a 35mm photograph"), then the subject and what it is doing, the ' +
+      'setting, the camera (low angle, close-up, wide shot) and the light, naming textures and materials ' +
+      'rather than quality words. Named characters go by full name and series. Words that should appear in ' +
+      'the picture go in double quotes. There is no negative prompt, so only describe what you want.',
+    negative: '',
+    // Comfy-Org/Krea-2 (ungated). The VAE is the one Anima already uses.
     needs: [
-      'diffusion_models/flux3-image-klein-int8-convrot.safetensors',
-      'text_encoders/qwen3vl_4b_int8_convrot.safetensors',
+      'diffusion_models/krea2_turbo_fp8_scaled.safetensors',
+      'text_encoders/qwen3vl_4b_fp8_scaled.safetensors',
+      'vae/qwen_image_vae.safetensors',
+    ],
+  },
+  'krea-2-raw': {
+    label: 'Krea 2 Raw',
+    // Krea: 52 steps (the graph's), trained to 1k, so a full megapixel within 1024 a side.
+    best: { pixels: 1 },
+    graph: krea2RawGraph(),
+    // 52 steps at cfg 3.5 are Krea's own numbers; the quality preset's 12/26/44
+    // would cut them. Advanced → Steps still overrides.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    improverGuide: KREA2_RAW_IMPROVER_GUIDE,
+    promptLength: { unit: 'words', target: [50, 200], max: 300 },
+    // "Trained to generate up to 1k resolution" (krea-ai/krea-2 README).
+    sideRange: [512, 1024],
+    rebalance: true,
+    promptGuide:
+      'Write one concrete paragraph of plain English, never a tag list or (word:1.2) weights. Say the medium ' +
+      'first ("a 2D anime illustration", "a 35mm photograph"), then the subject and what it is doing, the ' +
+      'setting, the camera and the light, naming textures and materials rather than quality words. Named ' +
+      'characters go by full name and series. Words that should appear in the picture go in double quotes.',
+    // Krea publishes no negative; this is a short, neutral default for a CFG
+    // model, editable per style in Settings like every other.
+    negative: 'blurry, out of focus, low detail, distorted anatomy, extra fingers, watermark',
+    needs: [
+      'diffusion_models/krea2_raw_fp8_scaled.safetensors',
+      'text_encoders/qwen3vl_4b_fp8_scaled.safetensors',
+      'vae/qwen_image_vae.safetensors',
+    ],
+  },
+  'animos-v2a': {
+    label: 'AniMos v2a',
+    // Card: 50 steps (the graph's) at 1024×1024, trained at 512/768/1024.
+    best: { pixels: 1 },
+    graph: animosV2aGraph(),
+    // The card's 50 steps are what was measured; the draft/standard/high preset
+    // (12/26/44) would quietly draw it worse. Advanced → Steps still overrides.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    // MOSS's encoder, so MOSS's prompt book on how it reads, plus what the
+    // AniMos card says about what it draws: see ANIMOS_IMPROVER_GUIDE.
+    improverGuide: ANIMOS_IMPROVER_GUIDE,
+    promptLength: { unit: 'words', target: [50, 180], max: 300 },
+    promptGuide:
+      'Write plain English sentences describing the finished picture: medium and style first, then the ' +
+      'subject and what it is doing, the setting, the light and the framing. Tags are understood too, so ' +
+      'keep any the user typed. Named characters go by full name and series. Words that should appear in ' +
+      'the picture go in double quotes.',
+    negative: 'nsfw',
+    needs: [
+      'diffusion_models/animos_v2a_int8_convrot_bf16attn.safetensors',
+      'text_encoders/qwen3.5_9b_w4a8_gptq.safetensors',
+      'vae/flux2-vae_small.safetensors',
+    ],
+  },
+  'ideogram-4.6-edit': {
+    label: 'Ideogram 4.6 (edit)',
+    graph: ideogram46EditGraph(),
+    edits: true,
+    // 12 steps through its own scheduler, no CFG: the model, not a preset.
+    ignoresQuality: true,
+    promptStyle: 'prose',
+    promptGuide:
+      'This model EDITS the picture it is shown from one plain-English sentence, so the prompt is an ' +
+      'instruction, not a description of a scene. Name the subject as it appears ("the girl with pink ' +
+      'hair", "the sign above the door") and say the change as a short, decided imperative: "Change her ' +
+      'jacket to red leather.", "Make it night.", "Replace the sign text with \"OPEN\"." Name only what ' +
+      'changes and never re-describe what stays: everything the instruction does not touch is put back ' +
+      'pixel for pixel afterwards. One or two changes at a time. Only text to be drawn goes in double quotes.',
+    negative: '',
+    // ideogram-ai/Ideogram-4.6-dev-Comfy (gated, auto-approved: HF_TOKEN).
+    // The encoder is Qwen-Image 2.1's; the VAE is FLUX.2's full one.
+    // The `nodes/` entries are the ComfyUI 0.48 nodes the graph runs: with the
+    // files on disk but an older ComfyUI, the style looked ready and every edit
+    // came back "node not found", so it stays greyed until ComfyUI is updated.
+    needs: [
+      'diffusion_models/ideogram_4.6_int8_convrot.safetensors',
+      'text_encoders/qwen3vl_8b_int8_convrot.safetensors',
       'vae/flux2-vae.safetensors',
+      'nodes/Ideogram4Scheduler',
+      'nodes/ReferenceMultiLatent',
+      'nodes/Ideogram46Snapback',
     ],
   },
   'qwen-image-2.1': {
     label: 'Qwen-Image 2.1',
+    // ComfyUI's guide: the published pipeline runs 40-50 steps (25 leaves fizzle in
+    // detail) and the model draws natively at 2K; 2 MP keeps a picture near two minutes.
+    best: { steps: 40, pixels: 2 },
     graph: qwenImage21Graph(),
     // Read by Qwen3-VL 8B, a language model: sentences, not tags.
     promptStyle: 'prose',
     improverGuide: QWEN_IMAGE_IMPROVER_GUIDE,
+    // Qwen's own prompt enhancer (Qwen-Image-2.1-PE-T2I) writes "about twenty
+    // sentences and four to five hundred words", the length the model was
+    // trained on; the prompt book keeps 1–3 sentences for a single simple
+    // subject. 900 characters (~150 words) was a CLIP cap: every rewrite that
+    // followed this model's own advice came back too long and was thrown away.
+    promptLength: { unit: 'words', target: [150, 400], max: 500 },
     promptGuide:
-      'Write one long, specific paragraph of plain English (or Chinese), never a tag list. ' +
+      'Write one specific paragraph of plain English, never a tag list or (word:1.2) weights. ' +
       'This model reads its prompt with the Qwen3-VL language model and was trained on long ' +
-      'descriptions of the finished picture: describe it as if you were looking at it — the ' +
-      'subject and what it is doing, the setting, the lighting, the composition and camera ' +
-      'angle, the mood, and the art style (photograph, anime illustration, watercolour…). It ' +
-      'renders legible text very well, so put any words that should appear in the picture in ' +
-      'double quotes. Named characters and series may be used by name. There is no negative ' +
-      'prompt at its recommended settings, so only ever describe what you want.',
+      'descriptions of the finished picture: open with "The image is a <style> <medium> of ' +
+      '<subject doing what>, <where>", then describe it as if you were looking at it — where each ' +
+      'thing is in the frame, the lighting, the camera angle — and end with one sentence on ' +
+      'composition, palette and mood. Present tense, definite, no quality words. It renders ' +
+      'legible text very well, so put any words that should appear in the picture in double ' +
+      'quotes. Named characters go by full name and series. There is no negative prompt at its ' +
+      'recommended settings and "no X" draws X, so only ever describe what you want.',
     // cfg 1 is the card's official path, where the negative is computed and unused.
     negative: '',
     needs: [
@@ -3577,34 +4576,10 @@ const BUILTIN_WORKFLOWS: Record<string, {
       'vae/qwen_image_2.1_vae_bf16.safetensors',
     ],
   },
-  'qwen-image-2.1-fusal': {
-    label: 'Qwen-Image 2.1 Anime (FUSAL)',
-    graph: qwenImage21FusalGraph(),
-    // Measured: clean at 1 MP, grainy from 1.5 MP up, so bigger asks are drawn at 1 MP and enlarged.
-    nativePixels: 1024 * 1024,
-    // Read by Qwen3-VL 8B: sentences in the card's labelled sections.
-    promptStyle: 'prose',
-    improverGuide: FUSAL_IMPROVER_GUIDE,
-    // The card's one required lead-in. It ends in a full stop, so joinPrefix
-    // puts a space after it rather than a comma.
-    prefixes: { positive: 'fusal style.', negative: '' },
-    promptGuide:
-      'Write plain English sentences, never a tag list, ideally in labelled sections: ' +
-      '"[TASK: TEXT_TO_IMAGE]" then [Subject], [Appearance], [Pose], [Expression], [Composition], ' +
-      '[Environment], [Lighting] and [Style], each on its own line. Name a character and their ' +
-      'series in [Subject]. Put words that should appear in the picture in double quotes. There is ' +
-      'no negative prompt at its recommended settings, so only describe what you want.',
-    // cfg 1, the card's setting: the negative is computed and unused.
-    negative: '',
-    needs: [
-      'diffusion_models/qwen_image_2.1_int8_convrot.safetensors',
-      'text_encoders/qwen3vl_8b_int8_convrot.safetensors',
-      'vae/qwen_image_2.1_vae_bf16.safetensors',
-      'loras/fusal-qwen-image-2.1-v2-exact-r80.safetensors',
-    ],
-  },
   'qwen-image-2.1-edit': {
     label: 'Qwen-Image 2.1 (edit)',
+    // ComfyUI's guide: whole-picture edits want ~25 steps, hands and fine detail settle by 30.
+    best: { steps: 30 },
     graph: qwenImage21EditGraph(),
     edits: true,
     promptStyle: 'prose',
@@ -3612,10 +4587,14 @@ const BUILTIN_WORKFLOWS: Record<string, {
       'This model EDITS the picture it is shown, so the prompt is an instruction, not a ' +
       'description of a scene. Its text encoder is Qwen3-VL, a vision-language model that ' +
       'looks at the picture while reading the instruction, so name the subject as it appears ' +
-      '("the girl with pink hair", "the man on the left") and say the change concretely: ' +
-      '"change her jacket to red leather", "make it night with rain", "remove the text on the ' +
-      'sign". It knows anime and named characters. Keep it to one or two sentences, do not ' +
-      'describe what is not changing, and put any text to add in double quotes.',
+      '("the girl with pink hair", "the man on the left") and say the change as a short, ' +
+      'decided imperative: "Change her jacket to red leather.", "Make it night with rain.", ' +
+      '"Replace the sign text with \"OPEN\"." Name only what changes, never re-describe what ' +
+      'stays, and end with one short affirmative clause such as "Keep everything else ' +
+      'unchanged." — a keep clause locks the rest without weakening the edit. One paragraph, ' +
+      'no "or" or "maybe", one or two changes at a time (several unrelated changes are better ' +
+      'done as separate edits), and it keeps the picture\'s medium (an anime frame stays ' +
+      'anime) unless told otherwise. Only text to be drawn goes in double quotes.',
     negative: '',
     // Shares all three files with the Qwen-Image 2.1 painter.
     needs: [
@@ -3624,61 +4603,17 @@ const BUILTIN_WORKFLOWS: Record<string, {
       'vae/qwen_image_2.1_vae_bf16.safetensors',
     ],
   },
-  'flux3-image-klein-edit': {
-    label: 'FLUX 3 Klein (edit)',
-    graph: flux3KleinEditGraph(),
-    edits: true,
-    ignoresQuality: true,
-    promptStyle: 'prose',
-    // The template's editing upsampler, condensed: an imperative instruction on
-    // the picture, the referent named by how it looks, the end state concrete,
-    // one closing clause on what stays.
-    promptGuide:
-      'This model EDITS the picture it is shown, so the prompt is an instruction, not a ' +
-      'description of a scene. Name each subject by how it actually looks ("the woman with ' +
-      'orange hair on the left"), never "her" or "it", and state the end state concretely — ' +
-      'which colour, which pose, which material: "Change her striped top to an open pink zip-up ' +
-      'jacket worn over a white tank top." Mention the knock-on effects (shadows, reflections, ' +
-      'what fills a removed area). For a whole-picture change open with the scope ("Convert the ' +
-      'entire image into…"). Close with ONE short clause on what stays unchanged; never list ' +
-      'everything. Text to add goes verbatim in double quotes. 50 to 150 words.',
-    // Shares all three files with the FLUX 3 Klein painter.
-    needs: [
-      'diffusion_models/flux3-image-klein-int8-convrot.safetensors',
-      'text_encoders/qwen3vl_4b_int8_convrot.safetensors',
-      'vae/flux2-vae.safetensors',
-    ],
-  },
-  'qwen-image-edit': {
-    label: 'Qwen Image Edit (edit)',
-    graph: qwenEditGraph(),
-    edits: true,
-    // Lightning-fused: 4 steps at cfg 1 are the model, not a preference.
-    ignoresQuality: true,
-    promptStyle: 'prose',
-    promptGuide:
-      'This model EDITS the picture it is shown, so the prompt is an instruction, not a ' +
-      'description of a scene. Its text encoder is a vision-language model that looks at the ' +
-      'picture while reading the instruction, so name the subject as it appears ("the girl with ' +
-      'pink hair", "the man on the left") and say the change concretely: "change her jacket to ' +
-      'red leather", "make it night with rain", "give him sunglasses". It knows anime and its ' +
-      'characters: a named character or series may be used as-is ("draw her in Sakura Haruno\'s ' +
-      'outfit"). Keep it to one or two sentences. Do not describe what is not changing and never ' +
-      'write a full scene description. Text to add goes in quotes.',
-    // No negative worth writing: the Lightning distillation runs at cfg 1,
-    // where the negative encode is computed and ignored.
-    negative: '',
-    needs: [
-      'diffusion_models/qwen_image_edit_2511_fp8_e4m3fn_scaled_lightning_comfyui_4steps_v1.0.safetensors',
-      'text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors',
-      'vae/qwen_image_vae.safetensors',
-    ],
-  },
   'moss-image-sft': {
     label: 'MOSS-Image',
+    // Card: 50 steps at 1024×1024 (the template's 25 is its quick setting).
+    best: { steps: 50, pixels: 1 },
     graph: mossImageGraph(),
     promptStyle: 'prose',
     improverGuide: MOSS_IMAGE_IMPROVER_GUIDE,
+    // The encoder takes 4096 tokens; training captions came short, medium and
+    // detailed, and the card's cfg 3 is "generally sufficient for long
+    // prompts". A detailed paragraph, not an essay.
+    promptLength: { unit: 'words', target: [80, 250], max: 350 },
     promptGuide:
       'Write plain English sentences describing the finished picture: medium and style first, then the ' +
       'subject and what it is doing, the setting, the light and the framing. Tags are understood too, so ' +
@@ -3715,6 +4650,10 @@ const BUILTIN_WORKFLOWS: Record<string, {
       'vae/wan_2.1_vae.safetensors',
     ],
   },
+  'minimax-h3': h3Style('base'),
+  'minimax-h3-turbo': h3Style('turbo'),
+  'minimax-h3-fast': h3Style('fast'),
+  'minimax-h3-dasiwa': h3Style('dasiwa'),
   'ultrasharp-v2': {
     label: 'UltraSharp V2 (sharpen ×4)',
     graph: upscaleGraph('4x-UltraSharpV2.safetensors'),
@@ -3733,6 +4672,9 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'wai-illustrious-v16': {
     label: 'WAI-Illustrious v16',
+    // Card: 25-40 steps at 1024² or more, then hires fix ×1.5 at denoise 0.35-0.5;
+    // 2.25 MP is that ×1.5, which hiresFix() draws as 1 MP plus a second pass.
+    best: { steps: 30, pixels: 2.25 },
     // The most-used anime checkpoint on Civitai: an Illustrious XL fine-tune,
     // and the one comparisons pick for keeping a named character and costume
     // consistent, which is where Anima is weakest. Card: Euler a, 15-30 steps,
@@ -3751,6 +4693,9 @@ const BUILTIN_WORKFLOWS: Record<string, {
       'conjoined, fused bodies, deformed, mutated, disfigured, ' +
       'multiple views, comic, split screen, collage, 4koma, panels',
     promptStyle: 'tags',
+    // CLIP reads 77 tokens at a time and the Illustrious guides find the
+    // tail past roughly 60 tags diluted.
+    promptLength: { unit: 'tags', target: [20, 45], max: 60 },
     improverGuide: ILLUSTRIOUS_IMPROVER_GUIDE,
     promptGuide:
       'Write lowercase Danbooru tags separated by commas, never sentences. Lead with the ' +
@@ -3762,8 +4707,39 @@ const BUILTIN_WORKFLOWS: Record<string, {
     supersedes: 'waiIllustriousSDXL_v160.safetensors',
     needs: ['checkpoints/waiIllustriousSDXL_v160.safetensors'],
   },
+  'noobai-xl-vpred-v1': {
+    label: 'NoobAI XL v-pred 1.0',
+    // Card: euler, 28-35 steps, about 1 MP; the same ×1.5 second pass as WAI for detail.
+    best: { steps: 32, pixels: 2.25 },
+    // Re-added 2026-12-23 so it can be tried beside the newer anime models.
+    // The v-prediction release, which comparisons rank above the epsilon one
+    // for colour, contrast and lighting. Card: Euler (other samplers "will not
+    // work properly"), CFG 4-5, 28-35 steps.
+    graph: sdxlAnimeGraph('NoobAI-XL-Vpred-v1.0.safetensors', 30, 4.5, 'euler', 'normal', true),
+    prefixes: {
+      positive: 'masterpiece, best quality, newest, absurdres, highres, safe, ',
+      negative: '',
+    },
+    negative: 'nsfw, worst quality, old, early, low quality, lowres, signature, ' +
+      'username, logo, bad hands, mutated hands, mammal, anthro, furry, ' +
+      'ambiguous form, feral, semi-anthro',
+    promptStyle: 'tags',
+    improverGuide: ILLUSTRIOUS_IMPROVER_GUIDE,
+    promptGuide:
+      'Write lowercase Danbooru tags separated by commas, never sentences. Lead with the ' +
+      'subject count and framing (1girl, solo, upper body), then — for a named character — ' +
+      'its booru tag AND its series, with spaces and any brackets escaped (haruno sakura, ' +
+      'naruto \\(series\\)), ' +
+      'then appearance, clothing, pose, expression, background and lighting tags. An ' +
+      'artist tag written as "by <artist>" steers the style hard. The quality ladder is ' +
+      'already prepended for you, so do not repeat masterpiece or best quality.',
+    supersedes: 'NoobAI-XL-Vpred-v1.0.safetensors',
+    needs: ['checkpoints/NoobAI-XL-Vpred-v1.0.safetensors'],
+  },
   'anima-aesthetic-v1-1': {
     label: 'Anima Aesthetic v1.1',
+    // Card: 30-50 steps, cfg 4-5; drawn at a megapixel, the size it was trained around.
+    best: { steps: 40, pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -3779,6 +4755,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   },
   'anima-turbo-v1-1': {
     label: 'Anima Turbo v1.1',
+    // Card: 8-12 steps at cfg 1 (the graph's 10); a megapixel.
+    best: { pixels: 1 },
     promptStyle: 'mixed',
     improverGuide: ANIMA_PROMPT_GUIDE,
     promptGuide: ANIMA_PROMPT_GUIDE,
@@ -3797,6 +4775,70 @@ const BUILTIN_WORKFLOWS: Record<string, {
     ignoresQuality: true,
     needs: ['diffusion_models/anima-turbo-v1.1.safetensors', ...ANIMA_SHARED],
     inpaintPatch: ANIMA_INPAINT_PATCH,
+  },
+  /**
+   * Anima Turbo v1.2 (circlestone-labs, 2026-12-01), beside v1.1 rather than
+   * replacing it so the two can be compared. Same graph, encoder and VAE; the
+   * card's numbers are 8 steps at cfg 1 with euler (euler_ancestral for a
+   * softer look), and it asks for NO quality tags because the model already
+   * leans detailed and 2.5D — so the prefix keeps only the safety tag. The card
+   * also says it "responds strongly to 'anime coloring'" for a flatter look.
+   * The b variant (v1.2b, flatter, better with style LoRAs) is not added.
+   */
+  'anima-turbo-v1-2': {
+    label: 'Anima Turbo v1.2',
+    // Card: 8 steps at cfg 1 (the graph's); a megapixel.
+    best: { pixels: 1 },
+    promptStyle: 'mixed',
+    improverGuide: ANIMA_PROMPT_GUIDE,
+    promptGuide: ANIMA_PROMPT_GUIDE,
+    prefixes: ANIMA_TURBO12_PREFIX,
+    optimizations: ANIMA_OPTIMIZATIONS,
+    negative: ANIMA_NEGATIVE,
+    graph: animaGraph('anima-turbo-v1.2.safetensors', 8, 1),
+    ignoresQuality: true,
+    needs: ['diffusion_models/anima-turbo-v1.2.safetensors', ...ANIMA_SHARED],
+    inpaintPatch: ANIMA_INPAINT_PATCH,
+  },
+  /**
+   * Anima-Gem 3.8B v1 (aivv73, CircleStone non-commercial licence): a merge of
+   * Anima-Gem 2.9B v3, DeltaMix 3.8 and Anima 3.8B v1.1. Card: res_multistep
+   * with beta, 30 steps, cfg 5, bf16; tags first, then an optional
+   * "Description:" block; a minimal negative (never "text", which stops it
+   * drawing signs). Added 2026-12-23 to be tried beside the other Anima styles.
+   */
+  'anima-gem-3.8b': {
+    label: 'Anima-Gem 3.8B',
+    // Card: res_multistep/beta 30 steps at cfg 5; 40 for the finest detail, at about 1 MP.
+    best: { steps: 40, pixels: 1 },
+    promptStyle: 'mixed',
+    improverGuide: ANIMA_PROMPT_GUIDE,
+    promptGuide: ANIMA_PROMPT_GUIDE,
+    prefixes: ANIMA_AES_PREFIX,
+    optimizations: ANIMA_OPTIMIZATIONS,
+    negative: 'nsfw, worst quality, low quality',
+    graph: anima38Graph('Anima-Gem-3.8B-v1.safetensors', 30, 5, 'res_multistep', 'beta'),
+    needs: ['diffusion_models/Anima-Gem-3.8B-v1.safetensors', ...ANIMA38_SHARED],
+  },
+  /**
+   * Anima 3.8B v1.1 (lylogummy), the 52-layer base Anima-Gem was merged from.
+   * Settings from its card's workflow_1.1.json: 40 steps at cfg 6, its own
+   * quality and year tags in front, its own negative (with `nsfw` first, as
+   * on every Anima here).
+   */
+  'anima-3.8b-v1-1': {
+    label: 'Anima 3.8B v1.1',
+    // Card: 40 steps at cfg 6 (the graph's), about 1 MP.
+    best: { steps: 40, pixels: 1 },
+    promptStyle: 'mixed',
+    improverGuide: ANIMA_PROMPT_GUIDE,
+    promptGuide: ANIMA_PROMPT_GUIDE,
+    prefixes: { positive: 'highres, best quality, masterpiece, score_9, newest, year 2025, year 2024, safe, ', negative: '' },
+    optimizations: ANIMA_OPTIMIZATIONS,
+    negative: 'nsfw, score_1, score_2, score_3, worst quality, lowres, bad quality, very displeasing, ' +
+      'displeasing, jpeg artifacts, blurry, artist name, signature, watermark',
+    graph: anima38Graph('Anima-3.8B-v1.1.safetensors', 40, 6, 'res_multistep', 'beta'),
+    needs: ['diffusion_models/Anima-3.8B-v1.1.safetensors', ...ANIMA38_SHARED],
   },
   /**
    * Anima 2.9B preview v1 — a COMMUNITY expansion of Anima, not a circlestone
@@ -3830,9 +4872,14 @@ const FULL_QUALITY_SWAP: Record<string, string> = {
   'qwen3vl_8b_int8_convrot.safetensors': 'qwen3vl_8b_bf16.safetensors',
   'moss_image_sft_int8_convrot.safetensors': 'moss_image_sft_bf16.safetensors',
   'qwen3.5_9b_w4a8_gptq.safetensors': 'qwen3.5_9b_bf16.safetensors',
-  'flux3-image-klein-int8-convrot.safetensors': 'flux3-image-klein-bf16.safetensors',
+  // Krea 2 Turbo: Comfy-Org's int8 (12.6 GB) rather than bf16 (26.3 GB),
+  // which does not fit a 4090 and measured ~102 s a picture against ~8 s with
+  // no visible gain. int8 is the file Comfy's own Krea 2 templates use.
+  'krea2_turbo_fp8_scaled.safetensors': 'krea2_turbo_int8_convrot.safetensors',
+  'krea2_raw_fp8_scaled.safetensors': 'krea2_raw_int8_convrot.safetensors',
+  'qwen3vl_4b_fp8_scaled.safetensors': 'qwen3vl_4b_bf16.safetensors',
 }
-for (const id of ['qwen-image-2.1', 'qwen-image-2.1-fusal', 'qwen-image-2.1-edit', 'moss-image-sft', 'flux3-image-klein', 'flux3-image-klein-edit']) {
+for (const id of ['qwen-image-2.1', 'qwen-image-2.1-edit', 'moss-image-sft', 'animos-v2a', 'krea-2-turbo', 'krea-2-raw']) {
   const base = BUILTIN_WORKFLOWS[id]
   if (!base) continue
   const graph: ComfyGraph = structuredClone(base.graph)
@@ -3859,10 +4906,19 @@ function stylePrefixes(style: string): { positive: string; negative: string } {
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.prefixes ?? none
 }
 
-/** The negative a style wants by default, or '' to fall back to DEFAULT_NEGATIVE. */
-function styleNegative(style: string): string {
-  if (!style.startsWith(WORKFLOW_PREFIX)) return ''
-  return withSafety(BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.negative ?? '')
+/**
+ * The negative a style wants by default, or null to fall back to
+ * DEFAULT_NEGATIVE. A published negative that the safety switch empties
+ * ("nsfw" alone, AniMos's) is '' — deliberately nothing — and NOT the house
+ * negative: with `||` the safety switch used to swap AniMos's card-specified
+ * one-word negative for "text, watermark, signature, blurry, lowres,
+ * deformed, extra limbs", which that model was never tuned against.
+ */
+function styleNegative(style: string): string | null {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return null
+  const own = BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.negative ?? ''
+  if (!own) return null
+  return withSafety(own)
 }
 
 // ── Safety tags ──────────────────────────────────────────────────────────────
@@ -4054,7 +5110,7 @@ export function styleImproverGuideDefault(style: string): string {
  * is empty for most of them and would read as "no negative at all".
  */
 export function styleNegativeFor(style: string): string {
-  return styleNegative(style) || DEFAULT_NEGATIVE
+  return styleNegative(style) ?? DEFAULT_NEGATIVE
 }
 
 /**
@@ -4198,16 +5254,76 @@ function turboHints(style: string): string[] {
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.turboHints ?? []
 }
 
+/** Whether Draw → Advanced may rebalance this style's conditioning (Krea 2). */
+export function styleRebalances(style: string): boolean {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return false
+  return !!BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.rebalance
+}
+
+/**
+ * The node that rebalances Krea 2's conditioning: huwhitememes/
+ * comfyui-krea2-conditioning (Apache-2.0, plain PyTorch, no pip installs),
+ * cloned into ComfyUI/custom_nodes. Run with preset 'custom' and the gains
+ * written out, so a change to the pack's own presets cannot change a picture.
+ */
+export const REBALANCE_NODE = 'ConditioningKrea2Rebalance'
+
+let rebalanceCache: { at: number; ok: boolean } | null = null
+/** Whether the box has the rebalance node. Cached a minute; false when it cannot be asked. */
+export async function rebalanceAvailable(): Promise<boolean> {
+  if (!comfyUrl()) return false
+  if (rebalanceCache && Date.now() - rebalanceCache.at < 60_000) return rebalanceCache.ok
+  // An unknown class answers 200 with {}, so the body is what says it exists.
+  const ok = await comfyFetch(`/object_info/${REBALANCE_NODE}`, undefined, 8000)
+    .then(async r => r.ok && Object.keys(await r.json() as object).length > 0).catch(() => false)
+  rebalanceCache = { at: Date.now(), ok }
+  return ok
+}
+
 /** The inpainting patch a style was trained with, by filename; '' for a style without one. */
 export function styleInpaintPatch(style: string): string {
   if (!style.startsWith(WORKFLOW_PREFIX)) return ''
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.inpaintPatch ?? ''
 }
 
+/** What the Best preset draws a style with. See `best`. */
+export function styleBest(style: string): { steps?: number; pixels?: number } {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return {}
+  return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.best ?? {}
+}
+
 /** The canvas a style draws cleanly at, in pixels; 0 = no limit. See `nativePixels`. */
 function styleNativePixels(style: string): number {
   if (!style.startsWith(WORKFLOW_PREFIX)) return 0
   return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.nativePixels ?? 0
+}
+
+/** The side range a style was made for, or null for none. See `sideRange`. */
+export function styleSideRange(style: string): [number, number] | null {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return null
+  return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.sideRange ?? null
+}
+
+/**
+ * Scale a size, keeping its shape, until its short side is at least the
+ * style's minimum and its long side at most its maximum (the maximum wins
+ * for a shape too long to satisfy both). Snapped down to `multipleOf`.
+ */
+export function fitSideRange(
+  size: { width: number; height: number }, style: string, multipleOf = 16,
+): { width: number; height: number } {
+  const range = styleSideRange(style)
+  if (!range) return size
+  const [lo, hi] = range
+  const short = Math.min(size.width, size.height)
+  const long = Math.max(size.width, size.height)
+  let k = 1
+  if (short < lo) k = lo / short
+  if (long * k > hi) k = hi / long
+  if (k === 1) return size
+  const mult = Math.max(8, Math.round(multipleOf / 8) * 8)
+  const snap = (n: number) => Math.max(mult, Math.round(n * k / mult) * mult)
+  return { width: snap(size.width), height: snap(size.height) }
 }
 
 const NATIVE_UPSCALER = '4x-UltraSharpV2.safetensors'
@@ -4261,7 +5377,19 @@ export function styleIsAnima(style: string): boolean {
  * long rewrite for Anima is kept rather than refused for its length.
  */
 export function promptLimit(style: string): number {
-  return styleIsAnima(style) ? Infinity : MAX_PROMPT
+  if (styleIsAnima(style)) return Infinity
+  // A model with a word budget is cut by words in the improver; the character
+  // cap only has to stay out of the way of a prompt that fits it (a long
+  // English word is ~8 characters with its space).
+  const len = stylePromptLength(style)
+  if (len?.unit === 'words') return Math.max(MAX_PROMPT, len.max * 9)
+  return MAX_PROMPT
+}
+
+/** How long a prompt a style reads well, or undefined for "MAX_PROMPT characters". */
+export function stylePromptLength(style: string): PromptLength | undefined {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return undefined
+  return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.promptLength
 }
 
 /** True for a style that edits an existing picture rather than drawing one. */
@@ -4431,6 +5559,14 @@ function conditioningText(graph: ComfyGraph, start: unknown): string | null {
  * honest outcome when nothing can be checked).
  */
 let knownSamplers: Set<string> | null = null
+let knownSchedulers: Set<string> | null = null
+
+/** The sampler and scheduler names this ComfyUI accepts, for the Animate settings' pickers. Empty when it cannot be asked. */
+export async function samplerChoices(): Promise<{ samplers: string[]; schedulers: string[] }> {
+  const ask = (k: string) => loaderOptions('KSampler', k).catch(() => [] as string[])
+  const [samplers, schedulers] = await Promise.all([ask('sampler_name'), ask('scheduler')])
+  return { samplers, schedulers }
+}
 async function ensureSamplers(graph: ComfyGraph, job: ImageJob): Promise<void> {
   if (!knownSamplers) {
     try {
@@ -4438,15 +5574,37 @@ async function ensureSamplers(graph: ComfyGraph, job: ImageJob): Promise<void> {
       if (list.length > 0) knownSamplers = new Set(list)
     } catch { /* checked next time */ }
   }
-  if (!knownSamplers) return
+  if (!knownSchedulers) {
+    try {
+      const list = await loaderOptions('KSampler', 'scheduler')
+      if (list.length > 0) knownSchedulers = new Set(list)
+    } catch { /* checked next time */ }
+  }
   for (const node of Object.values(graph)) {
     if (node.class_type !== 'KSampler' && node.class_type !== 'KSamplerAdvanced') continue
+    const sched = node.inputs['scheduler']
+    if (knownSchedulers && typeof sched === 'string' && !knownSchedulers.has(sched)) {
+      console.warn(`[image] scheduler "${sched}" is not on this ComfyUI — using simple for job ${job.id}`)
+      node.inputs['scheduler'] = 'simple'
+      job.detail = `${job.detail ? job.detail + ' ' : ''}(This ComfyUI has no "${sched}" scheduler, so simple was used.)`
+    }
+    if (!knownSamplers) continue
     const want = node.inputs['sampler_name']
     if (typeof want !== 'string' || knownSamplers.has(want)) continue
     console.warn(`[image] sampler "${want}" is not on this ComfyUI — using euler for job ${job.id}`)
     node.inputs['sampler_name'] = 'euler'
     job.detail = `${job.detail ? job.detail + ' ' : ''}(This ComfyUI has no "${want}" sampler, so euler was used.)`
   }
+}
+
+/**
+ * Whether an edit instruction is about the WHOLE picture rather than a part of
+ * it: time of day, light, weather, season, background, or the art style. Read
+ * by buildGraph to bypass Ideogram's snapback, which only suits local edits.
+ */
+export function wholeSceneEdit(prompt: string): boolean {
+  const p = prompt.toLowerCase()
+  return /\b(night|night-?time|daytime|sunset|sunrise|dawn|dusk|twilight|golden hour|lighting|relight|light(?:er|en)|dark(?:er|en)|brighter|moonlight|sunlight|weather|rain(?:y|ing)?|snow(?:y|ing)?|fog(?:gy)?|mist|storm|season|winter|summer|autumn|spring|background|backdrop|sky|scenery|setting|style|watercolou?r|oil painting|pixel art|sketch|photo(?:graph|realistic)?|realistic|cartoon|anime|ghibli|manga|colou?r grad\w*|tone|mood|atmosphere|whole|entire|everything|overall)\b/.test(p)
 }
 
 function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
@@ -4464,6 +5622,23 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   if (styleAnimates(job.model)) {
     if (!sourceName) throw new Error('animating needs a picture to start from')
     const loadId = findNode(graph, ['LoadImage'])
+    const h3 = findNode(graph, ['MiniMaxH3ImageToVideo'])
+    if (h3) {
+      // H3: the prompt lives in its own node (it encodes the text with the
+      // first frame), the seed in RandomNoise, the length in frames at 24 fps.
+      if (!loadId) throw new Error("this animating style's workflow has no LoadImage node")
+      graph[loadId]!.inputs['image'] = sourceName
+      const n = graph[h3]!.inputs
+      n['width'] = job.width
+      n['height'] = job.height
+      n['prompt'] = joinPrefix(job.prefix, joinPrompt(job.prompt || 'gentle natural motion', job.optimizations))
+      n['length'] = h3Frames(job.seconds ?? DEFAULT_SECONDS)
+      for (const node of Object.values(graph)) {
+        if (node.class_type === 'RandomNoise') node.inputs['noise_seed'] = job.seed
+      }
+      if (job.anim) applyAnimSettings(graph, job.anim)
+      return graph
+    }
     const i2v = findNode(graph, ['WanImageToVideo'])
     if (!loadId || !i2v) throw new Error("this animating style's workflow has no LoadImage or WanImageToVideo node")
     graph[loadId]!.inputs['image'] = sourceName
@@ -4479,8 +5654,9 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
       if ('noise_seed' in node.inputs) node.inputs['noise_seed'] = job.seed
       if ('seed' in node.inputs) node.inputs['seed'] = job.seed
     }
+    if (job.anim) applyAnimSettings(graph, job.anim)
     // One segment's graph; renderClip() splits it into its passes and segments.
-    wan['length'] = clipFrames(segmentPlan(job.seconds ?? DEFAULT_SECONDS)[0]!)
+    wan['length'] = clipFrames(segmentPlan(job.seconds ?? DEFAULT_SECONDS, job.anim?.shotSeconds)[0]!)
     return graph
   }
 
@@ -4498,6 +5674,23 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   if (!samplerId) throw new Error('workflow has no KSampler node')
   const sampler = graph[samplerId]!
 
+  // Krea 2 prompt rebalance: the node goes on the sampler's POSITIVE link
+  // only. Turbo's negative is a ConditioningZeroOut of the positive and would
+  // be zero either way; Raw's real negative is left as written.
+  if (job.rebalance && Array.isArray(sampler.inputs['positive'])) {
+    graph['touchsphere_rebalance'] = {
+      class_type: REBALANCE_NODE,
+      inputs: {
+        conditioning: sampler.inputs['positive'],
+        preset: 'custom',
+        per_layer_weights: job.rebalance.weights.join(', '),
+        multiplier: job.rebalance.multiplier,
+        renormalize: job.rebalance.renormalize,
+      },
+    }
+    sampler.inputs['positive'] = ['touchsphere_rebalance', 0]
+  }
+
   // KSamplerAdvanced calls it noise_seed; SamplerCustom too. Set whichever
   // key the node actually declares rather than adding a bogus one.
   if ('seed' in sampler.inputs) sampler.inputs['seed'] = job.seed
@@ -4506,6 +5699,14 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   const steps = job.steps > 0 ? job.steps : STEPS
   const stepsAt = stepsNodeOf(graph, samplerId)
   if (steps > 0 && stepsAt) graph[stepsAt]!.inputs['steps'] = steps
+  // A scheduler that shifts by resolution (Ideogram4Scheduler, Flux2Scheduler)
+  // is told the size it is scheduling for, or the shift is computed for its
+  // template's default and the picture comes out under- or over-cooked.
+  if (stepsAt && stepsAt !== samplerId) {
+    const sched = graph[stepsAt]!.inputs
+    if ('width' in sched && job.width > 0) sched['width'] = job.width
+    if ('height' in sched && job.height > 0) sched['height'] = job.height
+  }
   // cfg is only ever set when someone explicitly asked for one. Left alone the
   // graph keeps its own value, which for a style like Anima is the model
   // author's number and not something to overwrite with a house default.
@@ -4560,11 +5761,21 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
     graph[negId]!.inputs[negKey] = joinPrefix(job.negativePrefix, job.negative)
   }
 
+  if (job.group?.regions && job.group.regions.length >= 2 && posId && posKey) addRegions(graph, samplerId, posId, posKey, job)
+
   const latentId = findNode(graph, ['EmptyLatentImage', 'EmptySD3LatentImage', 'EmptyFlux2LatentImage', 'EmptyLatentImageAdvanced'])
   if (latentId) {
     graph[latentId]!.inputs['width'] = job.width
     graph[latentId]!.inputs['height'] = job.height
     graph[latentId]!.inputs['batch_size'] = 1
+  }
+  // A model patch whose shift is worked out from the size (ModelSamplingFlux,
+  // Krea 2 Raw's) is told the size the job renders at, redraws included,
+  // the same as the schedulers above.
+  for (const node of Object.values(graph)) {
+    if (node.class_type !== 'ModelSamplingFlux') continue
+    if (job.width > 0) node.inputs['width'] = job.width
+    if (job.height > 0) node.inputs['height'] = job.height
   }
 
   // ── Redraw: start from a picture instead of from noise ──
@@ -4592,6 +5803,33 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
     const loadId = findNode(graph, ['LoadImage'])
     if (!loadId) throw new Error("this editing style's workflow has no LoadImage node to put the picture in")
     graph[loadId]!.inputs['image'] = sourceName
+    // An editor that fits the source itself through an ImageScale (Ideogram)
+    // is fitted to the size startImage() settled on, so the reference latent,
+    // the scheduler and the snapback all work at one size.
+    for (const node of Object.values(graph)) {
+      const from = node.inputs['image']
+      if (node.class_type !== 'ImageScale' || !Array.isArray(from) || from[0] !== loadId) continue
+      if (job.width > 0) node.inputs['width'] = job.width
+      if (job.height > 0) node.inputs['height'] = job.height
+    }
+    // Ideogram's snapback puts back every pixel the edit changed by less than
+    // its threshold. Right for "make the jacket red", wrong for an edit of the
+    // whole picture: a relight, night, weather, a new background or another
+    // art style shifts most pixels only a little, so the snapback restores a
+    // patchwork of them and the result comes back blotchy and half-edited.
+    // ComfyUI's own Ideogram notes say to bypass it for large-area edits;
+    // this does that when the instruction is about the whole scene.
+    if (wholeSceneEdit(job.prompt)) {
+      for (const node of Object.values(graph)) {
+        if (node.class_type !== 'SaveImage') continue
+        const from = node.inputs['images']
+        const src = Array.isArray(from) && typeof from[0] === 'string' ? graph[from[0]] : undefined
+        if (src?.class_type === 'Ideogram46Snapback' && Array.isArray(src.inputs['image'])) {
+          node.inputs['images'] = src.inputs['image']
+          job.snapback = false
+        }
+      }
+    }
   } else if (sourceName) {
     const decodeId = findNode(graph, ['VAEDecode', 'VAEDecodeTiled'])
     const vae = decodeId ? graph[decodeId]!.inputs['vae'] : undefined
@@ -4923,6 +6161,51 @@ const SDXL_NATIVE_PIXELS = 1024 * 1024
 /** Above this an SDXL model is drawing a canvas it never saw, and starts tiling the subject. */
 const HIRES_ABOVE_PIXELS = 1.3 * SDXL_NATIVE_PIXELS
 const HIRES_SAMPLER = 'touchsphere_hires_sampler'
+const REGION_COMBINE = 'touchsphere_region_combine'
+/** How strongly a person's own prompt holds over their part, and how much of their neighbour's part it reaches into. */
+const REGION_STRENGTH = 0.6
+const REGION_OVERLAP = 0.2
+/** The share of the schedule left to the whole-scene prompt alone, so the layout is settled before the people are. */
+const REGION_START = 0.2
+
+/**
+ * Regional prompting for a group picture: one copy of the positive text node
+ * per person (job.group.regions, left to right), each masked to a vertical band
+ * of the picture, combined with the whole-scene prompt the sampler already had.
+ * Core nodes only (SolidMask, MaskComposite, ConditioningSetMask,
+ * ConditioningSetTimestepRange, ConditioningCombine): the area-based node
+ * crashes Anima 3.8B's sampler, the mask-based one works. Tuned on crossovers
+ * (2026-12-25): at full strength from the first step each band drew its person
+ * as a solo close-up, a giant face beside a small figure; so the bands overlap,
+ * hold at REGION_STRENGTH, and start after the scene prompt has laid out the
+ * picture. Skipped, silently, when the positive is not a plain text node the
+ * sampler reads directly; renderedWith() then says so.
+ */
+function addRegions(graph: ComfyGraph, samplerId: string, posId: string, posKey: 'text' | 'prompt', job: ImageJob): void {
+  const sampler = graph[samplerId]!
+  const link = sampler.inputs['positive']
+  if (!Array.isArray(link) || link[0] !== posId) return
+  const regions = job.group!.regions!
+  const W = job.width, H = job.height, band = W / regions.length, over = Math.round(band * REGION_OVERLAP)
+  graph['touchsphere_region_blank'] = { class_type: 'SolidMask', inputs: { value: 0, width: W, height: H } }
+  let acc: [string, number] | null = null
+  regions.forEach((text, i) => {
+    const x0 = Math.max(0, Math.round(i * band) - over)
+    const x1 = Math.min(W, Math.round((i + 1) * band) + over)
+    const id = `touchsphere_region_${i}`
+    graph[`${id}_text`] = { class_type: graph[posId]!.class_type, inputs: { ...graph[posId]!.inputs, [posKey]: joinPrefix(job.prefix, joinPrompt(text, job.optimizations)) } }
+    graph[`${id}_solid`] = { class_type: 'SolidMask', inputs: { value: 1, width: x1 - x0, height: H } }
+    graph[`${id}_mask`] = { class_type: 'MaskComposite', inputs: { destination: ['touchsphere_region_blank', 0], source: [`${id}_solid`, 0], x: x0, y: 0, operation: 'add' } }
+    graph[`${id}_time`] = { class_type: 'ConditioningSetTimestepRange', inputs: { conditioning: [`${id}_text`, 0], start: REGION_START, end: 1 } }
+    graph[`${id}_cond`] = { class_type: 'ConditioningSetMask', inputs: { conditioning: [`${id}_time`, 0], mask: [`${id}_mask`, 0], strength: REGION_STRENGTH, set_cond_area: 'default' } }
+    if (acc) {
+      graph[`${id}_sum`] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: acc, conditioning_2: [`${id}_cond`, 0] } }
+      acc = [`${id}_sum`, 0]
+    } else acc = [`${id}_cond`, 0]
+  })
+  graph[REGION_COMBINE] = { class_type: 'ConditioningCombine', inputs: { conditioning_1: [posId, 0], conditioning_2: acc! } }
+  sampler.inputs['positive'] = [REGION_COMBINE, 0]
+}
 
 /**
  * Draw big SDXL pictures in two passes ("hires fix").
@@ -5032,6 +6315,13 @@ function renderedWith(job: ImageJob, graph: ComfyGraph, changed?: number | null)
     ...(job.improveState ? { improver: { state: job.improveState, ...(job.improveWhy ? { why: job.improveWhy } : {}) } } : {}),
     // The whole conversation, not just its result: see ImageSettings.
     ...(job.conversation.length ? { conversation: job.conversation } : {}),
+    ...(job.conversation.length ? {
+      ai: job.conversation.map(c => ({
+        purpose: c.purpose, model: c.model,
+        ...(c.backupFor !== undefined ? { backupFor: c.backupFor, ...(c.backupWhy ? { backupWhy: c.backupWhy.slice(0, 200) } : {}) } : {}),
+      })),
+    } : {}),
+    ...(job.group ? { group: { ...job.group, ...(job.group.regions && !graph[REGION_COMBINE] ? { regions: undefined, regionsWhy: job.group.regionsWhy || 'this style has no prompt node to copy' } : {}) } } : {}),
     // Drawn in two passes: the size the composition was laid out at.
     ...((graph[HIRES_SAMPLER] || graph[NATIVE_RESIZE]) && latentOf(graph)
       ? { hiresFrom: `${latentOf(graph)!.inputs['width']}×${latentOf(graph)!.inputs['height']}` } : {}),
@@ -5048,8 +6338,13 @@ function renderedWith(job: ImageJob, graph: ComfyGraph, changed?: number | null)
       : job.maskFile && styleInpaintPatch(job.model)
         ? { inpaintPatchSkipped: job.inpaintPatchOff ? 'off' as const : 'missing' as const }
         : {}),
+    ...(job.rebalance
+      ? { rebalance: `${job.rebalance.weights.join(', ')} ×${job.rebalance.multiplier}${job.rebalance.renormalize ? ', magnitude held' : ''}` }
+      : job.rebalanceMissing ? { rebalance: 'off: the node is not installed on the image server' } : {}),
+    ...(job.snapback === false ? { snapback: 'skipped: the edit changes the whole picture, so nothing was put back' } : {}),
     ...(typeof changed === 'number' ? { changed } : {}),
     ...(job.seconds ? { seconds: job.seconds } : {}),
+    ...(job.anim ? { anim: job.anim } : {}),
     ...(job.retriedWith ? { retriedWith: job.retriedWith } : {}),
     ...(job.retryFailed ? { retryFailed: job.retryFailed } : {}),
     ...(job.maskFile ? { maskFile: job.maskFile } : {}),
@@ -5073,6 +6368,21 @@ export interface StyleDefaults {
   turboKnown: boolean
   /** False for a distilled style, whose steps come from the model, not the preset. */
   qualityApplies: boolean
+  /** The model's published side range in px (Krea 2: 1024-2048); absent = none. */
+  sideRange?: [number, number]
+  /** The style's conditioning can be rebalanced (Krea 2); Draw → Advanced shows the control. */
+  rebalance?: boolean
+  /**
+   * Distilled to cfg 1 with NO negative to guide against (Krea 2 Turbo,
+   * Ideogram, Qwen-Image 2.1: a ConditioningZeroOut negative). Raising cfg
+   * there pushes away from an empty prompt, which burns the picture and
+   * doubles the time; the Advanced panel says so beside the control.
+   */
+  cfgFixed?: boolean
+  /** Steps the Best preset uses for this style (its card's best, else the graph's). */
+  bestSteps: number
+  /** Megapixels the Best preset draws at when the size is on Auto; 0 = the orientation's fixed size. */
+  bestPixels: number
 }
 
 /**
@@ -5089,6 +6399,8 @@ export function styleDefaults(style: string): StyleDefaults {
     sampler: 'euler', scheduler: 'normal', hasCfg: true,
     turboKnown: turboHints(style).length > 0,
     qualityApplies: !styleIgnoresQuality(style),
+    bestSteps: styleBest(style).steps ?? 20,
+    bestPixels: styleBest(style).pixels ?? 0,
   }
   const graph = style.startsWith(WORKFLOW_PREFIX)
     ? workflowGraph(style.slice(WORKFLOW_PREFIX.length))
@@ -5120,6 +6432,11 @@ export function styleDefaults(style: string): StyleDefaults {
     hasCfg:    guidanceId !== null || 'cfg' in inputs,
     turboKnown: fallback.turboKnown,
     qualityApplies: fallback.qualityApplies,
+    bestSteps: styleBest(style).steps ?? n(stepsAt ? graph[stepsAt]!.inputs['steps'] : undefined, fallback.steps),
+    bestPixels: fallback.bestPixels,
+    ...(styleSideRange(style) ? { sideRange: styleSideRange(style)! } : {}),
+    ...(styleRebalances(style) ? { rebalance: true } : {}),
+    ...(n(inputs['cfg'], 0) === 1 && guidanceId === null && !styleUsesNegative(style) ? { cfgFixed: true } : {}),
   }
 }
 
@@ -5726,12 +7043,15 @@ export async function inpaintAvailable(): Promise<boolean> {
 }
 
 // What one GPU box has installed says nothing about another, so every answer
-// above is dropped when ComfyUI moves (Settings → AI box).
+// above is dropped when ComfyUI moves (Settings → AI box), the rebalance
+// node's too: a cached yes from the old box would send Krea 2 draws to one
+// without the node, where they fail instead of drawing without it.
 onAiServiceChange(() => {
   holdModesCache = null
   structureCache = null
   segCache = null
   inpaintCache = null
+  rebalanceCache = null
 })
 
 export interface FoundMask extends StoredMask { coverage: number; box: [number, number, number, number]; uploaded: string }
@@ -5866,6 +7186,9 @@ export function emptyModelFolders(nodeErrors: unknown): string[] {
 }
 
 async function queuePrompt(graph: ComfyGraph): Promise<string> {
+  // Qwen on llama-swap stays loaded for its ttl after reading the picture;
+  // let it go first so the render has the card (see freeLlama()).
+  await freeLlama()
   const res = await comfyFetch('/prompt', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -6023,7 +7346,7 @@ async function awaitOutput(promptId: string, job: ImageJob, announce = true): Pr
   // total so a genuinely stuck box still gives up eventually.
   // A clip is two 14B models, each read from disk on a box whose RAM cannot
   // hold both, so its render budget is far longer than a picture's.
-  const budget = job.seconds ? Math.max(TIMEOUT_MS, VIDEO_TIMEOUT_MS) : TIMEOUT_MS
+  const budget = job.seconds ? Math.max(TIMEOUT_MS, VIDEO_TIMEOUT_MS * Math.max(1, animCost(job))) : TIMEOUT_MS
   let deadline = Date.now() + budget
   const hardStop = Date.now() + QUEUE_WAIT_MS
   // A clip's passes announce themselves (renderClip says which half is drawing).
@@ -6092,7 +7415,11 @@ async function awaitOutput(promptId: string, job: ImageJob, announce = true): Pr
       continue
     }
     if (entry.status?.status_str === 'error') {
-      const msg = JSON.stringify(entry.status.messages ?? []).slice(0, 400)
+      // The node's own exception first: the message list opens with
+      // execution_start and cache lines, which used to fill all 400 characters.
+      const failure = (entry.status.messages ?? []).find(m => Array.isArray(m) && m[0] === 'execution_error') as [string, { node_type?: string; exception_message?: string }] | undefined
+      const why = failure?.[1]?.exception_message ? `${failure[1].node_type ?? 'a node'}: ${failure[1].exception_message.trim()}` : ''
+      const msg = (why || JSON.stringify(entry.status.messages ?? [])).slice(0, 400)
       throw new Error(`ComfyUI errored while rendering: ${msg}`)
     }
     // Every saved file across every output node. SaveVideo reports its clip

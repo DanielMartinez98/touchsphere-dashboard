@@ -59,8 +59,12 @@ export interface ImageSettings {
   improverNotes?:  string
   /** Every model conversation behind the prompt, verbatim. Only /lineage sends it; the gallery list leaves it out. */
   conversation?:   AiExchange[]
+  /** Which model did each AI step, in order, and whether a backup stood in for the main one. */
+  ai?:             AiStepUsed[]
   /** Drawn in two passes: the composition at this size first, then enlarged and re-detailed. */
   hiresFrom?:      string
+  /** Two or more people: how many, the size before widening, and the per-person prompts if those were used. */
+  group?:          { people: number; widenedFrom?: string; regions?: string[]; regionsWhy?: string }
   /** Booster text that was appended to the prompt, when there was any. */
   optimizations?:  string
   /** What the prompt improver did, when it was on for this picture. Absent when it was off. */
@@ -81,6 +85,17 @@ export interface AiExchange {
   purpose: string
   model:   string
   turns:   AiTurn[]
+  /** The main model that was wanted, when it failed and `model` (its backup) answered instead. */
+  backupFor?: string
+  backupWhy?: string
+}
+
+/** One AI step behind a picture: which model did it, and whether it was the backup. */
+export interface AiStepUsed {
+  purpose:    string
+  model:      string
+  backupFor?: string
+  backupWhy?: string
 }
 
 /**
@@ -135,6 +150,8 @@ export interface PrompterSettings {
   rewordFreely?:         boolean
   /** The improver thinks as long as it takes (true) or fast (false). */
   thinkLong?:            boolean
+  /** Put the request into the tests' brief format before the improver rewrites it. */
+  preEnabled?:           boolean
   /**
    * More ways of asking the improver, beside the original `template`. Created
    * and edited in Settings → Drawing; one is chosen in the Draw panel.
@@ -175,6 +192,8 @@ export interface StoredImage {
   /** That id made readable, resolved by the server on the way out. */
   modelLabel?: string
   settings?:   ImageSettings
+  /** The model comparison this picture was drawn for. Such pictures live on their board, not in the grid. */
+  compare?:    string
   at:     string
 }
 
@@ -420,6 +439,27 @@ export interface ImageParams {
   negativePrefix: string | null
   /** What the prompt improver is told about this model. Same null/'' contract. Optional: an older server omits it. */
   improverGuide?: string | null
+  /**
+   * Krea 2 prompt rebalance (server image-params.ts): '' off, a preset name, or
+   * 12 comma-separated layer gains; multiplier 0 = 1. Optional: an older server
+   * omits them.
+   */
+  rebalance?:            string
+  rebalanceMultiplier?:  number
+  rebalanceRenormalize?: boolean
+  /** ANIMATE only: 0 / '' = the graph's own. Optional: an older server omits them. */
+  shift?:       number
+  highSteps?:   number
+  videoRes?:    number
+  shotSeconds?: number
+  sampler?:     string
+  scheduler?:   string
+}
+
+/** What an animating style's own graph says (server's AnimSettings). */
+export interface AnimDefaults {
+  steps: number; highSteps: number; cfg: number; shift: number
+  sampler: string; scheduler: string; res: number; shotSeconds: number
 }
 
 /** What the selected style's own graph specifies, so "Auto" can name a number. */
@@ -434,13 +474,32 @@ export interface StyleDefaults {
   turboKnown: boolean
   /** False for a distilled style (Anima Turbo), whose steps come from the model. */
   qualityApplies: boolean
+  /** The model's published side range in px (Krea 2: 1024-2048); absent = none. */
+  sideRange?: [number, number]
+  /** The style's conditioning can be rebalanced (Krea 2). */
+  rebalance?: boolean
+  /** Distilled to cfg 1 with no negative (Krea 2 Turbo, Ideogram): raising cfg burns it. */
+  cfgFixed?: boolean
+  /** Steps the Best quality preset uses for this style. */
+  bestSteps?: number
+  /** Megapixels the Best preset draws at with the size on Auto; 0 = the orientation's fixed size. */
+  bestPixels?: number
+  /** Whether the box has the rebalance node, and its named profiles. Filled in from the params response. */
+  rebalanceInfo?: RebalanceInfo | null
+}
+
+export interface RebalanceInfo {
+  installed: boolean
+  presets:   Record<string, number[]>
 }
 
 export const DEFAULT_PARAMS: ImageParams = {
   megapixels: 0, multipleOf: 8, steps: 0, cfg: 0,
   prefix: null, optimizations: null, negative: null, negativePrefix: null, improverGuide: null,
   turbo: false, lora: '', loraStrength: 1, inpaintPatch: true,
+  rebalance: '', rebalanceMultiplier: 0, rebalanceRenormalize: false,
   seedMode: 'random', seed: 0,
+  shift: 0, highSteps: 0, videoRes: 0, shotSeconds: 0, sampler: '', scheduler: '',
 }
 
 // Mirrors MEGAPIXEL_CHOICES / MULTIPLE_CHOICES in server/src/image-params.ts.
@@ -519,6 +578,10 @@ export interface ParamsResponse {
   autoLora?:   string
   /** Null (or absent, on an older server) for a style without a patch. */
   inpaintPatch?: InpaintPatchInfo | null
+  /** Krea 2's prompt rebalance; null (or absent) for any other style. */
+  rebalance?: RebalanceInfo | null
+  /** An animating style's defaults and the sampler/scheduler names the box accepts. */
+  anim?: { defaults: AnimDefaults; samplers: string[]; schedulers: string[] }
 }
 
 /**
@@ -585,7 +648,7 @@ export function useImages() {
   const readStructureSettings = (j: StylesResponse): StructureSettings | null =>
     j.structureSettings ? { ...DEFAULT_STRUCTURE_SETTINGS, ...j.structureSettings } : null
   const [model,   setModelState] = useState('')
-  const [quality, setQualityState] = useState('standard')
+  const [quality, setQualityState] = useState('best')
   // The advanced knobs for the style currently selected, what that style's own
   // graph specifies underneath them, and the LoRAs turbo mode can choose from.
   // Reloaded whenever `model` changes, because the knobs are stored per style.
@@ -641,7 +704,7 @@ export function useImages() {
       if (typeof j.safeTags === 'boolean') setSafeTagsState(j.safeTags)
       if (typeof j.inpaintPatch === 'boolean') setInpaintPatchOnState(j.inpaintPatch)
       setModelState(j.selected ?? '')
-      setQualityState(j.quality ?? 'standard')
+      setQualityState(j.quality ?? 'best')
     } catch (err) {
       console.warn('[images] model list failed:', err)
     }
@@ -661,7 +724,7 @@ export function useImages() {
         if (typeof j.safeTags === 'boolean') setSafeTagsState(j.safeTags)
         if (typeof j.inpaintPatch === 'boolean') setInpaintPatchOnState(j.inpaintPatch)
         setModelState(j.selected ?? '')
-        setQualityState(j.quality ?? 'standard')
+        setQualityState(j.quality ?? 'best')
       })
       .catch(err => { if (!cancelled) console.warn('[images] model list failed:', err) })
     return () => { cancelled = true }
@@ -713,7 +776,7 @@ export function useImages() {
 
   const applyParams = useCallback((j: ParamsResponse | null) => {
     setParamsState({ ...DEFAULT_PARAMS, ...(j?.values ?? {}) })
-    setDefaults(j?.defaults ? { ...j.defaults } as StyleDefaults : null)
+    setDefaults(j?.defaults ? { ...j.defaults, rebalanceInfo: j.rebalance ?? null } as StyleDefaults : null)
     setLoras(j?.loras ?? [])
     setAutoLora(j?.autoLora ?? '')
     setInpaintPatchInfo(j?.inpaintPatch ?? null)
@@ -1238,16 +1301,37 @@ function mergeJob(list: QueuedJob[], job: QueuedJob): QueuedJob[] {
  * would make the control feel broken. The formula is four lines; keeping it in
  * step is cheaper than an endpoint.
  */
-export function resolutionFor(o: Orientation, p: ImageParams): { width: number; height: number } {
+export function resolutionFor(
+  o: Orientation, p: ImageParams, sideRange?: [number, number], bestPixels = 0,
+): { width: number; height: number } {
   const base = SIZES[o]
-  if (p.megapixels <= 0) return base
-  const mult = p.multipleOf >= 8 ? Math.round(p.multipleOf / 8) * 8 : 8
+  // Mirrors startImage(): on the Best preset with the size on Auto, a model's
+  // own best canvas, snapped to 64.
+  const mp = p.megapixels > 0 ? p.megapixels : bestPixels
+  const mult0 = p.megapixels > 0 ? p.multipleOf : Math.max(64, p.multipleOf)
+  const mult = mult0 >= 8 ? Math.round(mult0 / 8) * 8 : 8
   const aspect = base.width / base.height
-  const target = p.megapixels * 1_000_000
+  const target = mp * 1_000_000
   const snap = (n: number) =>
     Math.max(MIN_SIDE, Math.min(MAX_SIDE, Math.max(mult, Math.round(n / mult) * mult)))
-  return {
+  const size = mp <= 0 ? base : {
     width:  snap(Math.sqrt(target * aspect)),
     height: snap(Math.sqrt(target / aspect)),
   }
+  return sideRange ? fitSideRange(size, sideRange, Math.max(16, p.multipleOf)) : size
+}
+
+/** Mirrors fitSideRange() in server/src/image.ts: shape kept, sides brought into the model's range. */
+export function fitSideRange(
+  size: { width: number; height: number }, [lo, hi]: [number, number], multipleOf: number,
+): { width: number; height: number } {
+  const short = Math.min(size.width, size.height)
+  const long = Math.max(size.width, size.height)
+  let k = 1
+  if (short < lo) k = lo / short
+  if (long * k > hi) k = hi / long
+  if (k === 1) return size
+  const mult = Math.max(8, Math.round(multipleOf / 8) * 8)
+  const snap = (n: number) => Math.max(mult, Math.round(n * k / mult) * mult)
+  return { width: snap(size.width), height: snap(size.height) }
 }

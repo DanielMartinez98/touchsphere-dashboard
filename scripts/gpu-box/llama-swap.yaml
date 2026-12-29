@@ -1,0 +1,30 @@
+# llama-swap config for the GPU box: serves Qwen4-35B-A3B to the dashboard's
+# LLAMA_URL (server/src/llm-backend.ts), loading it when a job asks and
+# unloading it after `ttl` seconds idle, so the card goes back to ComfyUI.
+#
+#   llama-swap --config llama-swap.yaml --listen :8090
+#
+# Paths are the ones the 2026-12-10 test used on lokloComputer (E:\ai\qwen4);
+# change them for another box. The flags that matter:
+#   -ot per_layer_token_embd=CPU  keeps the ~11.5 GB n-gram table off the card
+#   --load-mode mmap --lazy-mode on  reads that table from disk as needed
+#   --n-cpu-moe N                 moves N layers' experts to the CPU; ~17 GB on
+#                                 the card at the setting the test used, 21-22
+#                                 GB with none. Raise it if ComfyUI must keep a
+#                                 model loaded alongside.
+# Check `llama-server --help` on the installed build if a flag is refused.
+
+healthCheckTimeout: 300
+
+models:
+  qwen4:
+    cmd: >
+      E:\ai\qwen4\llama.cpp\llama-server.exe
+      --port ${PORT} --host 127.0.0.1
+      -m E:\ai\qwen4\models\Qwen4-35B-A3B-UD-IQ4_XS.gguf
+      --mmproj E:\ai\qwen4\models\mmproj-F16.gguf
+      -ngl 999 -c 32768 -ctk q8_0 -ctv q8_0
+      --load-mode mmap --lazy-mode on
+      -ot per_layer_token_embd=CPU
+      --jinja
+    ttl: 300

@@ -34,14 +34,14 @@ interface Props {
 
 // The five tabs. Groups moved inside Browse (2026-09-11): it is a way of
 // organising pages, which is what Browse is for, and the slot went to the
-// Calendar and Teams. Labels drop below `sm` (a phone) and the icons stay —
-// the rule Widget.tsx uses for the pills.
-const TABS: { kind: 'home' | 'calendar' | 'teams' | 'browse' | 'search'; label: string; icon: React.ReactElement }[] = [
-  { kind: 'home',     label: 'My work',  icon: <ClipboardCheck size={16} /> },
-  { kind: 'calendar', label: 'Calendar', icon: <CalendarDays size={16} /> },
-  { kind: 'teams',    label: 'Teams',    icon: <Users size={16} /> },
-  { kind: 'browse',   label: 'Browse',   icon: <LayoutList size={16} /> },
-  { kind: 'search',   label: 'Search',   icon: <Search size={16} /> },
+// Calendar and Teams. On a phone the label goes under the icon, small, rather
+// than away: five bare icons left "which one is Teams" to guesswork.
+const TABS: { kind: 'home' | 'calendar' | 'teams' | 'browse' | 'search'; label: string; short?: string; icon: React.ReactElement }[] = [
+  { kind: 'home',     label: 'My work',  icon: <ClipboardCheck size={18} /> },
+  { kind: 'calendar', label: 'Calendar', icon: <CalendarDays size={18} /> },
+  { kind: 'teams',    label: 'Teams',    icon: <Users size={18} /> },
+  { kind: 'browse',   label: 'Browse',   icon: <LayoutList size={18} /> },
+  { kind: 'search',   label: 'Search',   icon: <Search size={18} /> },
 ]
 
 const LS_TEAM = 'notion.team'
@@ -88,41 +88,43 @@ export default function NotionExpanded({
     view.kind === 'database' ? (headerTitle ?? 'Database') : ''
 
   return (
-    <div className="flex flex-col h-full pt-16 relative">
-      {/* Title row — appears when drilled into a page/database */}
-      {(drilled || client.canGoBack) && (
-        <div className="flex-shrink-0 px-4 pb-2 flex items-center gap-2">
-          {client.canGoBack ? (
-            <button type="button" onClick={client.back}
-              className="w-11 h-11 rounded-full bg-glass-2 text-white/70 flex items-center justify-center active:scale-90 shrink-0"
-              aria-label="Back"><ChevronLeft size={22} /></button>
-          ) : (
-            <div className="w-11 h-11 shrink-0" />
-          )}
-          <span className="text-base font-semibold text-white flex-1 truncate">{title}</span>
-        </div>
-      )}
-
-      {/* Main navigation — labeled segmented tabs */}
-      <div className="flex-shrink-0 px-4 pb-3">
-        <div className="flex gap-1 bg-white/[0.04] rounded-xl p-1">
+    <div className="flex flex-col h-full pt-7 relative">
+      {/* Main navigation, in the top row beside the corner's close button
+          (pr-16 keeps clear of it) rather than under 64px of empty header.
+          A phone gets each tab as an icon over a short label, the way an
+          iPhone tab bar reads; wider screens put them side by side. */}
+      <div className="flex-shrink-0 pl-4 pr-16 pb-3 w-full max-w-[1400px] mx-auto">
+        <div role="tablist" aria-label="Tasks views" className="flex gap-1 p-1 rounded-2xl bg-white/5 border border-hairline">
           {TABS.map(t => {
             const active = view.kind === t.kind || (t.kind === 'browse' && view.kind === 'groups')
             return (
-              <button key={t.kind} type="button"
+              <button key={t.kind} type="button" role="tab" aria-selected={active}
                 onClick={() => t.kind === 'home' ? client.goHome() : client.replace({ kind: t.kind })}
                 aria-label={t.label}
-                className={`flex-1 h-11 rounded-lg text-sm font-medium flex items-center justify-center gap-1.5 transition-colors
-                  ${active ? 'bg-green-500/25 text-green-200' : 'text-white/50 active:bg-white/[0.07]'}`}>
-                {t.icon}<span className="hidden sm:inline">{t.label}</span>
+                className={`flex-1 min-w-0 h-12 sm:h-11 rounded-xl font-semibold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-colors border
+                  ${active ? 'bg-green-500/20 text-white border-green-400/40' : 'text-white/60 border-transparent active:bg-white/[0.07]'}`}>
+                {t.icon}<span className="text-[11px] sm:text-[14px] leading-none truncate max-w-full">{t.short ?? t.label}</span>
               </button>
             )
           })}
         </div>
       </div>
 
+      {/* Title row: only when drilled into a page/database. */}
+      {(drilled || client.canGoBack) && (
+        <div className="flex-shrink-0 px-4 pb-2 flex items-center gap-2 w-full max-w-[1400px] mx-auto">
+          {client.canGoBack ? (
+            <button type="button" onClick={client.back}
+              className="h-11 pl-2 pr-4 rounded-full bg-white/[0.07] text-white/80 flex items-center gap-1 text-[14px] font-semibold active:scale-95 shrink-0"
+              aria-label="Back"><ChevronLeft size={20} />Back</button>
+          ) : null}
+          <span className="text-lg font-semibold text-white flex-1 truncate">{title}</span>
+        </div>
+      )}
+
       {/* Active view */}
       <div ref={scroller} className="flex-1 min-h-0 overflow-y-auto px-4 pb-6 scroll-fade-y">
+        <div className="w-full max-w-[1400px] mx-auto">
         {view.kind === 'home' && (
           <MyWorkView
             key={workFocus?.key ?? 0}
@@ -181,6 +183,8 @@ export default function NotionExpanded({
             client={client}
             onOpenWork={(teamId, opts) => { setTeam(teamId); setWorkFocus({ ...opts, key: Date.now() }); client.goHome() }}
             onOpenCalendar={teamId => { setTeam(teamId); setAgendaDay(null); client.replace({ kind: 'calendar' }) }}
+            onUpdate={onUpdate}
+            onArchive={onArchive}
           />
         )}
         {view.kind === 'browse'   && <BrowseView   client={client} />}
@@ -188,6 +192,7 @@ export default function NotionExpanded({
         {view.kind === 'groups'   && <GroupsView   client={client} />}
         {view.kind === 'page'     && <PageView     pageId={view.id} client={client} onTitle={setHeaderTitle} />}
         {view.kind === 'database' && <DatabaseView dbId={view.id} client={client} onTitle={setHeaderTitle} />}
+        </div>
       </div>
     </div>
   )

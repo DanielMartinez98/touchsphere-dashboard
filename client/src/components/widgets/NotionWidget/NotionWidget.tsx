@@ -65,25 +65,24 @@ export function NotionCollapsed({ tasks, boards, loading, error, errorKind }: Pr
 
   return (
     <>
-      <span className="text-sm font-medium text-white/50 uppercase tracking-[0.14em]">Tasks</span>
-
       {loading && tasks.length === 0 ? (
         <span className="w-4 h-4 rounded-full border-2 border-white/20 border-t-green-400 animate-spin" />
       ) : error && tasks.length === 0 ? (
-        <span className="text-sm text-ink-dim leading-tight">{shortError(errorKind)}</span>
+        <span className="text-[15px] text-ink-dim leading-tight">{shortError(errorKind)}</span>
       ) : pending.length === 0 && noBoards ? (
-        <span className="text-sm text-ink-dim leading-tight">No task board yet</span>
+        <span className="text-[15px] text-ink-dim leading-tight">No task board yet</span>
       ) : pending.length === 0 && others > 0 ? (
         <>
-          <span className="text-base font-semibold text-green-400">Nothing for you</span>
-          <span className="text-[11px] text-white/45 leading-tight text-center">{others} open for others</span>
+          <span className="text-[17px] font-semibold text-green-400 leading-tight">Nothing for you</span>
+          <span className="text-[14px] text-white/55 leading-tight">{others} open for others</span>
         </>
       ) : pending.length === 0 ? (
-        <span className="text-base font-semibold text-green-400">All done!</span>
+        <span className="text-[17px] font-semibold text-green-400 leading-tight">All done!</span>
       ) : (
         <>
           <span className="flex items-baseline gap-2">
             <span className="text-2xl font-bold font-display tabular-nums text-white leading-none">{pending.length}</span>
+            <span className="text-[15px] text-ink-mid leading-none">open</span>
             {overdue > 0 && (
               <span className="text-sm font-semibold text-red-300 tabular-nums leading-none">{overdue} overdue</span>
             )}
@@ -92,11 +91,11 @@ export function NotionCollapsed({ tasks, boards, loading, error, errorKind }: Pr
             )}
           </span>
           {next && (
-            <span className={`text-sm leading-snug truncate w-full ${next.due && isOverdue(next.due) ? 'text-red-200/90' : 'text-ink-mid'}`}>
+            <span className={`text-[15px] leading-snug line-clamp-2 w-full ${next.due && isOverdue(next.due) ? 'text-red-200/90' : 'text-ink-mid'}`}>
               {next.title}
             </span>
           )}
-          {stale && <span className="text-sm text-amber-200/70 leading-tight">{shortError(errorKind)} · showing last list</span>}
+          {stale && <span className="text-[14px] text-amber-200/70 leading-tight">{shortError(errorKind)} · showing last list</span>}
         </>
       )}
     </>

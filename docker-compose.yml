@@ -21,11 +21,19 @@ services:
         # still answers "am I out of date?" correctly.
         GIT_SHA: ${GIT_SHA:-}
     container_name: touchsphere
-    restart: on-failure
+    # unless-stopped, not on-failure: the app exits 0 on SIGTERM (it flushes
+    # the agents store first), so when apt upgrades Docker and the daemon
+    # restarts, on-failure left the dashboard stopped while everything else
+    # came back (2026-12-06).
+    restart: unless-stopped
     # Expose the Node app directly on the host so it's reachable at
     # http://<server-ip>:3001 (and http://localhost:3001 on the Pi itself).
     ports:
       - "3001:3001"
+      # The Agents corner's events-only listener, on loopback alone: Tailscale
+      # Funnel publishes it (`tailscale funnel --bg --https=8443 3004`) so cloud
+      # Claude Code sessions can report. Nothing else is on that port.
+      - "127.0.0.1:3004:3004"
     env_file:
       - .env             # put your real secrets here (never committed)
     environment:
@@ -49,6 +57,19 @@ services:
       # runs ComfyUI there under the same `gpu` profile as Kokoro and RVC):
       #   COMFYUI_URL=http://<gpu-box-ip>:8188
       COMFYUI_URL: ${COMFYUI_URL:-}
+      # The events-only listener above (see .env.example, Claude agents corner).
+      AGENTS_FUNNEL_PORT: ${AGENTS_FUNNEL_PORT:-3004}
+      # The local browser that reads pages this server's own fetch cannot
+      # (Cloudflare walls, JavaScript-only pages): what Ollama's hosted search
+      # used to do in the cloud. Empty in .env turns it off.
+      CRAWL4AI_URL: ${CRAWL4AI_URL-http://crawl4ai:11235}
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-touchsphere-crawl4ai-local}
+    # `up -d app` (what the self-update runs) starts this with the app; not
+    # required, so a box where it cannot start still gets the app.
+    depends_on:
+      crawl4ai:
+        condition: service_started
+        required: false
     # host.docker.internal resolves on Docker Desktop but not on Linux unless
     # mapped; this maps it, so the AI stack started on THIS box by
     # scripts/local-ai/install.sh (its own compose project, ports on the host)
@@ -89,6 +110,23 @@ services:
       # for an instance nothing but the app can reach.
       SEARXNG_SECRET: ${SEARXNG_SECRET:-touchsphere-searxng-local}
       SEARXNG_BASE_URL: http://searxng:8080/
+
+  # ── Crawl4AI — a headless browser that reads pages ───────────────────────
+  # SearXNG finds pages but only returns snippets; this reads the whole page
+  # through a real Chromium, so sites that refuse a bare server fetch (every
+  # Fandom wiki, StrategyWiki) and pages that need JavaScript are readable with
+  # no cloud call. Not exposed to the host — only the app talks to it. Since
+  # 0.9 it requires a token; the app sends the same one.
+  crawl4ai:
+    image: unclecode/crawl4ai:0.9.7
+    container_name: touchsphere-crawl4ai
+    restart: unless-stopped
+    expose:
+      - "11235"
+    shm_size: 1g
+    mem_limit: 2g
+    environment:
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-touchsphere-crawl4ai-local}
 
   # ── Kokoro — local neural TTS ─────────────────────────────────────────────
   # Runs the 82M-param Kokoro model on CPU and speaks OpenAI's
@@ -197,7 +235,36 @@ services:
       # WATCHTOWER_NOTIFICATION_URL: "slack://TOKEN@CHANNEL"
     command: touchsphere
 
+  # ── The Agents corner's public door, for cloud Claude Code sessions ────────
+  # Opt-in (`docker compose --profile agents-funnel up -d agents-funnel`). Cloud
+  # sessions can only reach the internet on port 443, and this box's own 443 is
+  # the private dashboard, so this is a second Tailscale node with a name of its
+  # own (touchsphere-agents.<tailnet>.ts.net) whose Funnel on 443 leads to the
+  # app's events-only listener (AGENTS_FUNNEL_PORT) and nothing else. With
+  # DEPLOY_TOKEN set it also carries the deploy door GitHub Actions uses after
+  # a merge (server/src/deploy.ts). Userspace
+  # networking: no extra privileges. TS_AGENTS_AUTHKEY goes in .env, once; the
+  # node's identity is then kept in its volume.
+  agents-funnel:
+    image: tailscale/tailscale:latest
+    container_name: touchsphere-agents-funnel
+    profiles: ["agents-funnel"]
+    restart: unless-stopped
+    hostname: touchsphere-agents
+    environment:
+      TS_AUTHKEY: ${TS_AGENTS_AUTHKEY:-}
+      TS_HOSTNAME: touchsphere-agents
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - agents-funnel-state:/var/lib/tailscale
+      - ./docker/agents-funnel/serve.json:/config/serve.json:ro
+    depends_on:
+      - app
+
 volumes:
+  agents-funnel-state:
   touchsphere-cache:
   whisper-models:  # downloaded Whisper weights — a one-time fetch, kept across restarts
   caddy-data:     # Caddy stores its CA and certs here — persist across restarts

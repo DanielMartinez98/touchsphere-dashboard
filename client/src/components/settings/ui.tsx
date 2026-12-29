@@ -12,7 +12,7 @@ import type { ReactNode } from 'react'
 
 /** One sentence at the top of a tab: what this page is for. */
 export function PageIntro({ children }: { children: ReactNode }) {
-  return <p className="text-[13px] text-white/50 leading-relaxed px-1">{children}</p>
+  return <p className="text-[14px] text-white/55 leading-relaxed px-1">{children}</p>
 }
 
 /** A titled group of settings. The title says what the settings inside DO. */
@@ -29,7 +29,7 @@ export function Section({ title, description, action, children, id }: {
         <div className="min-w-0">
           <h3 className="set-label">{title}</h3>
           {description && (
-            <p className="text-[12.5px] text-white/45 leading-relaxed mt-1">{description}</p>
+            <p className="text-[13.5px] text-white/50 leading-relaxed mt-1">{description}</p>
           )}
         </div>
         {action && <div className="shrink-0">{action}</div>}
@@ -93,8 +93,8 @@ export function SwitchRow({ title, description, on, onChange, disabled, children
         }}
       >
         <div className="min-w-0">
-          <p className="text-white/85 text-sm font-medium">{title}</p>
-          {description && <p className="text-white/40 text-xs mt-1 leading-relaxed">{description}</p>}
+          <p className="text-white/90 text-[15px] font-medium">{title}</p>
+          {description && <p className="text-white/50 text-[13px] mt-1 leading-relaxed">{description}</p>}
         </div>
         <Switch on={on} onChange={onChange} disabled={disabled} label={typeof title === 'string' ? title : 'Toggle'} />
       </div>
@@ -105,6 +105,6 @@ export function SwitchRow({ title, description, on, onChange, disabled, children
 
 /** A small explanatory line under a control. */
 export function Hint({ children, tone = 'plain' }: { children: ReactNode; tone?: 'plain' | 'warn' | 'error' }) {
-  const cls = tone === 'warn' ? 'text-amber-300/75' : tone === 'error' ? 'text-red-300/90' : 'text-white/35'
-  return <p className={`text-[11.5px] leading-relaxed ${cls}`}>{children}</p>
+  const cls = tone === 'warn' ? 'text-amber-300/75' : tone === 'error' ? 'text-red-300/90' : 'text-white/45'
+  return <p className={`text-[12.5px] leading-relaxed ${cls}`}>{children}</p>
 }

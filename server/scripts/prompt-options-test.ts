@@ -123,7 +123,7 @@ async function boot(env: Record<string, string>, cache: string) {
 interface View {
   template: string; preview: string; active: string; activeName: string
   options: { id: string; name: string; template: string }[]
-  maxOptions: number; created?: string; error?: string
+  maxOptions: number; created?: string; error?: string; preEnabled?: boolean
 }
 
 // ── The run ──────────────────────────────────────────────────────────────────
@@ -170,11 +170,13 @@ async function main(): Promise<void> {
   })()
   await new Promise(r => setTimeout(r, 300))
 
+  /** The pre-improver's call, told apart by its instructions. */
+  const isPre = (x: Chat) => x.system.startsWith('You turn a short picture request')
   /** Wait for the fake Ollama to be asked something about `word`. */
   const chatAbout = async (word: string): Promise<Chat | undefined> => {
     const until = Date.now() + 20_000
     while (Date.now() < until) {
-      const c = chats.find(x => x.user.includes(word))
+      const c = chats.find(x => x.user.includes(word) && !isPre(x))
       if (c) return c
       await new Promise(r => setTimeout(r, 100))
     }
@@ -246,8 +248,28 @@ async function main(): Promise<void> {
     await new Promise(r2 => setTimeout(r2, 1500))
     check('with Improve off, no option is asked anything', !chats.some(x => x.user.includes('a black cat')))
 
+    console.log('\nThe brief before the improver')
+    const preFox = chats.find(x => isPre(x) && x.user.includes('a red fox'))
+    const foxAt = chats.findIndex(x => !isPre(x) && x.user.includes('a red fox'))
+    check('the pre-improver is on by default and asked first, with the typed words',
+      !!preFox && chats.indexOf(preFox) < foxAt && preFox.user === 'Picture request: a red fox', preFox?.user)
+    check('…and the improver is handed its brief, not the bare request',
+      foxAt >= 0 && chats[foxAt]!.user.startsWith('Picture request: a red fox, soft evening light'), chats[foxAt]?.user)
+    check('the pre-improver is told the brief format, whatever option the improver uses',
+      !!preFox && /official style of <series>/.test(preFox.system))
+    let pr = await call('POST', '/api/image/prompter', { preEnabled: false })
+    check('it can be switched off', pr.status === 200 && pr.j.preEnabled === false)
+    await call('POST', '/api/image/generate', { prompt: 'a white swan', improve: true })
+    chat = await chatAbout('a white swan')
+    check('switched off, the improver gets the typed words straight away',
+      chat?.user === 'a white swan' && !chats.some(x => isPre(x) && x.user.includes('a white swan')), chat?.user)
+    pr = await call('POST', '/api/image/prompter', { preEnabled: true })
+    check('…and back on', pr.j.preEnabled === true)
+
     const prompts = await fetch(`${s.base}/api/prompts`).then(x => x.json()) as { prompts: { id: string; previewName?: string; text: string }[] }
     const imp = prompts.prompts.find(p => p.id === 'improver')
+    check('the Prompts tab lists the brief step before the improver',
+      prompts.prompts.findIndex(p => p.id === 'prepare') >= 0 && prompts.prompts.findIndex(p => p.id === 'prepare') < prompts.prompts.findIndex(p => p.id === 'improver'))
     check('the Prompts tab shows the option in use', !!imp && (imp.previewName ?? '').includes('Cinematic') && imp.text.startsWith('MARKER-B'), imp?.previewName)
 
     console.log('\nDeleting, and the limit')

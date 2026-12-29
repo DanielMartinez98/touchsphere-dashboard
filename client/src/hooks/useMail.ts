@@ -140,6 +140,10 @@ export function useMailbox(open: boolean) {
   // Bumped by every refetch, so a slow answer for a filter the user has since
   // left cannot overwrite the one they are looking at.
   const seq = useRef(0)
+  // Bodies that came with the list (bodies=1), by message id: opening one of
+  // those shows it at once with no request of its own. Cleared on account
+  // change; a stale copy is harmless since unread/starred come from the row.
+  const bodies = useRef(new Map<string, MailBody>())
 
   const loadStatus = useCallback(async () => {
     try {
@@ -174,8 +178,12 @@ export function useMailbox(open: boolean) {
       if (lbl) qs.set('label', lbl)
       if (q.trim()) qs.set('q', q.trim())
       if (unread) qs.set('unread', '1')
-      const j = await json<{ messages: MailSummary[]; nextPageToken?: string }>(`/api/mail/messages?${qs}`)
-      if (mine === seq.current) { setMessages(j.messages); setNextPage(j.nextPageToken ?? '') }
+      qs.set('bodies', '1')
+      const j = await json<{ messages: MailSummary[]; nextPageToken?: string; bodies?: Record<string, MailBody> }>(`/api/mail/messages?${qs}`)
+      if (mine === seq.current) {
+        keepBodies(bodies.current, who, j.bodies)
+        setMessages(j.messages); setNextPage(j.nextPageToken ?? '')
+      }
     } catch (e) {
       if (mine === seq.current) { setMessages([]); setError(e instanceof Error ? e.message : 'could not read the mail') }
     } finally {
@@ -193,8 +201,10 @@ export function useMailbox(open: boolean) {
       if (label) qs.set('label', label)
       if (query.trim()) qs.set('q', query.trim())
       if (unreadOnly) qs.set('unread', '1')
-      const j = await json<{ messages: MailSummary[]; nextPageToken?: string }>(`/api/mail/messages?${qs}`)
+      qs.set('bodies', '1')
+      const j = await json<{ messages: MailSummary[]; nextPageToken?: string; bodies?: Record<string, MailBody> }>(`/api/mail/messages?${qs}`)
       if (mine === seq.current) {
+        keepBodies(bodies.current, account, j.bodies)
         setMessages(prev => {
           const seen = new Set(prev.map(m => m.id))
           return [...prev, ...j.messages.filter(m => !seen.has(m.id))]
@@ -248,7 +258,11 @@ export function useMailbox(open: boolean) {
       } : b))
     }
     void loadLabels(account)
-    void loadMessages(account, label, query, unreadOnly)
+    // A flag change names its rows, and they were flipped just above, so the
+    // list (and with it every body) is only fetched again when a filter
+    // (Unread) may now leave rows out, or for a sent reply. Before, every
+    // opened message reloaded the whole list.
+    if (ev.kind !== 'flags' || !ev.ids?.length || unreadOnly) void loadMessages(account, label, query, unreadOnly)
   }, [open, account, label, query, unreadOnly, loadLabels, loadMessages])
   useServerEvent('mail', onMailEvent)
 
@@ -289,25 +303,39 @@ export function useMailbox(open: boolean) {
    * the tap having missed.
    */
   const openMessage = useCallback(async (id: string) => {
-    setBodyLoading(true)
+    const row = messages.find(x => x.id === id)
+    const cached = bodies.current.get(id)
     setBody(null)
+    setBodyLoading(!cached)
     try {
-      const m = await json<MailBody>(`/api/mail/messages/${id}?account=${encodeURIComponent(account)}`)
-      setBody(m)
-      if (m.unread) {
-        setMessages(prev => prev.map(x => (x.id === id ? { ...x, unread: false } : x)))
-        setLabels(prev => prev.map(l => (m.labels.includes(l.id) ? { ...l, unread: Math.max(0, l.unread - 1) } : l)))
-        void fetch(`/api/mail/messages/${id}/flags`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ account, read: true }),
-        }).catch(() => { /* the next refresh tells the truth */ })
-      }
+      const m = cached && cached.account === account
+        ? { ...cached, ...(row ? { unread: row.unread, starred: row.starred, labels: row.labels } : {}) }
+        : await json<MailBody>(`/api/mail/messages/${id}?account=${encodeURIComponent(account)}`)
+      // Shown as read at once: it is being marked read just below, and a
+      // reader offering "Mark read" on the message you just opened is wrong.
+      setBody({ ...m, unread: false })
+      // The whole conversation goes read, as it does on Gmail's side (see
+      // setFlags on the server), so every row of it un-bolds together.
+      const inThread = (x: { id: string; threadId: string }) => x.id === id || (!!m.threadId && x.threadId === m.threadId)
+      const wasUnread = m.unread
+      setMessages(prev => prev.map(x => (inThread(x) ? { ...x, unread: false } : x)))
+      if (wasUnread) setLabels(prev => prev.map(l => (m.labels.includes(l.id) ? { ...l, unread: Math.max(0, l.unread - 1) } : l)))
+      // Always, not only when this message is unread: the newest message of a
+      // conversation can be read while an older one is not, and Gmail's app
+      // keeps the whole conversation bold until every message is read.
+      void postFlags(id, { account, read: true, threadId: m.threadId }).then(err => {
+        if (!err) return
+        // Gmail refused: say so and put the row back, rather than showing
+        // read here while the Gmail app still shows it unread.
+        if (wasUnread) setMessages(prev => prev.map(x => (x.id === id ? { ...x, unread: true } : x)))
+        setError(`Couldn't mark it read in Gmail: ${err}`)
+      })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'could not open that message')
     } finally {
       setBodyLoading(false)
     }
-  }, [account])
+  }, [account, messages])
 
   const closeMessage = useCallback(() => setBody(null), [])
 
@@ -322,21 +350,25 @@ export function useMailbox(open: boolean) {
       ...(flags.read !== undefined ? { unread: !flags.read } : {}),
       ...(flags.starred !== undefined ? { starred: flags.starred } : {}),
     } : b))
-    try {
-      await fetch(`/api/mail/messages/${id}/flags`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ account, ...flags }),
-      })
-    } catch { /* optimistic; refresh corrects it */ }
-  }, [account])
+    const row = messages.find(m => m.id === id)
+    const err = await postFlags(id, { account, ...flags, threadId: row?.threadId })
+    if (err) {
+      setError(`Gmail didn't take that change: ${err}`)
+      refresh()
+    }
+  }, [account, messages, refresh])
 
   const markAllRead = useCallback(async () => {
     setMessages(prev => prev.map(m => ({ ...m, unread: false })))
     try {
-      await fetch('/api/mail/read-all', {
+      const r = await fetch('/api/mail/read-all', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ account, label }),
       })
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({})) as { error?: string }
+        setError(`Couldn't mark them read in Gmail: ${j.error || `HTTP ${r.status}`}`)
+      }
     } catch { /* refresh corrects it */ }
     refresh()
   }, [account, label, refresh])
@@ -352,6 +384,32 @@ export function useMailbox(open: boolean) {
     body, bodyLoading, openMessage, closeMessage,
     setFlag, markAllRead,
     reply, canSend,
+  }
+}
+
+/** Keep what came with a page of the list, bounded so a long session cannot grow it forever. */
+function keepBodies(store: Map<string, MailBody>, account: string, got?: Record<string, MailBody>): void {
+  for (const [id, b] of Object.entries(got ?? {})) if (b.account === account) store.set(id, b)
+  while (store.size > 300) store.delete(store.keys().next().value as string)
+}
+
+/**
+ * POST a flag change; answers null when Gmail took it, else the reason. A 502
+ * from the server is not a rejected fetch, so without reading the status a
+ * refused change (an expired sign-in, a missing scope) looked like success
+ * here while Gmail still had the message unread.
+ */
+async function postFlags(id: string, body: { account: string; read?: boolean; starred?: boolean; threadId?: string }): Promise<string | null> {
+  try {
+    const r = await fetch(`/api/mail/messages/${encodeURIComponent(id)}/flags`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (r.ok) return null
+    const j = await r.json().catch(() => ({})) as { error?: string }
+    return j.error || `HTTP ${r.status}`
+  } catch (e) {
+    return e instanceof Error ? e.message : 'no connection to the dashboard'
   }
 }
 

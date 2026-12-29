@@ -1,11 +1,12 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { ChevronRight, TriangleAlert, ClipboardCheck, CalendarDays } from 'lucide-react'
 import type {
-  NotionTask, NotionSchema, ProjectRef, NotionBoard, NotionTeam, CalendarItem, NotionIdentity,
+  NotionTask, NotionSchema, ProjectRef, NotionBoard, NotionTeam, CalendarItem, NotionIdentity, TaskFields,
 } from '../../../hooks/useNotion'
 import type { NotionClient } from '../../../hooks/useNotionClient'
 import { byUrgency, fmtDue, fmtDay, isoInDays, todayKey, kindGlyph } from './task-utils'
 import { buildEntries, ALL_LAYERS } from './agenda'
+import TaskSheet from './TaskSheet'
 
 // ── Teams ────────────────────────────────────────────────────────────────────
 // How each team is doing, one card per workspace: what I owe it, what is
@@ -24,9 +25,13 @@ interface Props {
   client:   NotionClient
   onOpenWork: (teamId: string, opts?: { project?: string; scope?: 'unassigned' | 'everyone' }) => void
   onOpenCalendar: (teamId: string) => void
+  // A task tapped on a card opens its fields, as it does on My work.
+  onUpdate?:  (id: string, fields: TaskFields) => void
+  onArchive?: (id: string) => void
 }
 
-export default function TeamsView({ schemas, boards, teams, tasks, items, projects, me, client, onOpenWork, onOpenCalendar }: Props) {
+export default function TeamsView({ schemas, boards, teams, tasks, items, projects, me, client, onOpenWork, onOpenCalendar, onUpdate, onArchive }: Props) {
+  const [editing, setEditing] = useState<string | null>(null)
   const today = todayKey()
   const horizon = isoInDays(14)
   const entries = useMemo(() => buildEntries({ tasks, items, boards, teams, google: [], layers: ALL_LAYERS, onlyMine: !!me, team: null }), [tasks, items, boards, teams, me])
@@ -43,6 +48,10 @@ export default function TeamsView({ schemas, boards, teams, tasks, items, projec
   return (
     <div className="flex flex-col gap-3 px-1 pb-6">
       <h2 className="text-xl font-bold font-display text-white">Teams</h2>
+      {/* A card per team: one column on the kiosk and the phone, side by
+          side on a computer, where one card stretched to 1400px was mostly
+          empty space between a title and its due dates. */}
+      <div className="flex flex-col gap-3 lg:grid lg:grid-cols-2 2xl:grid-cols-3 lg:gap-4 lg:items-start">
       {teams.map(tm => {
         const own = boards.filter(b => b.conn?.id === tm.id)
         const ownIds = new Set(own.map(b => b.id))
@@ -58,20 +67,20 @@ export default function TeamsView({ schemas, boards, teams, tasks, items, projec
         const projectList = Array.from(projectCounts.entries()).map(([id, n]) => ({ p: projects[id], n, id })).filter(x => !!x.p).sort((a, b) => b.n - a.n)
 
         return (
-          <div key={tm.id} className="rounded-2xl bg-white/[0.04] border border-white/[0.06] overflow-hidden">
+          <div key={tm.id} className="rounded-2xl bg-white/[0.04] border border-hairline overflow-hidden">
             <div className="h-1.5" style={{ background: tm.color }} />
             <div className="p-4 flex flex-col gap-3">
               <div className="flex items-start gap-3">
                 <div className="flex-1 min-w-0">
                   <p className="text-lg font-bold text-white truncate">{tm.name}</p>
-                  {tm.workspace && tm.workspace !== tm.name && <p className="text-sm text-white/40 truncate">{tm.workspace}</p>}
+                  {tm.workspace && tm.workspace !== tm.name && <p className="text-[14px] text-white/55 truncate">{tm.workspace}</p>}
                   {!tm.ok && (
                     <p className="text-sm text-red-300/90 mt-1 flex items-center gap-1.5"><TriangleAlert size={14} /> {tm.error ?? 'This workspace did not answer'}</p>
                   )}
                 </div>
                 <button type="button" onClick={() => onOpenWork(tm.id)}
                   className="h-11 px-3.5 rounded-full bg-glass-2 text-white/80 text-sm font-semibold flex items-center gap-1 active:scale-95 shrink-0">
-                  <ClipboardCheck size={16} /> {mine.length}{overdue > 0 && <span className="text-red-300"> · {overdue} late</span>}
+                  <ClipboardCheck size={16} /> {mine.length} {me ? 'mine' : 'open'}{overdue > 0 && <span className="text-red-300"> · {overdue} late</span>}
                 </button>
                 <button type="button" onClick={() => onOpenCalendar(tm.id)} aria-label="Calendar"
                   className="w-11 h-11 rounded-full bg-glass-2 text-white/70 flex items-center justify-center active:scale-95 shrink-0">
@@ -82,15 +91,15 @@ export default function TeamsView({ schemas, boards, teams, tasks, items, projec
               {/* My tasks here: the top five. */}
               {mine.length > 0 && (
                 <div className="flex flex-col gap-1">
-                  <span className="text-sm font-medium uppercase tracking-[0.14em] text-white/45">{me ? 'My tasks' : 'Open tasks'}</span>
+                  <span className="text-[13px] font-semibold uppercase tracking-widest text-white/60">{me ? 'My tasks' : 'Open tasks'}</span>
                   {mine.slice(0, 5).map(t => {
                     const due = t.due ? fmtDue(t.due) : null
                     return (
-                      <button key={t.id} type="button" onClick={() => client.navigate({ kind: 'page', id: t.id })}
-                        className="flex items-center gap-2 text-left rounded-lg px-2 py-1.5 active:bg-white/[0.07]">
+                      <button key={t.id} type="button" onClick={() => onUpdate ? setEditing(t.id) : client.navigate({ kind: 'page', id: t.id })}
+                        className="flex items-center gap-2 text-left rounded-lg px-2 min-h-[44px] active:bg-white/[0.07]">
                         <span className="w-2 h-2 rounded-full shrink-0" style={{ background: tm.color }} />
                         <span className="flex-1 min-w-0 text-[15px] text-white/85 truncate">{t.title}</span>
-                        {due && <span className={`text-sm shrink-0 ${due.overdue ? 'text-red-300' : 'text-white/40'}`}>{due.label}</span>}
+                        {due && <span className={`text-[14px] font-semibold shrink-0 tabular-nums ${due.overdue ? 'text-red-300' : 'text-white/60'}`}>{due.label}</span>}
                       </button>
                     )
                   })}
@@ -108,13 +117,13 @@ export default function TeamsView({ schemas, boards, teams, tasks, items, projec
               {/* Coming up on its calendars. */}
               {upcoming.length > 0 && (
                 <div className="flex flex-col gap-1">
-                  <span className="text-sm font-medium uppercase tracking-[0.14em] text-white/45">Coming up</span>
+                  <span className="text-[13px] font-semibold uppercase tracking-widest text-white/60">Coming up</span>
                   {upcoming.map(e => (
                     <button key={e.key} type="button" onClick={() => e.task ? onOpenWork(tm.id) : e.item && client.navigate({ kind: 'page', id: e.item.id })}
-                      className="flex items-center gap-2 text-left rounded-lg px-2 py-1.5 active:bg-white/[0.07]">
+                      className="flex items-center gap-2 text-left rounded-lg px-2 min-h-[44px] active:bg-white/[0.07]">
                       <span className="text-base leading-none">{kindGlyph(e.kind)}</span>
                       <span className="flex-1 min-w-0 text-[15px] text-white/85 truncate">{e.title}</span>
-                      <span className="text-sm text-white/40 shrink-0">{e.dateLabel} · {fmtDay(e.day)}</span>
+                      <span className="text-[14px] text-white/60 shrink-0">{e.dateLabel} · {fmtDay(e.day)}</span>
                     </button>
                   ))}
                 </div>
@@ -131,7 +140,7 @@ export default function TeamsView({ schemas, boards, teams, tasks, items, projec
               {/* Projects, where the team has a projects relation. */}
               {projectList.length > 0 && (
                 <div className="flex flex-col gap-1">
-                  <span className="text-sm font-medium uppercase tracking-[0.14em] text-white/45">Projects</span>
+                  <span className="text-[13px] font-semibold uppercase tracking-widest text-white/60">Projects</span>
                   <div className="flex gap-1.5 flex-wrap">
                     {projectList.map(({ p, n, id }) => (
                       <button key={id} type="button" onClick={() => onOpenWork(tm.id, { project: id, scope: 'everyone' })}
@@ -145,7 +154,7 @@ export default function TeamsView({ schemas, boards, teams, tasks, items, projec
 
               {/* Boards. */}
               <div className="flex flex-col gap-1">
-                <span className="text-sm font-medium uppercase tracking-[0.14em] text-white/45">Boards</span>
+                <span className="text-[13px] font-semibold uppercase tracking-widest text-white/60">Boards</span>
                 {own.length === 0 && <p className="text-sm text-white/35">No boards yet — add one in Settings → Notion.</p>}
                 {own.map(b => (
                   <button key={b.id} type="button" onClick={() => client.navigate({ kind: 'database', id: b.id })}
@@ -166,6 +175,22 @@ export default function TeamsView({ schemas, boards, teams, tasks, items, projec
           </div>
         )
       })}
+      </div>
+      {editing && (() => {
+        const task = tasks.find(t => t.id === editing)
+        const sch = task ? schemas[task.dbId] : null
+        if (!task || !sch || !onUpdate) return null
+        const b = boards.find(x => x.id === task.dbId)
+        const tm = b?.conn ? teams.find(t => t.id === b.conn!.id) : null
+        return (
+          <TaskSheet task={task} schema={sch} projects={projects} sourceTitle={b?.title ?? null}
+            team={tm ? { name: tm.name, color: tm.color } : null} me={me}
+            onUpdate={fields => onUpdate(task.id, fields)}
+            onArchive={onArchive ? () => onArchive(task.id) : undefined}
+            onOpenPage={() => { setEditing(null); client.navigate({ kind: 'page', id: task.id }) }}
+            onClose={() => setEditing(null)} />
+        )
+      })()}
     </div>
   )
 }

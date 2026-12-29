@@ -28,6 +28,7 @@
 //   OLLAMA_WEB_SEARCH_URL   override the web-search endpoint
 //                           (default: https://ollama.com/api/web_search)
 
+import { chosenModel } from '../model-choices'
 import { Router, type Request, type Response } from 'express'
 import { DASHBOARD_TOOLS, MUTATING_TOOLS, TOOL_SLICE, runDashboardTool } from './dashboard-tools'
 import { BROWSE_TOOLS, runBrowseTool, type DisplayPayload } from './browse'
@@ -35,6 +36,9 @@ import { GUIDE_VIEW_TOOLS, GUIDE_VIEW_MUTATING, runGuideViewTool } from './guide
 import { IMAGE_TOOLS, imagePromptGuidance, runImageTool } from './image-tools'
 import { PLEX_TOOLS, runPlexTool } from './plex-tools'
 import { APP_STORE_TOOLS, runAppStoreTool } from './app-store-tools'
+import { CLAUDE_TOOLS, runClaudeTool } from './claude-tools'
+import { NUDGE_TOOLS, runNudgeTool } from './nudge-tools'
+import { nudgesForPrompt } from '../nudges'
 import { addMemory, formatForPrompt as formatMemoryForPrompt } from '../memory'
 import { presenceForPrompt } from '../presence'
 import {
@@ -42,7 +46,8 @@ import {
   type SessionTurn,
 } from '../session'
 import { getSelectedProfile, type AssistantProfile } from '../config/assistant'
-import { aiBoxDown, boxUrl, boxUrlSettled } from '../ai-box'
+import { aiBoxDown, boxNameFor, boxUrl, boxUrlSettled } from '../ai-box'
+import { noteUse, placeOf } from '../ai-usage'
 import { ollamaUrlFor, ollamaUrlSettled } from '../ai-devices'
 import { imagesEnabled } from '../image'
 import { readOverrides, fillTemplate } from '../prompt-overrides'
@@ -62,9 +67,15 @@ const OLLAMA_API_KEY = process.env['OLLAMA_API_KEY'] ?? ''
 // same model family with no limit at all, so a 429 or a 5xx from the primary
 // is retried there — same messages, same tools — and the log says so.
 //   OLLAMA_FALLBACK_URL=http://<gpu-box>:11434
-//   OLLAMA_FALLBACK_MODEL=qwen3:8b
+//   OLLAMA_FALLBACK_MODEL=qwen3.5:9b   (picked the right tool 35/36 times where qwen3:8b got 30/36, 2026-11-17)
 const OLLAMA_FALLBACK_URL   = process.env['OLLAMA_FALLBACK_URL']   ?? ''
 const OLLAMA_FALLBACK_MODEL = process.env['OLLAMA_FALLBACK_MODEL'] ?? process.env['OLLAMA_MODEL'] ?? ''
+// The model chosen for the conversation in Settings → Prompts, else OLLAMA_MODEL.
+// Read per request (model-choices.ts) so a pick reaches the next turn.
+function chatModel(): string { return chosenModel('chat') || OLLAMA_MODEL }
+/** The end-of-conversation note: its own pick, else whatever holds the conversation. */
+export function summaryModel(): string { return chosenModel('summary') || chatModel() }
+export { chatModel }
 const TIMEOUT_MS     = Number(process.env['OLLAMA_TIMEOUT_MS'] ?? 30_000)
 
 // ── Thinking mode ─────────────────────────────────────────────────────────
@@ -124,8 +135,8 @@ const ASSISTANT_CORE = (
   "BODY LANGUAGE: you have an animated on-screen body and face. You may embed hidden stage cues in square brackets, " +
   "placed at the exact point in the sentence where the action should happen \u2014 they are invisible and silent, the system " +
   "strips them before display and speech and performs them instead. " +
-  "Gestures: [wave] [nod] [shake] [bow] [cheer] [think] [jump] [peace] [pose] [show] [shoot]. " +
-  "Faces: [happy] [excited] [shy] [wink] [sad] [angry] [surprised] [calm] [shocked]. " +
+  "Gestures: [wave] [nod] [shake] [bow] [cheer] [think] [jump] [peace] [pose] [show] [shoot] [leek]. " +
+  "Faces: [happy] [excited] [shy] [wink] [sad] [angry] [surprised] [calm] [shocked] [love] [smug] [dizzy]. " +
   "Use 0-2 cues per reply, only where they feel natural \u2014 a [wave] on a greeting, a [think] before a tricky answer, " +
   "a [cheer] for good news. Only these exact words in brackets; never invent new ones, never mention the cues aloud. " +
   "Never put a TOOL NAME in brackets, braces or code: that is not a tool call, it does nothing at all — " +
@@ -321,6 +332,7 @@ export function assistantSystemPrompt(): string {
   const memoryBlock = formatMemoryForPrompt()
   return buildSystemPrompt(getSelectedProfile())
     + presenceForPrompt()
+    + nudgesForPrompt()
     + (memoryBlock ? `\n${memoryBlock}` : '')
 }
 
@@ -549,7 +561,7 @@ const TURN_CONTROL_TOOLS = [
 // a picture machine is configured — unlike TTS there is no fallback renderer, so
 // a model that can see the tool would promise a picture no configured box can
 // draw. Per request, because that machine can be picked in Settings after boot.
-const STATIC_TOOLS = [...DASHBOARD_TOOLS, ...BROWSE_TOOLS, ...GUIDE_VIEW_TOOLS, ...PLEX_TOOLS, ...APP_STORE_TOOLS, ...TURN_CONTROL_TOOLS, ...WEB_TOOLS]
+const STATIC_TOOLS = [...DASHBOARD_TOOLS, ...BROWSE_TOOLS, ...GUIDE_VIEW_TOOLS, ...PLEX_TOOLS, ...APP_STORE_TOOLS, ...CLAUDE_TOOLS, ...NUDGE_TOOLS, ...TURN_CONTROL_TOOLS, ...WEB_TOOLS]
 function toolsNow(): (typeof STATIC_TOOLS[number] | typeof IMAGE_TOOLS[number])[] {
   return imagesEnabled() ? [...STATIC_TOOLS, ...IMAGE_TOOLS] : STATIC_TOOLS
 }
@@ -627,6 +639,10 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
   }
   const appStore = runAppStoreTool(name, args)
   if (appStore !== null) return appStore
+  const claude = await runClaudeTool(name, args)
+  if (claude !== null) return claude
+  const nudge = runNudgeTool(name, args)
+  if (nudge !== null) return nudge
   const dashboard = await runDashboardTool(name, args)
   if (dashboard !== null) return dashboard
   return `Unknown tool: ${name}`
@@ -723,7 +739,7 @@ async function endConversation(history: ChatMessage[], finalReply: string): Prom
       // Same thinking caveat as callOllama — a reasoning model would return an
       // empty summary here too, silently costing every session its memory note.
       body: JSON.stringify({
-        model: OLLAMA_MODEL,
+        model: summaryModel(),
         stream: false,
         messages: summarizerMessages,
         ...(OLLAMA_THINK !== null ? { think: OLLAMA_THINK } : {}),
@@ -732,6 +748,7 @@ async function endConversation(history: ChatMessage[], finalReply: string): Prom
         options: { num_ctx: NUM_CTX },
       }),
     }).finally(() => clearTimeout(timer))
+    noteUse('summary', { model: summaryModel(), backup: false, ok: res.ok, where: placeOf(ollamaUrlFor('chat'), boxNameFor) })
     if (!res.ok) {
       console.warn('[memory:auto] summarizer upstream', res.status)
       return
@@ -763,20 +780,33 @@ interface OllamaResponse {
   detail?: string
 }
 
+/** For the "which model does what" table: the chat model, its backup and where each runs. */
+export function chatModels(): { model: string; url: string; backup: string; backupUrl: string } {
+  const canFallBack = !!(OLLAMA_FALLBACK_URL && OLLAMA_FALLBACK_MODEL
+    && (OLLAMA_FALLBACK_URL !== OLLAMA_URL || OLLAMA_FALLBACK_MODEL !== chatModel()))
+  return {
+    model: chatModel(), url: ollamaUrlFor('chat'),
+    backup: canFallBack ? OLLAMA_FALLBACK_MODEL : '', backupUrl: canFallBack ? boxUrl(OLLAMA_FALLBACK_URL) : '',
+  }
+}
+
 /** Which backend answered the last request — for the log line. */
 let answeredBy = ''
 
 async function callOllama(messages: ChatMessage[]): Promise<OllamaResponse> {
-  const first = await callOllamaAt(await ollamaUrlSettled('chat'), OLLAMA_MODEL, messages)
+  const first = await callOllamaAt(await ollamaUrlSettled('chat'), chatModel(), messages)
   answeredBy = ''
   const canFallBack = OLLAMA_FALLBACK_URL && OLLAMA_FALLBACK_MODEL
-    && (OLLAMA_FALLBACK_URL !== OLLAMA_URL || OLLAMA_FALLBACK_MODEL !== OLLAMA_MODEL)
+    && (OLLAMA_FALLBACK_URL !== OLLAMA_URL || OLLAMA_FALLBACK_MODEL !== chatModel())
     // Its GPU box switched off (Settings → AI box): nothing to wait 120 s for.
     && !aiBoxDown(OLLAMA_FALLBACK_URL)
-  // 429 is a quota, 5xx is the service; a network failure comes back as 0.
-  // 4xx other than 429 is our request being wrong, which the fallback would
-  // get wrong too.
-  if (first.status === 200 || !canFallBack || (first.status !== 429 && first.status !== 0 && first.status < 500)) {
+  // 429 is a quota, 401/402/403 a key or a bill (Ollama's cloud answers 402
+  // when the account is out of credit), 5xx is the service; a network failure
+  // comes back as 0. Any other 4xx is our request being wrong, which the
+  // fallback would get wrong too.
+  const chatPlace = placeOf(ollamaUrlFor('chat'), boxNameFor)
+  if (first.status === 200 || !canFallBack || (![0, 401, 402, 403, 429].includes(first.status) && first.status < 500)) {
+    noteUse('chat', { model: chatModel(), backup: false, ok: first.status === 200, where: chatPlace, ...(first.status === 200 ? {} : { why: `answered ${first.status || 'nothing'}` }) })
     return first
   }
   console.warn(
@@ -793,6 +823,11 @@ async function callOllama(messages: ChatMessage[]): Promise<OllamaResponse> {
     console.warn(`[chat] the fallback ${OLLAMA_FALLBACK_MODEL} at ${boxUrl(OLLAMA_FALLBACK_URL)} answered ${second.status || 'nothing'}${second.detail ? ` (${second.detail.slice(0, 160).replace(/\s+/g, ' ')})` : ''} — nothing left to try`)
   }
   if (second.status === 200) answeredBy = `${OLLAMA_FALLBACK_MODEL} (fallback)`
+  noteUse('chat', {
+    model: second.status === 200 ? OLLAMA_FALLBACK_MODEL : chatModel(), backup: second.status === 200, ok: second.status === 200,
+    wanted: chatModel(), why: `${chatModel()} answered ${first.status || 'nothing'}${first.detail ? ` (${first.detail.slice(0, 100).replace(/\s+/g, ' ')})` : ''}`,
+    where: placeOf(second.status === 200 ? OLLAMA_FALLBACK_URL : ollamaUrlFor('chat'), boxNameFor),
+  })
   return second.status === 200 ? second : first
 }
 
@@ -917,7 +952,7 @@ router.post('/', async (req: Request, res: Response) => {
   // Whether they are at the desk right now, from the sensor on the Pi — one
   // line, per request, since it changes between one question and the next.
   const systemContent =
-    basePrompt + presenceForPrompt() + (memoryBlock ? `\n${memoryBlock}` : '') + (carry ? `\n${carry.note}` : '')
+    basePrompt + presenceForPrompt() + nudgesForPrompt() + (memoryBlock ? `\n${memoryBlock}` : '') + (carry ? `\n${carry.note}` : '')
   const messages: ChatMessage[] = [
     { role: 'system', content: systemContent },
     ...(carry?.turns ?? []),
@@ -926,7 +961,7 @@ router.post('/', async (req: Request, res: Response) => {
 
   const preview = last.content.slice(0, 80)
   console.log(
-    `[chat] → ${ollamaUrlFor('chat')} model=${OLLAMA_MODEL} as=${profile.id} turns=${history.length} ` +
+    `[chat] → ${ollamaUrlFor('chat')} model=${chatModel()} as=${profile.id} turns=${history.length} ` +
     `carry=${carry ? (carry.turns.length > 0 ? `${carry.turns.length}turns` : 'recap') : 'none'} ` +
     `tools=dashboard${WEB_SEARCH_ENABLED ? '+web' : ''} think=${JSON.stringify(OLLAMA_THINK)} ` +
     `prompt=\"${preview}${last.content.length > 80 ? '\u2026' : ''}\"`,
@@ -978,12 +1013,12 @@ router.post('/', async (req: Request, res: Response) => {
     // "Renaming it now!", "Got it, your colour is teal", "Let me check the weather"
     // and "The screen is now clear" without calling anything, for thirteen of
     // forty-two tools in a row, and the nudge only fired on search words.
-    String.raw`|rename|remove|delete|star|unstar|pin|unpin|mark|remember|forget|clear|close|set (a |an |the )?(timer|alarm)|cancel|switch|read (me )?(the |my )?|tell me|what(s| is| are)? (the |my )?(time|weather|forecast|temperature|air|calendar|timers?|alarms?|downloads?|requests?)|how (hot|warm|cold)|check|what do you (remember|know)|add)\b`,
+    String.raw`|rename|remove|delete|star|unstar|pin|unpin|mark|remember|forget|clear|close|set (a |an |the )?(timer|alarm)|cancel|switch|read (me )?(the |my )?|tell me|what(s| is| are)? (the |my )?(time|weather|forecast|temperature|air|calendar|timers?|alarms?|downloads?|requests?)|how (hot|warm|cold)|check|what do you (remember|know)|add|ask claude|tell claude|have claude|send (it |that |a prompt )?to claude)\b`,
     'i',
   ).test(last.content)
   // And the reply itself: a model that narrates an action it did not perform.
   const claimsAction = (text: string) =>
-    /\b(let me (check|look|see)|i'?ll (check|look|get|find|do that)|checking|looking (that )?up|got it[!.]|renaming|removing|deleting|forgetting|remembering|marking|starring|pinning|setting|cancel(l)?ing|clearing|switching|is now (clear|set|on|off|done)|all set|is all set|noted[!.])\b/i
+    /\b(let me (check|look|see)|i'?ll (check|look|get|find|do that)|checking|looking (that )?up|got it[!.]|renaming|removing|deleting|forgetting|remembering|marking|starring|pinning|setting|cancel(l)?ing|clearing|switching|sent (it |that )?to claude|sending (it |that )?to claude|is now (clear|set|on|off|done)|all set|is all set|noted[!.])\b/i
       .test(text)
   /**
    * Stronger than wantsAction: the user asked for something to be ON THE
@@ -1067,7 +1102,7 @@ router.post('/', async (req: Request, res: Response) => {
           } else {
             console.warn(
               `[chat] upstream returned an EMPTY final message on round ${round + 1} — ` +
-              `no content, no thinking, no tool calls. Model=${OLLAMA_MODEL}, ` +
+              `no content, no thinking, no tool calls. Model=${chatModel()}, ` +
               `system prompt ${messages[0]?.content.length ?? 0} chars. ` +
               `raw=${JSON.stringify(msg ?? resp.response ?? null).slice(0, 400)}`,
             )
@@ -1102,7 +1137,7 @@ router.post('/', async (req: Request, res: Response) => {
                 : `Putting that on screen now.`
               console.log(`[chat] ← reply="${reply.slice(0, 80)}" (server-side ${fallback.tool}) keepListening=${keepListening}`)
               if (!keepListening) void endConversation(messages, reply)
-              return res.json({ reply, model: OLLAMA_MODEL, changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
+              return res.json({ reply, model: chatModel(), changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
             }
           }
         }
@@ -1120,7 +1155,7 @@ router.post('/', async (req: Request, res: Response) => {
               const reply = out.slice(0, 200)
               console.log(`[chat] ← reply="${reply.slice(0, 80)}" (server-side ${mem.tool}) keepListening=${keepListening}`)
               if (!keepListening) void endConversation(messages, reply)
-              return res.json({ reply, model: OLLAMA_MODEL, changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
+              return res.json({ reply, model: chatModel(), changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
             }
           }
         }
@@ -1165,14 +1200,14 @@ router.post('/', async (req: Request, res: Response) => {
         // kick off a background summary. Fire-and-forget so the user gets their
         // reply without waiting on either.
         if (!keepListening) void endConversation(messages, reply)
-        return res.json({ reply, model: OLLAMA_MODEL, changed: [...changed], keepListening, display, tools: toolsCalled, ...(endSilently ? { silent: true } : {}), ...(answeredBy ? { by: answeredBy } : {}) })
+        return res.json({ reply, model: chatModel(), changed: [...changed], keepListening, display, tools: toolsCalled, ...(endSilently ? { silent: true } : {}), ...(answeredBy ? { by: answeredBy } : {}) })
       }
 
       // Cap reached — bail with whatever text we have so the user hears something.
       if (round === MAX_TOOL_ROUNDS) {
         console.warn(`[chat] tool-call cap reached (${MAX_TOOL_ROUNDS}) — returning fallback`)
         const reply = text || "I tried to look that up but couldn't finish in time."
-        return res.json({ reply, model: OLLAMA_MODEL, changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
+        return res.json({ reply, model: chatModel(), changed: [...changed], keepListening, display, tools: toolsCalled, ...(answeredBy ? { by: answeredBy } : {}) })
       }
 
       // Execute each tool call and append the results back into the conversation.

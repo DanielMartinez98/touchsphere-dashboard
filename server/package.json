@@ -10,7 +10,15 @@
     "research": "ts-node --transpile-only scripts/research-dry-run.ts",
     "test:local-ai": "ts-node --transpile-only scripts/local-ai-test.ts",
     "test:prompt-options": "ts-node --transpile-only scripts/prompt-options-test.ts",
-    "test:apps": "ts-node --transpile-only scripts/app-report-test.ts"
+    "test:apps": "ts-node --transpile-only scripts/app-report-test.ts",
+    "test:animate": "ts-node --transpile-only scripts/animate-settings-test.ts",
+    "test:agents": "ts-node --transpile-only scripts/agents-test.ts",
+    "test:llama": "ts-node --transpile-only scripts/llama-backend-test.ts",
+    "test:deploy": "ts-node --transpile-only scripts/deploy-test.ts",
+    "test:draw-styles": "ts-node --transpile-only scripts/draw-styles-test.ts",
+    "test:compare": "ts-node --transpile-only scripts/compare-test.ts",
+    "test:model-choices": "ts-node --transpile-only scripts/model-choices-test.ts",
+    "test:nudges": "ts-node --transpile-only scripts/nudges-test.ts"
   },
   "keywords": [],
   "author": "",

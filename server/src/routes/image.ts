@@ -23,6 +23,8 @@ import {
   holdModes,
   safeTagsOn,
   inpaintPatchOn,
+  styleRebalances,
+  rebalanceAvailable,
   setInpaintPatchOn,
   fidelitySettings,
   setFidelity,
@@ -58,6 +60,7 @@ import {
   styleLabel,
   stylePromptGuide,
   styleImproverGuide,
+  stylePromptLength,
   styleImproverGuideDefault,
   styleOptimizations,
   styleNegativeFor,
@@ -66,9 +69,10 @@ import {
   styleNegativePrefixFor,
   supersededCheckpoints,
   WORKFLOW_PREFIX,
-  clearImages, styleUpscales, styleAnimates,
+  clearImages, styleUpscales, styleAnimates, animDefaults, samplerChoices,
 } from '../image'
 import { cancelPlan, createPlan, getPlan, runPlan } from '../image-plan'
+import { addStyles, createBoard, deleteBoard, estimateBoard, getBoard, listBoards, pick, renameBoard, resumeBoard, setRevealed, stopBoard } from '../image-compare'
 import { findAndFetch } from '../image-web'
 import { readStructure, writeStructure, DEFAULT_STRUCTURE } from '../image-structure'
 import {
@@ -99,6 +103,7 @@ import {
   MULTIPLE_CHOICES,
   paramsFor,
   setParamsFor,
+  REBALANCE_PRESETS,
 } from '../image-params'
 
 const router = Router()
@@ -268,7 +273,7 @@ router.post('/model', async (req: Request, res: Response) => {
   res.json({ ok: true, selected: model })
 })
 
-// POST /api/image/quality  { quality: 'draft' | 'standard' | 'high' }
+// POST /api/image/quality  { quality: 'draft' | 'standard' | 'high' | 'best' }
 //
 // Sampling steps only — see QUALITY_STEPS. Shared with the assistant for the
 // same reason the style is: it's a preference about how pictures get drawn on
@@ -349,7 +354,18 @@ router.get('/params', async (req: Request, res: Response) => {
     // panel so "Auto" names a file instead of being a shrug.
     autoLora: pickLora(loras, []),
     inpaintPatch,
+    // Krea 2's prompt rebalance: null for any other style (the control is then
+    // not shown), else whether the box has the node and the named profiles.
+    rebalance: styleRebalances(style)
+      ? { installed: imagesEnabled() ? await rebalanceAvailable() : false, presets: REBALANCE_PRESETS }
+      : null,
     choices: { megapixels: MEGAPIXEL_CHOICES, multipleOf: MULTIPLE_CHOICES },
+    // An animating style's sampling knobs: what Auto means for each, and the
+    // sampler and scheduler names this ComfyUI accepts (empty when it cannot
+    // be asked, and the sheet then offers the defaults only).
+    ...(styleAnimates(style)
+      ? { anim: { defaults: animDefaults(style), ...(imagesEnabled() ? await samplerChoices() : { samplers: [], schedulers: [] }) } }
+      : {}),
     quality: selectedQuality(),
     qualitySteps: QUALITY_STEPS[selectedQuality()] ?? 0,
   })
@@ -426,6 +442,119 @@ router.post('/plan/:id/cancel', (req: Request, res: Response) => {
   const plan = cancelPlan(String(req.params['id'] ?? ''))
   if (!plan) { res.status(404).json({ error: 'no such plan' }); return }
   res.json(plan)
+})
+
+// ── Model comparisons (image-compare.ts) ──
+//
+// GET  /compare                    every board, newest first
+// POST /compare/estimate           { styles, pictures, improve } → { ms } before anything is queued
+// POST /compare                    { prompts[], styles[], seeds, width, height, orientation, improve, promptOption, blind, name }
+//                                  kind 'video' + source (a gallery id) + seconds: animators on one picture
+// GET  /compare/:id
+// POST /compare/:id/pick           { row, style|null }
+// POST /compare/:id/reveal         { revealed }
+// POST /compare/:id/stop | /resume
+// POST /compare/:id/styles         { styles[] } — add columns to a board that exists
+// POST /compare/:id/name           { name }
+// DELETE /compare/:id              ?keep=1 keeps the pictures in the gallery's test pile
+const strList = (v: unknown, max = 64): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, max) : []
+
+router.get('/compare', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json({ boards: listBoards() })
+})
+
+router.post('/compare/estimate', (req: Request, res: Response) => {
+  const body = req.body as Record<string, unknown> | undefined
+  const styles = strList(body?.['styles'])
+  const pictures = typeof body?.['pictures'] === 'number' ? Math.max(1, Math.min(64, body['pictures'])) : 1
+  res.json({ ms: estimateBoard(styles, pictures, body?.['improve'] !== false) })
+})
+
+router.post('/compare', async (req: Request, res: Response) => {
+  if (!imagesEnabled()) { res.status(503).json({ error: 'no image server is configured (Settings → AI devices, or COMFYUI_URL)' }); return }
+  const body = req.body as Record<string, unknown> | undefined
+  const num = (k: string) => typeof body?.[k] === 'number' && Number.isFinite(body[k]) ? body[k] as number : undefined
+  const o = body?.['orientation']
+  try {
+    const b = await createBoard({
+      ...(body?.['kind'] === 'video' ? { kind: 'video' as const } : {}),
+      ...(typeof body?.['source'] === 'string' && /^[a-f0-9]{32}$/.test(body['source']) ? { source: body['source'] } : {}),
+      ...(num('seconds') !== undefined ? { seconds: num('seconds')! } : {}),
+      prompts: strList(body?.['prompts'], 6),
+      styles: strList(body?.['styles']),
+      seeds: num('seeds') ?? 1,
+      ...(o === 'portrait' || o === 'landscape' || o === 'square' ? { orientation: o } : {}),
+      ...(num('width') !== undefined ? { width: num('width')! } : {}),
+      ...(num('height') !== undefined ? { height: num('height')! } : {}),
+      improve: body?.['improve'] !== false,
+      ...(typeof body?.['promptOption'] === 'string' && /^(original|opt-[a-f0-9]{6})$/.test(body['promptOption']) ? { promptOption: body['promptOption'] } : {}),
+      blind: body?.['blind'] === true,
+      ...(typeof body?.['name'] === 'string' ? { name: body['name'] } : {}),
+    })
+    res.status(202).json(b)
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
+router.get('/compare/:id', (req: Request, res: Response) => {
+  const b = getBoard(String(req.params['id'] ?? ''))
+  if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.setHeader('Cache-Control', 'no-store')
+  res.json(b)
+})
+
+router.post('/compare/:id/pick', (req: Request, res: Response) => {
+  const body = req.body as Record<string, unknown> | undefined
+  try {
+    const b = pick(String(req.params['id'] ?? ''), Number(body?.['row']), typeof body?.['style'] === 'string' ? body['style'] : null)
+    if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+    res.json(b)
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
+router.post('/compare/:id/reveal', (req: Request, res: Response) => {
+  const b = setRevealed(String(req.params['id'] ?? ''), (req.body as { revealed?: unknown } | undefined)?.revealed !== false)
+  if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.json(b)
+})
+
+router.post('/compare/:id/stop', (req: Request, res: Response) => {
+  const b = stopBoard(String(req.params['id'] ?? ''))
+  if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.json(b)
+})
+
+router.post('/compare/:id/resume', (req: Request, res: Response) => {
+  if (!imagesEnabled()) { res.status(503).json({ error: 'no image server is configured' }); return }
+  const b = resumeBoard(String(req.params['id'] ?? ''))
+  if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.json(b)
+})
+
+router.post('/compare/:id/styles', async (req: Request, res: Response) => {
+  try {
+    const b = await addStyles(String(req.params['id'] ?? ''), strList((req.body as Record<string, unknown> | undefined)?.['styles']))
+    res.json(b)
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
+router.post('/compare/:id/name', (req: Request, res: Response) => {
+  const name = (req.body as { name?: unknown } | undefined)?.name
+  const b = renameBoard(String(req.params['id'] ?? ''), typeof name === 'string' ? name : '')
+  if (!b) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.json(b)
+})
+
+router.delete('/compare/:id', (req: Request, res: Response) => {
+  if (!deleteBoard(String(req.params['id'] ?? ''), req.query['keep'] !== '1')) { res.status(404).json({ error: 'no such comparison' }); return }
+  res.json({ ok: true })
 })
 
 router.get('/queue', (_req: Request, res: Response) => {
@@ -578,6 +707,7 @@ function prompterView() {
       label:    styleLabel(style),
       guidance: stylePromptGuide(style),
       bestPractices: styleImproverGuide(style),
+      length:   stylePromptLength(style),
     }),
     // The look-at-the-picture half of a redraw: its template, the default
     // for "reset", what it expands to for this style, the fixed user turn it
@@ -769,6 +899,7 @@ router.post('/prompter', (req: Request, res: Response) => {
   const patch: {
     enabled?: boolean; template?: string; model?: string
     visionTemplate?: string; editTemplate?: string; editModel?: string; retryBelow?: number; rewordFreely?: boolean; thinkLong?: boolean
+    preEnabled?: boolean; preTemplate?: string; preModel?: string
   } = {}
   if (typeof body?.['enabled']  === 'boolean') patch.enabled  = body['enabled']
   if (typeof body?.['template'] === 'string')  patch.template = body['template']
@@ -779,6 +910,9 @@ router.post('/prompter', (req: Request, res: Response) => {
   if (typeof body?.['retryBelow']   === 'number') patch.retryBelow   = body['retryBelow']
   if (typeof body?.['rewordFreely'] === 'boolean') patch.rewordFreely = body['rewordFreely']
   if (typeof body?.['thinkLong']    === 'boolean') patch.thinkLong    = body['thinkLong']
+  if (typeof body?.['preEnabled']   === 'boolean') patch.preEnabled   = body['preEnabled']
+  if (typeof body?.['preTemplate']  === 'string')  patch.preTemplate  = body['preTemplate']
+  if (typeof body?.['preModel']     === 'string')  patch.preModel     = body['preModel']
   const saved = writePrompter(patch)
   console.log(
     `[image] prompt improver ${saved.enabled ? 'on' : 'off'}` +
@@ -787,7 +921,8 @@ router.post('/prompter', (req: Request, res: Response) => {
     `${patch.editTemplate !== undefined ? ', edit-instruction template edited' : ''}` +
     `${patch.editModel !== undefined ? `, editModel=${saved.editModel || '(follows the vision model)'}` : ''}` +
     `${patch.retryBelow !== undefined ? `, retryBelow=${saved.retryBelow > 0 ? `${Math.round(saved.retryBelow * 100)}%` : 'never'}` : ''}` +
-    `${patch.model !== undefined ? `, model=${saved.model || '(default)'}` : ''}`,
+    `${patch.model !== undefined ? `, model=${saved.model || '(default)'}` : ''}`+
+    `${patch.preEnabled !== undefined ? `, pre-improver ${saved.preEnabled ? 'on' : 'off'}` : ''}`,
   )
   prompterChanged()
   res.json(saved)
@@ -919,7 +1054,13 @@ router.get('/', (_req: Request, res: Response) => {
       // The model conversations are tens of kilobytes a picture, and only the
       // "How it was made" view reads them (from /lineage), so the list that
       // every screen polls and the phone caches leaves them out.
-      ...(e.settings?.conversation ? { settings: { ...e.settings, conversation: undefined } } : {}),
+      // A picture drawn before `ai` was recorded still says which models wrote it.
+      ...(e.settings?.conversation ? {
+        settings: {
+          ...e.settings, conversation: undefined,
+          ai: e.settings.ai ?? e.settings.conversation.map(c => ({ purpose: c.purpose, model: c.model })),
+        },
+      } : {}),
       url: `/api/image/file/${e.file}`,
       ...(e.video ? { videoUrl: `/api/image/file/${e.video}` } : {}),
       modelLabel: styleLabel(e.settings?.style ?? e.model ?? ''),

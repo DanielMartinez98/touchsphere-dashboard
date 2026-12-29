@@ -61,7 +61,7 @@ export function AppStoreTab() {
         </span>
         <p className="text-[12px] text-white/45 leading-relaxed">
           Downloads, what each app earned from sales and from ads, and how often it was seen — read from
-          App Store Connect, AdMob and Unity Ads with keys you set up once. The numbers are in the <span className="text-white/70">Apps corner</span> while
+          App Store Connect, AdMob, Unity Ads, Apple Ads and Meta Ads with keys you set up once. The numbers are in the <span className="text-white/70">Apps corner</span> while
           the screen is set to work (and the Apps tab on the phone), and the assistant answers “how are
           my apps doing”. This tab holds the keys and the list of apps.
         </p>
