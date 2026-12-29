@@ -134,6 +134,12 @@ const PHYSICS_MAX_STEPS = 3
  *  slower still, and drawing fewer pixels bought nothing. The hair swings a
  *  little looser at one step; it no longer costs the frame rate. */
 const LIGHT_PHYSICS_MAX_STEPS = 1
+/** The slow-GPU self-test (see `probe` in the frame loop). Raise the version
+ *  to have every slow screen run it once more. */
+const PROBE_KEY = 'ts_avatar_probe'
+const PROBE_VERSION = '1'
+const PROBE_AFTER_S = 20
+const PROBE_STEP_S = 4
 /** An authored clip is fully handed back to the procedural pose by its last frame. */
 const CLIP_FADE_OUT_S = 0.35
 
@@ -841,11 +847,94 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       setLightStep(lightScale.step + 1, false, `${fps} fps was under ${LIGHT_SCALE_BELOW_FPS}`)
     }
 
+    // Light only, once per device: when the rate stays under the line with the
+    // script taking a few ms of the frame, the kiosk times the same scene with
+    // one thing taken away at a time and logs the rates. Its console cannot be
+    // read and nothing can be attached to its GPU, so this is the only way to
+    // learn whether the mesh, the frosted cards over the canvas or the frame
+    // pacing is the slow side. About a minute, then everything is put back.
+    type ProbeStep = { name: string; on: () => void; off: () => void }
+    const probe = { steps: [] as ProbeStep[], at: -1, window: 0, sum: 0, results: [] as string[], uncapped: false, skipDraw: false, armed: 0 }
+    let probeStyle: HTMLStyleElement | null = null
+    const probeUndo: Array<() => void> = []
+    const probeDone = () => { try { return localStorage.getItem(PROBE_KEY) === PROBE_VERSION } catch { return true } }
+    const buildProbe = (): ProbeStep[] => {
+      const noop = () => {}
+      const blurOff = () => {
+        probeStyle = document.createElement('style')
+        probeStyle.textContent = '*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}'
+        document.head.appendChild(probeStyle)
+      }
+      const blurOn = () => { probeStyle?.remove(); probeStyle = null }
+      const model = vrm?.scene
+      const meshes: THREE.Mesh[] = []
+      model?.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.visible) meshes.push(m) })
+      const morphed = meshes.filter(m => Object.keys(m.geometry.morphAttributes).length > 0)
+      const kept = new Map<THREE.Mesh, THREE.BufferGeometry['morphAttributes']>()
+      const steps: ProbeStep[] = [
+        { name: 'as now', on: noop, off: noop },
+        { name: 'no 30 fps cap', on: () => { probe.uncapped = true }, off: noop },
+        { name: 'no frosted glass', on: blurOff, off: blurOn },
+        { name: 'no face shapes', on: () => { for (const m of morphed) { kept.set(m, m.geometry.morphAttributes); m.geometry.morphAttributes = {} } },
+          off: () => { for (const [m, a] of kept) m.geometry.morphAttributes = a; kept.clear() } },
+        { name: 'model hidden', on: () => { if (model) model.visible = false }, off: () => { if (model) model.visible = true } },
+        { name: 'model hidden, no frosted glass', on: () => { if (model) model.visible = false; blurOff() }, off: () => { if (model) model.visible = true; blurOn() } },
+        { name: 'canvas hidden, nothing drawn', on: () => { probe.skipDraw = true; renderer.domElement.style.visibility = 'hidden' },
+          off: () => { probe.skipDraw = false; renderer.domElement.style.visibility = '' } },
+      ]
+      meshes.slice(0, 10).forEach((m, i) => {
+        const verts = m.geometry.getAttribute('position')?.count ?? 0
+        // The material says which part it is; this model's meshes are all "Body_N".
+        const mat = (Array.isArray(m.material) ? m.material[0] : m.material)?.name
+        const label = `${(mat || m.name || `part ${i + 1}`).slice(0, 20)} (${Math.round(verts / 1000)}k)`
+        steps.push({ name: `without ${label}`, on: () => { m.visible = false }, off: () => { m.visible = true } })
+      })
+      return steps
+    }
+    const endProbe = () => {
+      if (probe.at >= 0 && probe.at < probe.steps.length) probe.steps[probe.at].off()
+      probe.at = -1
+      probe.uncapped = false
+      probe.skipDraw = false
+    }
+    probeUndo.push(() => { endProbe(); probeStyle?.remove() })
+    /** Once a second, with that second's rate. */
+    const stepProbe = (fps: number) => {
+      if (probe.at < 0) {
+        // Arm only once the size search has ended and the rate has stayed low.
+        if (!light || !vrm || !lightScale.done || probeDone() || document.visibilityState !== 'visible') { probe.armed = 0; return }
+        probe.armed = fps < LIGHT_SCALE_BELOW_FPS ? probe.armed + 1 : 0
+        if (probe.armed < PROBE_AFTER_S) return
+        try { localStorage.setItem(PROBE_KEY, PROBE_VERSION) } catch { /* quota */ }
+        probe.steps = buildProbe()
+        probe.results = []
+        probe.at = 0
+        probe.window = probe.sum = 0
+        probe.steps[0].on()
+        clientLog('info', `avatar test: timing ${probe.steps.length} variants, about ${probe.steps.length * PROBE_STEP_S} s`)
+        return
+      }
+      // The first second of a step is the change settling.
+      if (probe.window++ > 0) probe.sum += fps
+      if (probe.window < PROBE_STEP_S) return
+      const step = probe.steps[probe.at]
+      probe.results.push(`${step.name} ${Math.round(probe.sum / (PROBE_STEP_S - 1))}`)
+      step.off()
+      probe.window = probe.sum = 0
+      probe.at++
+      if (probe.at < probe.steps.length) { probe.steps[probe.at].on(); return }
+      endProbe()
+      // Two lines: the server cuts a long one.
+      const half = Math.ceil(probe.results.length / 2)
+      clientLog('info', `avatar test 1/2 (fps, no cap after the first): ${probe.results.slice(0, half).join('; ')}`)
+      clientLog('info', `avatar test 2/2: ${probe.results.slice(half).join('; ')}`)
+    }
+
     let lastFrameAt = -Infinity
     const animate = () => {
       if (loadFailed) return
       frameId = requestAnimationFrame(animate)
-      if (light) {
+      if (light && !probe.uncapped) {
         // Skip the display's in-between frames. The margin keeps a 60 Hz
         // screen on every second frame instead of sometimes every third.
         const at = performance.now() / 1000
@@ -1141,7 +1230,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       else { rim.color.copy(rimColor); rim.intensity = RIM_BASE * rimLevel }
 
       const drawAt = performance.now()
-      renderer.render(scene, camera)
+      if (!probe.skipDraw) renderer.render(scene, camera)
 
       frames++
       const now = performance.now()
@@ -1152,9 +1241,10 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       if (now - fpsWindowStart >= 1000) {
         const fps = Math.round((frames * 1000) / (now - fpsWindowStart))
         const per = (ms: number) => Math.round((ms / Math.max(1, frames)) * 10) / 10
-        onFpsRef.current?.(fps, { script: per(cost.script), pose: per(cost.pose), hair: per(cost.hair), draw: per(cost.draw) })
+        // Not during the self-test: its rates are not hers.
+        if (probe.at < 0) onFpsRef.current?.(fps, { script: per(cost.script), pose: per(cost.pose), hair: per(cost.hair), draw: per(cost.draw) })
         cost.script = cost.pose = cost.hair = cost.draw = 0
-        if (light) tuneLightScale(fps)
+        if (light) { if (probe.at < 0) tuneLightScale(fps); stepProbe(fps) }
         frames = 0
         fpsWindowStart = now
       }
@@ -1170,6 +1260,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
 
     return () => {
       disposed = true
+      for (const undo of probeUndo) undo()
       if (import.meta.env.DEV) delete (window as unknown as Record<string, unknown>)['__avatarDebug']
       offCue()
       if (pointerRafId !== null) cancelAnimationFrame(pointerRafId)
