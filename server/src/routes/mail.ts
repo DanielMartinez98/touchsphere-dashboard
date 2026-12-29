@@ -151,7 +151,9 @@ router.get('/labels', async (req: Request, res: Response) => {
   }
 })
 
-// GET /api/mail/messages?account=&label=&q=&unread=1&limit=&pageToken=
+// GET /api/mail/messages?account=&label=&q=&unread=1&limit=&pageToken=&bodies=1
+// bodies=1 also answers every message's readable body (up to a size), so
+// opening one from that page needs no further request.
 router.get('/messages', async (req: Request, res: Response) => {
   const account = accountOf(req)
   if (!account) { res.status(409).json({ error: 'no account signed in' }); return }
@@ -169,6 +171,7 @@ router.get('/messages', async (req: Request, res: Response) => {
       ...(q ? { q } : {}),
       limit,
       ...(pageToken ? { pageToken } : {}),
+      bodies: req.query['bodies'] === '1',
     })
     res.setHeader('Cache-Control', 'no-store')
     res.json({ account, ...out })

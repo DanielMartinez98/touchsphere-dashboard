@@ -325,6 +325,63 @@ async function api<T>(email: string, pathname: string, init?: RequestInit, attem
   return res.json() as Promise<T>
 }
 
+/**
+ * Several GETs in ONE request, through Gmail's batch endpoint.
+ *
+ * A page of the list used to be a list call plus one call per row, and opening
+ * each message one more: thirty-odd round trips to Google for a tab glanced
+ * at once. Gmail takes up to 100 requests in a multipart/mixed body and
+ * answers them in one; each part still counts against the per-user quota, so
+ * the win is round trips and wall-clock time, not quota. A part that failed
+ * (a 429 on one item is possible) comes back null and is fetched on its own
+ * by the caller, with api()'s retry, so a batch is never worse than before.
+ */
+const BATCH_URL = 'https://gmail.googleapis.com/batch/gmail/v1'
+async function gmailBatch<T>(email: string, paths: string[]): Promise<(T | null)[]> {
+  const out: (T | null)[] = paths.map(() => null)
+  if (paths.length === 0) return out
+  const token = await accessToken(email)
+  const boundary = `ts_batch_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  const body = paths.map((p, i) =>
+    `--${boundary}\r\nContent-Type: application/http\r\nContent-ID: <item${i}>\r\n\r\n` +
+    `GET /gmail/v1/users/me${p}\r\n\r\n`).join('') + `--${boundary}--\r\n`
+  const res = await fetch(BATCH_URL, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': `multipart/mixed; boundary=${boundary}` },
+    body,
+  })
+  if (!res.ok) {
+    // The whole batch refused (auth, a 429 on the batch itself): leave every
+    // item null so the caller falls back to one call each.
+    await res.text().catch(() => '')
+    return out
+  }
+  const reply = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(res.headers.get('content-type') ?? '')
+  const rb = reply?.[1] ?? reply?.[2]
+  const text = await res.text()
+  if (!rb) return out
+  for (const part of text.split(`--${rb}`)) {
+    const id = /Content-ID:\s*<response-item(\d+)>/i.exec(part)
+    const status = /HTTP\/[\d.]+\s+(\d{3})/.exec(part)
+    if (!id || !status || status[1] !== '200') continue
+    // The inner response: status line, its headers, a blank line, the JSON.
+    const rest = part.slice(status.index)
+    const gap = /\r?\n\r?\n/.exec(rest)
+    const json = (gap ? rest.slice(gap.index) : rest).trim()
+    try { out[Number(id[1])] = JSON.parse(json) as T } catch { /* left null, refetched */ }
+  }
+  return out
+}
+
+/** gmailBatch in chunks Gmail is comfortable with, then one call each for what it dropped. */
+async function getMany<T>(email: string, paths: string[]): Promise<T[]> {
+  const got: (T | null)[] = []
+  for (let i = 0; i < paths.length; i += 25) {
+    got.push(...await gmailBatch<T>(email, paths.slice(i, i + 25)).catch(() => paths.slice(i, i + 25).map(() => null)))
+  }
+  return Promise.all(got.map((g, i) => g ?? api<T>(email, paths[i]!)))
+}
+
 export interface MailLabel {
   id:     string
   name:   string
@@ -418,10 +475,51 @@ function splitFrom(raw: string): { name: string; address: string } {
   return { name: raw.trim(), address: raw.trim() }
 }
 
+type RawMessage = {
+  id: string; threadId: string; snippet?: string; internalDate?: string
+  labelIds?: string[]; payload?: Part
+}
+
+const LIST_HEADERS = ['From', 'Subject', 'Date', 'List-Unsubscribe', 'Precedence']
+
+function toSummary(email: string, m: RawMessage): MailSummary {
+  const headers = m.payload?.headers
+  const from = splitFrom(header(headers, 'from'))
+  const subject = header(headers, 'subject') || '(no subject)'
+  const listy = !!header(headers, 'list-unsubscribe')
+    || /\b(bulk|list)\b/i.test(header(headers, 'precedence'))
+  const labels = m.labelIds ?? []
+  return {
+    id: m.id,
+    threadId: m.threadId,
+    account: email,
+    from: from.address,
+    fromName: from.name,
+    subject,
+    snippet: (m.snippet ?? '').slice(0, 300),
+    date: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : '',
+    unread: labels.includes('UNREAD'),
+    starred: labels.includes('STARRED'),
+    labels,
+    // Promotions is bulk by definition; elsewhere a list header AND a
+    // sales-pitch subject, so a bank's newsletter-shaped statement notice
+    // (list header, plain subject) stays in view.
+    bulk: labels.includes('CATEGORY_PROMOTIONS') || (listy && PROMO_SUBJECT.test(subject)),
+  }
+}
+
+/**
+ * Bodies ride along with the list only up to this size of HTML. Most mail in
+ * the people tabs is a few kilobytes; a newsletter can be half a megabyte, and
+ * twenty-five of those on a phone is not a list any more. A message over it is
+ * fetched when it is opened, as before.
+ */
+const LIST_BODY_MAX_HTML = 150_000
+
 export async function listMessages(
   email: string,
-  opts: { labelIds?: string[]; q?: string; limit?: number; pageToken?: string } = {},
-): Promise<{ messages: MailSummary[]; nextPageToken?: string }> {
+  opts: { labelIds?: string[]; q?: string; limit?: number; pageToken?: string; bodies?: boolean } = {},
+): Promise<{ messages: MailSummary[]; nextPageToken?: string; bodies?: Record<string, MailBody> }> {
   const qs = new URLSearchParams({ maxResults: String(Math.min(50, Math.max(1, opts.limit ?? 25))) })
   for (const id of opts.labelIds ?? []) qs.append('labelIds', id)
   if (opts.q) qs.set('q', opts.q)
@@ -430,39 +528,24 @@ export async function listMessages(
   const list = await api<{ messages?: { id: string }[]; nextPageToken?: string }>(
     email, `/messages?${qs}`)
   const ids = (list.messages ?? []).map(m => m.id)
-  // Metadata only: the list needs a sender, a subject and a date, and asking
-  // for the body of twenty-five messages to draw a list is most of a second
-  // per message for bytes nobody reads.
-  const messages = await Promise.all(ids.map(async id => {
-    const m = await api<{
-      id: string; threadId: string; snippet?: string; internalDate?: string
-      labelIds?: string[]; payload?: { headers?: { name?: string; value?: string }[] }
-    }>(email, `/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date` +
-              `&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence`)
-    const from = splitFrom(header(m.payload?.headers, 'from'))
-    const subject = header(m.payload?.headers, 'subject') || '(no subject)'
-    const listy = !!header(m.payload?.headers, 'list-unsubscribe')
-      || /\b(bulk|list)\b/i.test(header(m.payload?.headers, 'precedence'))
-    const labels = m.labelIds ?? []
-    return {
-      id: m.id,
-      threadId: m.threadId,
-      account: email,
-      from: from.address,
-      fromName: from.name,
-      subject,
-      snippet: (m.snippet ?? '').slice(0, 300),
-      date: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : '',
-      unread: labels.includes('UNREAD'),
-      starred: labels.includes('STARRED'),
-      labels,
-      // Promotions is bulk by definition; elsewhere a list header AND a
-      // sales-pitch subject, so a bank's newsletter-shaped statement notice
-      // (list header, plain subject) stays in view.
-      bulk: labels.includes('CATEGORY_PROMOTIONS') || (listy && PROMO_SUBJECT.test(subject)),
-    }
-  }))
-  return { messages, ...(list.nextPageToken ? { nextPageToken: list.nextPageToken } : {}) }
+  const next = list.nextPageToken ? { nextPageToken: list.nextPageToken } : {}
+
+  if (!opts.bodies) {
+    // Metadata only, all rows in one batched request.
+    const meta = LIST_HEADERS.map(h => `metadataHeaders=${h}`).join('&')
+    const raw = await getMany<RawMessage>(email, ids.map(id => `/messages/${id}?format=metadata&${meta}`))
+    return { messages: raw.map(m => toSummary(email, m)), ...next }
+  }
+
+  // The whole page, bodies included, in one batched request: opening a
+  // message from this page then costs Google nothing but the mark-read.
+  const raw = await getMany<RawMessage>(email, ids.map(id => `/messages/${id}?format=full`))
+  const bodies: Record<string, MailBody> = {}
+  for (const m of raw) {
+    const b = toBody(email, m)
+    if (b.html.length <= LIST_BODY_MAX_HTML) bodies[m.id] = b
+  }
+  return { messages: raw.map(m => toSummary(email, m)), ...next, bodies }
 }
 
 export interface MailAttachment {
@@ -576,11 +659,10 @@ function htmlToText(html: string): string {
 }
 
 export async function getMessage(email: string, id: string): Promise<MailBody> {
-  const m = await api<{
-    id: string; threadId: string; snippet?: string; internalDate?: string
-    labelIds?: string[]; payload?: Part
-  }>(email, `/messages/${encodeURIComponent(id)}?format=full`)
+  return toBody(email, await api<RawMessage>(email, `/messages/${encodeURIComponent(id)}?format=full`))
+}
 
+function toBody(email: string, m: RawMessage): MailBody {
   const headers = m.payload?.headers
   const from = splitFrom(header(headers, 'from'))
   const plain = findPart(m.payload, 'text/plain')
