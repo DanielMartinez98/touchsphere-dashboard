@@ -357,7 +357,9 @@ export function noteAvatarFps(v: number) {
   setAvatarFps(v)
   // The kiosk's console cannot be read, so its rate goes to the server's log
   // once, after the model has settled.
-  if (v > 0 && ++reports === 20) clientLog('info', `avatar: ${getAvatarQuality()} quality, ${v} fps, GPU "${gpuRenderer() || 'unknown'}"`)
+  // Twice: once the model has settled, and again after the light profile has
+  // had time to find its drawing size.
+  if (v > 0 && (++reports === 20 || reports === 90)) clientLog('info', `avatar: ${getAvatarQuality()} quality, ${v} fps, GPU "${gpuRenderer() || 'unknown'}"`)
   if (qualityChoice !== 'auto' || autoLight || forcedQuality() || getAvatarQuality() === 'light') return
   if (v <= 0 || document.visibilityState !== 'visible') { slowSeconds = 0; return }
   slowSeconds = v < AUTO_LIGHT_BELOW_FPS ? slowSeconds + 1 : 0
