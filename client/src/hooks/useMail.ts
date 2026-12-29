@@ -258,7 +258,11 @@ export function useMailbox(open: boolean) {
       } : b))
     }
     void loadLabels(account)
-    void loadMessages(account, label, query, unreadOnly)
+    // A flag change names its rows, and they were flipped just above, so the
+    // list (and with it every body) is only fetched again when a filter
+    // (Unread) may now leave rows out, or for a sent reply. Before, every
+    // opened message reloaded the whole list.
+    if (ev.kind !== 'flags' || !ev.ids?.length || unreadOnly) void loadMessages(account, label, query, unreadOnly)
   }, [open, account, label, query, unreadOnly, loadLabels, loadMessages])
   useServerEvent('mail', onMailEvent)
 
