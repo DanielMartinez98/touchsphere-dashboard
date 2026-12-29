@@ -695,7 +695,7 @@ router.get('/page', async (req: Request, res: Response) => {
   let title = direct?.title ?? ''
   let text  = direct?.text ?? ''
   const image = direct?.image ?? ''
-  let via: 'direct' | 'search' | 'fetch' = 'direct'
+  let via: 'direct' | 'search' | 'fetch' | 'browser' = 'direct'
   if (text.trim().length < 200) {
     // Blocked (a Cloudflare challenge, a sign-in wall) or a page that is empty
     // until JavaScript runs. Hosted search already returned this page's text if

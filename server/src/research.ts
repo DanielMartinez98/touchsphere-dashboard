@@ -80,8 +80,8 @@ export type SearchProvider = 'ollama' | 'searxng' | 'wikipedia' | 'duckduckgo'
 export interface HostedPage {
   title: string
   text:  string
-  /** Where the text came from: a search hit that carried it, or the hosted fetch. */
-  via:   'search' | 'fetch'
+  /** Where the text came from: a search hit that carried it, the hosted fetch, or the local browser. */
+  via:   'search' | 'fetch' | 'browser'
 }
 
 const HOSTED_PAGE_CAP = 60
@@ -142,6 +142,10 @@ export async function fetchPageHosted(url: string): Promise<HostedPage | null> {
   const key = pageKey(url)
   const cached = hostedPages.get(key)
   if (cached) return cached
+  // The local browser first: it runs on this box, costs nothing and goes
+  // through the same Cloudflare and JavaScript walls the hosted side does.
+  const local = await fetchViaBrowser(url)
+  if (local) return local
   if (!OLLAMA_API_KEY) return null
 
   const fetched = await fetchViaOllama(url)
@@ -159,6 +163,65 @@ export async function fetchPageHosted(url: string): Promise<HostedPage | null> {
   // honest "couldn't read it".
   const twin = hits.find(h => hostOf(h.url) === host && lastSegment(h.url) === lastSegment(url))
   return twin ? hostedPages.get(pageKey(twin.url)) ?? null : null
+}
+
+// ── The local browser (Crawl4AI) ─────────────────────────────────────────────
+//
+// What the hosted side gave that SearXNG cannot: a page's whole text when this
+// server's own fetch is refused (a Cloudflare challenge) or comes back empty
+// until JavaScript runs. Crawl4AI is a headless Chromium behind an HTTP API
+// (the `crawl4ai` compose service), so the same walls are passed on this box.
+// A dead or missing container is skipped for a few minutes rather than costing
+// every page a timeout.
+const CRAWL4AI_URL   = (process.env['CRAWL4AI_URL'] ?? '').trim().replace(/\/+$/, '')
+const CRAWL4AI_TOKEN = (process.env['CRAWL4AI_API_TOKEN'] ?? '').trim()
+const CRAWL4AI_TIMEOUT_MS = Number(process.env['CRAWL4AI_TIMEOUT_MS']) || 45_000
+let browserDownUntil = 0
+
+/** True when a local browser is configured to read pages this server's fetch cannot. */
+export const BROWSER_READER = CRAWL4AI_URL.length > 0
+
+async function fetchViaBrowser(url: string): Promise<HostedPage | null> {
+  if (!CRAWL4AI_URL || Date.now() < browserDownUntil) return null
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), CRAWL4AI_TIMEOUT_MS)
+  try {
+    const res = await fetch(`${CRAWL4AI_URL}/md`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(CRAWL4AI_TOKEN ? { authorization: `Bearer ${CRAWL4AI_TOKEN}` } : {}),
+      },
+      signal: ctrl.signal,
+      body: JSON.stringify({ url, f: 'fit' }),
+    })
+    if (res.status === 401 || res.status === 403 || res.status >= 500) {
+      console.warn(`[research] crawl4ai answered ${res.status}; not asked again for 5 minutes`)
+      browserDownUntil = Date.now() + 5 * 60_000
+      return null
+    }
+    if (!res.ok) return null
+    const json = (await res.json()) as { markdown?: unknown; success?: unknown }
+    const md = typeof json.markdown === 'string' ? json.markdown
+      : json.markdown && typeof json.markdown === 'object'
+        ? String((json.markdown as Record<string, unknown>)['fit_markdown'] ?? (json.markdown as Record<string, unknown>)['raw_markdown'] ?? '')
+        : ''
+    if (json.success === false || !md) return null
+    const title = (md.match(/^#\s+(.+)$/m)?.[1] ?? '').trim()
+    rememberHostedPage(url, title, md, 'browser')
+    const page = hostedPages.get(pageKey(url)) ?? null
+    if (page) console.log(`[research] read ${hostOf(url)} with the local browser (${page.text.length} chars)`)
+    return page
+  } catch (err) {
+    const aborted = err instanceof Error && err.name === 'AbortError'
+    if (!aborted) {
+      console.warn('[research] crawl4ai unreachable:', err instanceof Error ? err.message : err, '; not asked again for 5 minutes')
+      browserDownUntil = Date.now() + 5 * 60_000
+    }
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 async function fetchViaOllama(url: string): Promise<HostedPage | null> {
@@ -232,7 +295,9 @@ export interface Page {
 // site refuses this server (every Fandom wiki), because there is no local
 // alternative to that short of a headless browser. Only meaningful with a
 // SEARXNG_URL; without one the chain is exactly what it was.
-const LOCAL_FIRST = /^(1|true|yes|on)$/i.test((process.env['SEARCH_PREFER_LOCAL'] ?? '').trim()) && SEARXNG_URL.length > 0
+// Default ON since 2026-12-29 ("all local, no cloud"): with a SEARXNG_URL the
+// local engine answers first unless SEARCH_PREFER_LOCAL=0 says otherwise.
+const LOCAL_FIRST = !/^(0|false|no|off)$/i.test((process.env['SEARCH_PREFER_LOCAL'] ?? '').trim()) && SEARXNG_URL.length > 0
 
 /** Which provider searchWeb will try first — reported in the startup/debug logs. */
 export const SEARCH_PROVIDER: SearchProvider =
