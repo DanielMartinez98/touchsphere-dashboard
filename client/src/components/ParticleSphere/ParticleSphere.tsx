@@ -1,6 +1,8 @@
-﻿import { useEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
 import type { AppMode } from '../../hooks/useAppMode'
+import type { HouseState } from '../../hooks/useHouseState'
+import { haloTexture, heartbeat, spriteTexture } from '../houseFx'
 
 const PARTICLE_COUNT = 3000
 const SPHERE_RADIUS = 120
@@ -16,25 +18,41 @@ const LISTEN_TORUS = new THREE.Color(0x00ff88)          // green ring
 const SPEAK_TINT   = new THREE.Color(1.0, 0.65, 0.0)   // amber → speaking
 const SPEAK_TORUS  = new THREE.Color(0xf59e0b)          // amber ring
 
+// ── House state (see hooks/useHouseState.ts) ────────────────────────────────
+// Everything here is a few hundred points updated on the CPU and two extra
+// draw calls: no shader, no post-processing, no blur, so the Pi's budget is
+// the same as the sphere's own.
+const RAIN_COUNT   = 140
+const SPARK_COUNT  = 90
+const CLAUDE_TINT  = new THREE.Color(1.0, 0.48, 0.27)  // the Claude corner's #ff7a45
+const CLAUDE_TORUS = new THREE.Color(0xff7a45)
+const UNWELL_TINT  = new THREE.Color(0.55, 0.55, 0.6)  // washed-out grey-blue
+const GOLD         = new THREE.Color(1.0, 0.78, 0.25)
+const NO_HOUSE: HouseState = { rain: 0, record: false, claude: 0, unwell: false, unwellWhy: [] }
+
 interface Props {
   mode: AppMode
   voiceListening: boolean
   voiceSpeaking: boolean
   voiceVolume: number
+  /** What the house is up to: rain coming, a record app day, Claude waiting, the server unwell. */
+  house?: HouseState
 }
 
-export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, voiceVolume }: Props) {
+export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, voiceVolume, house }: Props) {
   const mountRef       = useRef<HTMLDivElement>(null)
   const modeRef        = useRef(mode)
   const voiceListenRef = useRef(voiceListening)
   const voiceSpeakRef  = useRef(voiceSpeaking)
   const voiceVolRef    = useRef(voiceVolume)
+  const houseRef       = useRef<HouseState>(house ?? NO_HOUSE)
 
   // Keep refs up-to-date without recreating the Three.js scene.
   useEffect(() => { modeRef.current       = mode           }, [mode])
   useEffect(() => { voiceListenRef.current = voiceListening }, [voiceListening])
   useEffect(() => { voiceSpeakRef.current  = voiceSpeaking  }, [voiceSpeaking])
   useEffect(() => { voiceVolRef.current    = voiceVolume    }, [voiceVolume])
+  useEffect(() => { houseRef.current       = house ?? NO_HOUSE }, [house])
 
   useEffect(() => {
     const mount = mountRef.current
@@ -128,6 +146,73 @@ export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, vo
     torus.rotation.x = Math.PI / 2
     scene.add(torus)
 
+    // ── Rain: streaks falling through the frame, in front of and behind the sphere
+    const rainPos = new Float32Array(RAIN_COUNT * 3)
+    const rainSpeed = new Float32Array(RAIN_COUNT)
+    const RAIN_TOP = 230, RAIN_BOTTOM = -230
+    for (let i = 0; i < RAIN_COUNT; i++) {
+      rainPos[i * 3]     = (Math.random() - 0.5) * 300
+      rainPos[i * 3 + 1] = RAIN_BOTTOM + Math.random() * (RAIN_TOP - RAIN_BOTTOM)
+      rainPos[i * 3 + 2] = (Math.random() - 0.5) * 160
+      rainSpeed[i] = 160 + Math.random() * 120          // units per second
+    }
+    const rainGeo = new THREE.BufferGeometry()
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3))
+    const rainTex = spriteTexture('streak')
+    const rainMat = new THREE.PointsMaterial({
+      size: 20, map: rainTex, color: 0xb8e4ff, transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
+    })
+    const rain = new THREE.Points(rainGeo, rainMat)
+    rain.visible = false
+    scene.add(rain)
+
+    // ── Sparks: gold points that leave the surface and fade, while a record stands
+    const sparkPos = new Float32Array(SPARK_COUNT * 3)
+    const sparkCol = new Float32Array(SPARK_COUNT * 3)
+    const sparkVel = new Float32Array(SPARK_COUNT * 3)
+    const sparkLife = new Float32Array(SPARK_COUNT)    // seconds left; 0 = free
+    const sparkMax  = new Float32Array(SPARK_COUNT)
+    const sparkGeo = new THREE.BufferGeometry()
+    sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3))
+    sparkGeo.setAttribute('color',    new THREE.BufferAttribute(sparkCol, 3))
+    const sparkTex = spriteTexture('dot')
+    const sparkMat = new THREE.PointsMaterial({
+      size: 13, map: sparkTex, vertexColors: true, transparent: true,
+      depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
+    })
+    const sparks = new THREE.Points(sparkGeo, sparkMat)
+    sparks.visible = false
+    scene.add(sparks)
+    let sparkDebt = 0
+    let sparksAlive = 0
+    const spawnSpark = (i: number) => {
+      const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2
+      const r = Math.sqrt(1 - u * u)
+      const nx = r * Math.cos(a), ny = u, nz = r * Math.sin(a)
+      sparkPos[i * 3] = nx * SPHERE_RADIUS; sparkPos[i * 3 + 1] = ny * SPHERE_RADIUS; sparkPos[i * 3 + 2] = nz * SPHERE_RADIUS
+      const v = 30 + Math.random() * 40
+      sparkVel[i * 3] = nx * v; sparkVel[i * 3 + 1] = ny * v + 25; sparkVel[i * 3 + 2] = nz * v
+      sparkMax[i] = sparkLife[i] = 1.4 + Math.random() * 1.4
+    }
+
+    // ── Claude halo: one soft orange disc behind the sphere that beats. The
+    // particles' blue vertex colours cannot be tinted orange (the tint is a
+    // multiplier), so the beat needs light of its own. One quad, one draw.
+    const haloTex = haloTexture()
+    const haloMat = new THREE.SpriteMaterial({ map: haloTex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })
+    const halo = new THREE.Sprite(haloMat)
+    halo.scale.set(SPHERE_RADIUS * 3.0, SPHERE_RADIUS * 3.0, 1)
+    halo.position.z = -40
+    halo.visible = false
+    scene.add(halo)
+
+    // Eased levels, so every change fades in and out rather than switching.
+    let rainLevel = 0, recordLevel = 0, claudeLevel = 0, dimLevel = 0
+    const clock = new THREE.Clock()
+    const tintGoal = new THREE.Color()
+    const torusGoal = new THREE.Color()
+
     // Mouse/touch proximity effect (throttled via requestAnimationFrame)
     let mouseX = 0
     let mouseY = 0
@@ -148,13 +233,24 @@ export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, vo
     window.addEventListener('mousemove', handlePointer)
     window.addEventListener('touchmove', handlePointer, { passive: true })
 
-    // Animation loop â€” smoothly lerps material tints when mode changes.
+    // Animation loop: smoothly lerps material tints when mode changes.
     let frameId: number
     let time = 0
     const scaleVec = new THREE.Vector3(1, 1, 1)
     const animate = () => {
       frameId = requestAnimationFrame(animate)
-      time += 0.004
+      // Seconds since the last frame, capped so a hidden tab coming back does
+      // not fire a burst of sparks or teleport the rain.
+      const dt = Math.min(clock.getDelta(), 0.1)
+      const house = houseRef.current
+      const ease = (cur: number, goal: number, perSec: number) => cur + (goal - cur) * Math.min(1, dt * perSec)
+      rainLevel   = ease(rainLevel,   house.rain,              1.2)
+      recordLevel = ease(recordLevel, house.record ? 1 : 0,    1.2)
+      claudeLevel = ease(claudeLevel, house.claude > 0 ? 1 : 0, 2.0)
+      dimLevel    = ease(dimLevel,    house.unwell ? 1 : 0,    0.25)  // a slow dim, ~10 s
+
+      // An unwell server slows the spin as well as the light.
+      time += 0.004 * (1 - 0.6 * dimLevel)
 
       const listening = voiceListenRef.current
       const speaking  = voiceSpeakRef.current
@@ -167,11 +263,13 @@ export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, vo
       torus.rotation.z  = time * 0.25 * rotSpeed
 
       // Scale: mic volume drives pulse when listening; gentle wave when speaking; idle otherwise
+      const voiceOn = listening || speaking
+      const beat = voiceOn ? 0 : heartbeat(clock.elapsedTime) * claudeLevel
       const targetScale = listening
         ? 1.0 + vol * 0.45
         : speaking
           ? 1.0 + Math.sin(time * 8) * 0.06
-          : 1.0 + Math.sin(time * 2.5) * 0.012
+          : 1.0 + Math.sin(time * 2.5) * 0.012 + beat * 0.035
       scaleVec.set(targetScale, targetScale, targetScale)
       points.scale.lerp(scaleVec, 0.14)
       torus.scale.lerp(scaleVec, 0.14)
@@ -185,8 +283,67 @@ export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, vo
       const isRest      = modeRef.current !== 'work'
       const tintTarget  = listening ? LISTEN_TINT  : speaking ? SPEAK_TINT  : (isRest ? REST_TINT  : WORK_TINT)
       const torusTarget = listening ? LISTEN_TORUS : speaking ? SPEAK_TORUS : (isRest ? REST_TORUS : WORK_TORUS)
-      material.color.lerp(tintTarget,  0.04)
-      torusMat.color.lerp(torusTarget, 0.04)
+      tintGoal.copy(tintTarget)
+      torusGoal.copy(torusTarget)
+      if (!voiceOn) {
+        // Claude waiting: the ring turns orange and the whole sphere flushes
+        // orange on each beat. Voice wins: a conversation is happening now.
+        tintGoal.lerp(CLAUDE_TINT, claudeLevel * (0.35 + 0.6 * beat))
+        torusGoal.lerp(CLAUDE_TORUS, claudeLevel)
+        tintGoal.lerp(UNWELL_TINT, dimLevel * 0.6)
+      }
+      material.color.lerp(tintGoal,  0.08)
+      torusMat.color.lerp(torusGoal, 0.08)
+      material.opacity = 1 - 0.55 * dimLevel
+      torusMat.opacity = (0.18 + 0.45 * beat) * (1 - 0.5 * dimLevel)
+
+      halo.visible = claudeLevel > 0.01 && !voiceOn
+      if (halo.visible) {
+        haloMat.opacity = claudeLevel * (0.25 + 0.75 * beat)
+        const k = SPHERE_RADIUS * (2.9 + 0.2 * beat) * points.scale.x
+        halo.scale.set(k, k, 1)
+      }
+
+      // Rain
+      rain.visible = rainLevel > 0.01
+      if (rain.visible) {
+        rainMat.opacity = 0.95 * rainLevel
+        for (let i = 0; i < RAIN_COUNT; i++) {
+          let y = rainPos[i * 3 + 1] - rainSpeed[i] * dt
+          if (y < RAIN_BOTTOM) {
+            y = RAIN_TOP
+            rainPos[i * 3] = (Math.random() - 0.5) * 300
+          }
+          rainPos[i * 3 + 1] = y
+        }
+        rainGeo.attributes.position.needsUpdate = true
+      }
+
+      // Sparks: spawn while a record stands, let the live ones finish after.
+      sparkDebt += dt * 55 * recordLevel
+      sparksAlive = 0
+      for (let i = 0; i < SPARK_COUNT; i++) {
+        if (sparkLife[i] <= 0) {
+          if (sparkDebt >= 1) { sparkDebt -= 1; spawnSpark(i) } else continue
+        }
+        sparkLife[i] -= dt
+        if (sparkLife[i] <= 0) { sparkCol[i * 3] = sparkCol[i * 3 + 1] = sparkCol[i * 3 + 2] = 0; continue }
+        sparksAlive++
+        sparkPos[i * 3]     += sparkVel[i * 3] * dt
+        sparkPos[i * 3 + 1] += sparkVel[i * 3 + 1] * dt
+        sparkPos[i * 3 + 2] += sparkVel[i * 3 + 2] * dt
+        sparkVel[i * 3 + 1] -= 18 * dt                      // a little gravity
+        // Additive blending: a darker colour is a fainter spark.
+        const f = sparkLife[i] / sparkMax[i]
+        const glow = Math.min(1, f * 1.4) * (0.75 + 0.25 * Math.sin((sparkMax[i] - sparkLife[i]) * 18 + i))
+        sparkCol[i * 3] = GOLD.r * glow; sparkCol[i * 3 + 1] = GOLD.g * glow; sparkCol[i * 3 + 2] = GOLD.b * glow
+      }
+      sparkDebt = Math.min(sparkDebt, 4)
+      sparks.visible = sparksAlive > 0
+      if (sparks.visible) {
+        sparkGeo.attributes.position.needsUpdate = true
+        sparkGeo.attributes.color.needsUpdate = true
+      }
 
       renderer.render(scene, camera)
     }
@@ -212,6 +369,9 @@ export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, vo
       texture.dispose()
       torusGeo.dispose()
       torusMat.dispose()
+      rainGeo.dispose(); rainMat.dispose(); rainTex.dispose()
+      sparkGeo.dispose(); sparkMat.dispose(); sparkTex.dispose()
+      haloMat.dispose(); haloTex.dispose()
       renderer.dispose()
       if (mount.contains(renderer.domElement)) mount.removeChild(renderer.domElement)
     }

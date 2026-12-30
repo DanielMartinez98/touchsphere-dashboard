@@ -15,6 +15,8 @@ export interface GuideTarget {
   itemId: string
   /** Chapter the AI asked for — a name or a 1-based number, resolved in the view. */
   chapter?: string
+  /** A step to show and mark ("I'm stuck" found the player there). */
+  step?: string
   /** Bumped on every open, so a repeat command re-applies the chapter hint. */
   seq: number
 }
@@ -31,8 +33,8 @@ function getSnapshot() { return current }
 function emit() { listeners.forEach(cb => cb()) }
 
 /** Put a guide on screen. `chapter` opens straight to that chapter. */
-export function openGuide(itemId: string, chapter?: string) {
-  current = { itemId, ...(chapter ? { chapter } : {}), seq: ++seq }
+export function openGuide(itemId: string, chapter?: string, step?: string) {
+  current = { itemId, ...(chapter ? { chapter } : {}), ...(step ? { step } : {}), seq: ++seq }
   console.log(`[guide] open ${itemId}${chapter ? ` → chapter "${chapter}"` : ''}`)
   emit()
 }

@@ -133,7 +133,7 @@ interface Launch { toolUseId?: string; type: string; label?: string; parentId: s
 // ── a computer and its helper scripts ───────────────────────────────────────
 
 export interface ClaudeFound { found: boolean; version?: string; where?: string; path?: string; signedIn?: boolean | null; error?: string }
-export interface MachineCaps { prompts?: boolean; run?: boolean; autoUpdate?: boolean; runMode?: string; claude?: ClaudeFound }
+export interface MachineCaps { prompts?: boolean; run?: boolean; autoUpdate?: boolean; runMode?: string; claude?: ClaudeFound; /** It sends its screen when "I'm stuck" asks (game-stuck.ts). */ screenshots?: boolean }
 
 /**
  * A machine that has reported at least once, kept after its sessions are gone,

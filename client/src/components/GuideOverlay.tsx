@@ -50,6 +50,7 @@ export function GuideOverlay() {
         guide={guide}
         loading={loading}
         chapterHint={target.chapter}
+        stepHint={target.step}
         hintSeq={target.seq}
         onClose={closeGuide}
         onToggleStep={toggleStep}
