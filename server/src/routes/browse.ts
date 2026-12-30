@@ -67,6 +67,8 @@ export type DisplayPayload =
   // `open` brings the Plex corner up on a tab, optionally on one item or search.
   | { kind: 'plex'; action: 'play'; key: string; title: string }
   | { kind: 'plex'; action: 'open'; tab: 'library' | 'downloads' | 'requests' | 'indexers'; title: string; key?: string; query?: string }
+  // The year in review (wrapped.ts), full screen as slides.
+  | { kind: 'wrapped'; year: number }
   | { kind: 'close' }
 
 // ── URL helpers ──────────────────────────────────────────────────────────────
