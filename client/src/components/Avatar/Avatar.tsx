@@ -9,10 +9,12 @@ import { getMouthLevel, getMouthShape } from '../../utils/lipsync'
 import { onCue } from '../../utils/avatarCues'
 import { clientLog } from '../../utils/clientLog'
 import { Rig } from './rig'
+import { Props as HeldProps } from './props'
+import { Stage } from './stage'
 import { addMissingSprings, weighLongHair } from './springBones'
 import { hideOutlines, shrinkTextures, trimMorphTargets, type AvatarQuality } from './lightweight'
 import {
-  Animator, Gaze, Life, Repertoire, STANCE_IDLE,
+  ACT_SETTLE, Animator, Gaze, Life, Repertoire, STANCE_IDLE, isAct,
   gestureDuration, gestureNamed, type GazeMode, type LifeClock, type Pose, type Shot,
 } from './motions'
 
@@ -213,6 +215,9 @@ const PRESET_FOR: Record<string, [name: string, weight: number][]> = {
   smug:      [['Smile2', 1.0], ['Jito', 0.8], ['smile', 0.8]],
   dizzy:     [['Dizzy', 1.0], ['shocked', 0.9], ['surprised', 0.9], ['oh', 0.7]],
 }
+
+/** The room's own light: a soft key and a fill (see the lights in the effect). */
+const KEY_LEVEL = 0.9, AMBIENT_LEVEL = 0.35
 
 /** The leek: one expression per hand on the model that has it (a shape key
  *  that brings the prop out of nothing at the hand). */
@@ -419,10 +424,15 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     // MToon (the VRM toon shader) clips to white easily, so these are dimmer
     // than they'd be for a PBR model: a soft key, plus a coloured rim that
     // carries the voice/mode state.
-    const key = new THREE.DirectionalLight(0xffffff, 0.9)
+    const key = new THREE.DirectionalLight(0xffffff, KEY_LEVEL)
     key.position.set(0.5, 1.6, 1.4)
     scene.add(key)
-    scene.add(new THREE.AmbientLight(0xffffff, 0.35))
+    const ambient = new THREE.AmbientLight(0xffffff, AMBIENT_LEVEL)
+    scene.add(ambient)
+    // The party lights a gesture may switch on (Gesture.lights), and how far up they are.
+    const stage = new Stage(scene)
+    let party = 0
+    const partyRim = new THREE.Color()
     // The rim is a light from behind only for a model that is NOT toon-shaded.
     // MToon multiplies a light's colour into the SHADE colour as well as the
     // lit one, whichever way the surface faces, so a cyan light "from behind"
@@ -470,6 +480,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     let hasLeek = false
     /** A leek expression was written last frame (so it is written once more, to zero). */
     let leekOut = false
+    /** The props built for her hands (a phone, a handheld console). */
+    let props: HeldProps | null = null
     // Currently-held facial expression, lerped so it doesn't snap on/off.
     const morphWeights = new Map<string, number>()
 
@@ -686,6 +698,9 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       // never resets a bone rotation we wrote — and the rig writes every bone it
       // knows every frame, so nothing is left stale.
       if (loaded.humanoid) {
+        // Before anything is posed: the props measure her hands at rest.
+        props = new HeldProps(loaded, loaded.scene)
+        stage.measure(height, box.min.y)
         rig = new Rig(loaded, height)
         animator.body = rig.metrics
         rig.apply(STANCE_IDLE)
@@ -993,6 +1008,9 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         }
         // She settles into a reply before she gestures.
         if (!speaking) nextTalkAction = time + 0.5 + Math.random() * 0.9
+        // One of the long acts she began on her own gives way the moment she
+        // is spoken to or has something to say: nobody answers mid-dance.
+        if ((listening || speaking) && activeAuto && animator.active && isAct(animator.active.name) && !animator.retracting) startGesture(ACT_SETTLE, true)
         const act = animator.active
 
         // Life under it all, turned down while a gesture has the stage.
@@ -1164,6 +1182,12 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         if (physN > 1) for (const m of vrm.materials ?? []) (m as { update?: (dt: number) => void }).update?.(physT - physH)
         costAt[2] = performance.now()
 
+        // What she is holding, placed on the skeleton as it now stands.
+        {
+          const held = animator.active?.def.prop
+          props?.update(held?.name ?? null, held?.hand ?? 'r', held ? Math.max(0, Math.min(1, held.show(animator.active!.clock))) : 0, time, delta)
+        }
+
         // ── The artist's facial expressions ──────────────────────────────────
         // Applied AFTER vrm.update(), because the expression manager writes morph
         // influences during it — anything set beforehand is overwritten.
@@ -1226,8 +1250,18 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       // the mic level so a quiet room looks quiet.
       rimColor.lerp(listening ? LISTEN_RIM : speaking ? SPEAK_RIM : (isRest ? REST_RIM : WORK_RIM), k(3))
       rimLevel += ((listening ? 1 + vol * 1.25 : 1) - rimLevel) * k(6)
-      if (toonRims.length) for (const c of toonRims) c.copy(rimColor).multiplyScalar(rimLevel * TOON_RIM_LEVEL)
-      else { rim.color.copy(rimColor); rim.intensity = RIM_BASE * rimLevel }
+      // The party lights: the room's own light comes down, the stage's goes
+      // up, and her rim takes the colour of the beams.
+      const partyWant = Math.max(0, Math.min(1, animator.active?.def.lights?.(animator.active.clock) ?? 0))
+      party += (partyWant - party) * k(partyWant > party ? 14 : 4)
+      if (party < 0.003 && partyWant === 0) party = 0
+      stage.update(party, time)
+      key.intensity = KEY_LEVEL * (1 - 0.5 * party)
+      ambient.intensity = AMBIENT_LEVEL * (1 - 0.35 * party)
+      const rimNow = party > 0 ? partyRim.setHSL(stage.hue, 0.9, 0.6).lerp(rimColor, 1 - party) : rimColor
+      const rimUp = rimLevel * (1 + 1.6 * party)
+      if (toonRims.length) for (const c of toonRims) c.copy(rimNow).multiplyScalar(rimUp * TOON_RIM_LEVEL)
+      else { rim.color.copy(rimNow); rim.intensity = RIM_BASE * rimUp }
 
       const drawAt = performance.now()
       if (!probe.skipDraw) renderer.render(scene, camera)
@@ -1272,6 +1306,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         mixer.stopAllAction()
         mixer.uncacheRoot(mixer.getRoot())
       }
+      props?.dispose()
+      stage.dispose()
       if (vrm) {
         scene.remove(vrm.scene)
         VRMUtils.deepDispose(vrm.scene)

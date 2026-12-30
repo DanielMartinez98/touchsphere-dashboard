@@ -64,7 +64,7 @@ let resolveReady: () => void = () => {}
 let failed = ''
 
 // What bones() reports. "shoulder" is the upper-arm joint, "hand" the wrist,
-// "tip" the last index-finger bone the model has.
+// "tip" the last index-finger bone the model has, "mid" the middle finger's.
 const BONES: Record<string, VRMHumanBoneName[]> = {
   head: ['head'], chest: ['chest', 'upperChest', 'spine'], hips: ['hips'],
   shoulderL: ['leftUpperArm'], shoulderR: ['rightUpperArm'],
@@ -72,21 +72,80 @@ const BONES: Record<string, VRMHumanBoneName[]> = {
   handL: ['leftHand'], handR: ['rightHand'],
   tipL: ['leftIndexDistal', 'leftIndexIntermediate', 'leftIndexProximal'],
   tipR: ['rightIndexDistal', 'rightIndexIntermediate', 'rightIndexProximal'],
+  midL: ['leftMiddleDistal', 'leftMiddleIntermediate', 'leftMiddleProximal'],
+  midR: ['rightMiddleDistal', 'rightMiddleIntermediate', 'rightMiddleProximal'],
   kneeL: ['leftLowerLeg'], kneeR: ['rightLowerLeg'],
   footL: ['leftFoot'], footR: ['rightFoot'],
 }
 const v = new THREE.Vector3()
 const r4 = (n: number) => Math.round(n * 1e4) / 1e4
 
+// ── Clipping ─────────────────────────────────────────────────────────────────
+// How far each forearm and hand is inside her body this frame, in metres
+// (0 = clear). The body is a few capsules hung on the bones, sized from her
+// own shoulder width, so it is an estimate good to a couple of centimetres:
+// a rest ON the body reads 0 to 0.02, a pass THROUGH it reads 0.04 and up.
+// The pictures have the last word.
+const ca = new THREE.Vector3(), cb = new THREE.Vector3(), cp = new THREE.Vector3(), cq = new THREE.Vector3(), up = new THREE.Vector3()
+const vec = (a: number[]) => new THREE.Vector3(a[0], a[1], a[2])
+const side = new THREE.Vector3()
+/** Distance from point p to segment a-b. `wide` > 1 makes the capsule that
+ *  much wider across her shoulders than it is deep (a body is not round). */
+function segDist(p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3, wide = 1) {
+  cb.subVectors(b, a)
+  const l2 = cb.lengthSq(), k = l2 > 1e-9 ? Math.min(1, Math.max(0, ca.subVectors(p, a).dot(cb) / l2)) : 0
+  cq.copy(a).addScaledVector(cb, k).sub(p)
+  if (wide !== 1) cq.addScaledVector(side, -cq.dot(side) * (1 - 1 / wide))
+  return cq.length()
+}
+function clip(vrm: VRM, b: Record<string, number[]>) {
+  const need = ['head', 'chest', 'hips', 'shoulderL', 'shoulderR', 'elbowL', 'elbowR', 'handL', 'handR', 'kneeL', 'kneeR']
+  if (need.some(n => !b[n])) return null
+  const S = vec(b.shoulderL!).distanceTo(vec(b.shoulderR!)) / 2          // half the shoulder span
+  const hips = vec(b.hips!), chest = vec(b.chest!), head = vec(b.head!)
+  const neck = vec(b.shoulderL!).add(vec(b.shoulderR!)).multiplyScalar(0.5)
+  const headNode = vrm.humanoid.getRawBoneNode('head')!
+  up.set(0, 1, 0).applyQuaternion(headNode.getWorldQuaternion(new THREE.Quaternion()))
+  const skull = head.clone().addScaledVector(up, S * 0.75)
+  const thighs = vec(b.kneeL!).add(vec(b.kneeR!)).multiplyScalar(0.5).lerp(hips, 0.45)
+  side.subVectors(vec(b.shoulderL!), vec(b.shoulderR!)).normalize()
+  // [name, segment start, segment end, half depth front to back, width / depth]
+  const body: [string, THREE.Vector3, THREE.Vector3, number, number][] = [
+    ['torso', hips, chest, S * 0.52, 1.6], ['torso', chest, neck, S * 0.55, 1.5],
+    ['head', skull, skull, S * 1.15, 1],
+    ['skirt', hips, thighs, S * 0.6, 1.9],
+  ]
+  const out: Record<string, number> = { torso: 0, head: 0, skirt: 0, arms: 0 }
+  for (const s of ['L', 'R'] as const) {
+    const elbow = vec(b['elbow' + s]!), hand = vec(b['hand' + s]!), tip = b['tip' + s] ? vec(b['tip' + s]!) : hand
+    // Probes down the forearm (the sleeve widens toward the wrist) and the hand.
+    const probes: [THREE.Vector3, number][] = [0.35, 0.6, 0.85].map(k => [cp.clone().lerpVectors(elbow, hand, k), 0.035 + 0.02 * k] as [THREE.Vector3, number])
+    probes.push([hand, 0.03], [hand.clone().lerp(tip, 0.6), 0.02])
+    for (const [p, r] of probes) for (const [name, a, c, R, wide] of body) {
+      const depth = R + r - segDist(p, a, c, wide)
+      if (depth > out[name]!) out[name] = r4(depth)
+    }
+    // This forearm through the other arm (upper arm and forearm; not the hands, which may meet).
+    const o = s === 'L' ? 'R' : 'L'
+    const oSh = vec(b['shoulder' + o]!), oEl = vec(b['elbow' + o]!), oHa = vec(b['hand' + o]!)
+    for (const [p, r] of probes.slice(0, 3)) {
+      const depth = Math.max(0.04 + r - segDist(p, oSh, oEl), 0.04 + r - segDist(p, oEl, cp.clone().lerpVectors(oEl, oHa, 0.7)))
+      if (depth > out.arms!) out.arms = r4(depth)
+    }
+  }
+  return out
+}
+
 function bones() {
   const d = debug()
   if (!d) return null
   d.vrm.scene.updateMatrixWorld(true)
-  const out: Record<string, number[] | number> = {}
+  const out: Record<string, number[] | number | Record<string, number> | null> = {}
   for (const [name, candidates] of Object.entries(BONES)) {
     const node = candidates.map(c => d.vrm.humanoid.getRawBoneNode(c)).find(Boolean)
     if (node) out[name] = node.getWorldPosition(v).toArray().map(r4)
   }
+  out['clip'] = clip(d.vrm, out as Record<string, number[]>)
   out['rootY'] = r4(d.vrm.scene.position.y)
   out['rootYaw'] = r4(d.vrm.scene.rotation.y)
   return out
@@ -96,6 +155,7 @@ function bones() {
 let sheet: HTMLCanvasElement | null = null
 const HEAD = 34
 let cell = { w: 0, h: 0 }
+let still: HTMLCanvasElement | null = null
 
 const lab = {
   ready: new Promise<void>((res) => { resolveReady = res }),
@@ -130,12 +190,15 @@ const lab = {
     if (!d || !sheet) return
     const { camera, renderer, scene } = d
     // null: the avatar's own camera as it stands, moves and all.
+    const px = camera.position.clone(), pq = camera.quaternion.clone()
     if (yaw !== null) {
       const dist = Math.hypot(camera.position.x, camera.position.z), y = camera.position.y
       camera.position.set(Math.sin(yaw) * dist, y, Math.cos(yaw) * dist)
       camera.lookAt(0, y, 0)
     }
     renderer.render(scene, camera)
+    // Put her own camera back, so a 'cam' row after an orbit row is still hers.
+    camera.position.copy(px); camera.quaternion.copy(pq)
     const g = sheet.getContext('2d')!
     const x = col * cell.w, top = HEAD + row * cell.h
     g.drawImage(renderer.domElement, x, top, cell.w, cell.h)
@@ -144,6 +207,22 @@ const lab = {
     g.font = '15px sans-serif'
     g.fillStyle = '#000'
     g.fillText(label, x + 6, top + 18)
+  },
+  /** The current pose through the avatar's own camera, over a backdrop like
+   *  the dashboard's, as one JPEG: a frame of film.mjs --video. */
+  frame(quality = 0.9) {
+    const d = debug()
+    if (!d) return ''
+    d.renderer.render(d.scene, d.camera)
+    still ??= document.createElement('canvas')
+    still.width = W; still.height = H
+    const g = still.getContext('2d')!
+    const bg = g.createRadialGradient(W / 2, H * 0.45, 0, W / 2, H * 0.45, H * 0.75)
+    bg.addColorStop(0, '#16233c'); bg.addColorStop(1, '#05070d')
+    g.fillStyle = bg
+    g.fillRect(0, 0, W, H)
+    g.drawImage(d.renderer.domElement, 0, 0, W, H)
+    return still.toDataURL('image/jpeg', quality)
   },
   sheetBegin(title: string, rows: number, cols: number, cellW: number) {
     cell = { w: cellW, h: Math.round(cellW * H / W) }

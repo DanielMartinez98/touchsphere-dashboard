@@ -23,7 +23,7 @@ export interface AvatarCue {
 
 // Canonical vocabulary. Keep it small: a local model uses a dozen cues
 // reliably, but hallucinates freely inside a huge one.
-export const GESTURE_CUES = ['wave', 'nod', 'shake', 'bow', 'cheer', 'think', 'jump', 'peace', 'pose', 'show', 'shoot', 'leek'] as const
+export const GESTURE_CUES = ['wave', 'nod', 'shake', 'bow', 'cheer', 'think', 'jump', 'peace', 'pose', 'show', 'shoot', 'leek', 'phone', 'game', 'dance', 'camera'] as const
 export const FACE_CUES    = ['happy', 'excited', 'shy', 'wink', 'sad', 'angry', 'surprised', 'calm', 'shocked', 'love', 'smug', 'dizzy'] as const
 
 export type GestureName = (typeof GESTURE_CUES)[number]
@@ -47,8 +47,18 @@ const ALIASES: Record<string, { kind: 'gesture' | 'face'; name: string }> = {
   waves:   { kind: 'gesture', name: 'wave' },
   nods:    { kind: 'gesture', name: 'nod' },
   bows:    { kind: 'gesture', name: 'bow' },
-  dance:   { kind: 'gesture', name: 'cheer' },
-  dances:  { kind: 'gesture', name: 'cheer' },
+  dances:  { kind: 'gesture', name: 'dance' },
+  dancing: { kind: 'gesture', name: 'dance' },
+  disco:   { kind: 'gesture', name: 'dance' },
+  party:   { kind: 'gesture', name: 'dance' },
+  call:    { kind: 'gesture', name: 'phone' },
+  'phone call': { kind: 'gesture', name: 'phone' },
+  games:   { kind: 'gesture', name: 'game' },
+  gaming:  { kind: 'gesture', name: 'game' },
+  play:    { kind: 'gesture', name: 'game' },
+  console: { kind: 'gesture', name: 'game' },
+  lens:    { kind: 'gesture', name: 'camera' },
+  peek:    { kind: 'gesture', name: 'camera' },
   jumps:   { kind: 'gesture', name: 'jump' },
   thinks:  { kind: 'gesture', name: 'think' },
   hmm:     { kind: 'gesture', name: 'think' },

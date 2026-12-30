@@ -69,7 +69,7 @@ const LISTEN_STANCES = [LISTEN, flip(LISTEN)]
  *  closer in, quiet. Beats and talking gestures leave from here and come back. */
 const SPEAK: Pose = {
   ...R({ hx: 0.2, hy: -0.54, hz: 0.48, px: 0.6, py: -0.7, pz: -0.4, fx: 0.08, tw: -0.45, th: 0.15, ix: 0.12, md: 0.2, rg: 0.3, lt: 0.38, sp: 0.35, vee: 0 }),
-  ...L({ hx: 0.04, hy: -0.87, hz: 0.22, px: 0.45, py: -0.3, pz: -0.85, fx: 0.15, tw: 0.05, ...SOFT, touch: 0.8 }),
+  ...L({ hx: 0.04, hy: -0.87, hz: 0.3, px: 0.45, py: -0.3, pz: -0.85, fx: 0.15, tw: 0.05, ...SOFT, touch: 0.8 }),
   spP: 0.015, chP: -0.01,
 }
 const SPEAK_STANCES = [SPEAK, flip(SPEAK)]

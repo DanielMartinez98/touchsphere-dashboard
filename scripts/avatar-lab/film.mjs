@@ -11,6 +11,7 @@
 import { createRequire } from 'node:module'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawn } from 'node:child_process'
 
 const FPS = 30
 const SETTLE_S = 1.5
@@ -35,6 +36,7 @@ Shots (any mix):
   --sequence wave,peace,jump              fired 0.8 s apart
 
 Options:
+  --video            also write <shot>.mp4 through the dashboard's own camera (needs ffmpeg)
   --trace            also write <shot>.trace.json and print the motion summary
   --out DIR          default /tmp/avatar-lab
   --frames N         columns in the sheet (default 10)
@@ -55,6 +57,7 @@ const outDir = opt('out', '/tmp/avatar-lab')
 const cols = Math.max(2, Number(opt('frames', 10)))
 const views = (list('views').length ? list('views') : ['front', 'three', 'side'])
 const trace = flag('trace')
+const video = flag('video')
 const [W, H] = opt('size', '480x720').split('x').map(Number)
 for (const v of views) if (!(v in VIEWS)) { console.error(`Unknown view "${v}". Use ${Object.keys(VIEWS).join(', ')}.`); process.exit(1) }
 
@@ -165,6 +168,10 @@ async function film(browser, shot) {
     window.__lab.sheetBegin(title, rows, n, cellW)
   }, [STATES[shot.start], `${shot.name}   (${shot.seconds.toFixed(1)} s, rows: ${views.join(', ')})`, views.length, cols, Number(opt('cell', 240))])
 
+  // --video: every filmed frame goes to ffmpeg as a JPEG, at the real rate.
+  const videoPath = join(outDir, `${shot.name}.mp4`)
+  const ff = video ? spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-i', '-',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '20', '-movflags', '+faststart', videoPath], { stdio: ['pipe', 'inherit', 'inherit'] }) : null
   let state = shot.start
   let clockMs = 0
   const pending = [...shot.events].sort((a, b) => a.t - b.t)
@@ -201,7 +208,12 @@ async function film(browser, shot) {
       state === 'listen' ? Number(listenLevel(Math.max(0, t + SETTLE_S)).toFixed(3)) : null,
     ])
     if (f >= 0) frames.push({ t: Number(t.toFixed(4)), ...bones })
+    if (ff && f >= 0) {
+      const jpg = await page.evaluate(() => window.__lab.frame())
+      if (!ff.stdin.write(Buffer.from(jpg.split(',')[1], 'base64'))) await new Promise(r => ff.stdin.once('drain', r))
+    }
   }
+  if (ff) { ff.stdin.end(); await new Promise(r => ff.on('close', r)); console.log(`  video → ${videoPath}`) }
 
   const jpeg = await page.evaluate(() => window.__lab.sheetEnd())
   await context.close()
@@ -217,6 +229,8 @@ const BONES = ['head', 'chest', 'hips', 'shoulderL', 'shoulderR', 'elbowL', 'elb
 /** A foot within this of its lowest point in the shot counts as on the floor. */
 const FLOOR_EPS = 0.02
 const BODY_AXIS_R = 0.06
+/** A forearm or hand this far inside a body capsule is through it, not resting on it. */
+const CLIP_GATE = 0.035
 
 function summarise(frames) {
   const dt = 1 / FPS
@@ -266,6 +280,18 @@ function summarise(frames) {
     }
   }
   out.hands = { min: minH, through }
+  // Forearms and hands inside the body capsules (clip() in avatarLab.tsx):
+  // the deepest moment per part, and how long it lasted over the gate.
+  out.clip = {}
+  for (const part of ['torso', 'head', 'skirt', 'arms']) {
+    let worst = { m: 0, t: 0 }, over = 0
+    for (const f of frames) {
+      const m = f.clip?.[part] ?? 0
+      if (m > worst.m) worst = { m, t: f.t }
+      if (m > CLIP_GATE) over++
+    }
+    out.clip[part] = { ...worst, seconds: over * dt }
+  }
   return out
 }
 
@@ -283,6 +309,9 @@ function printSummary(s) {
   console.log(through.frames
     ? `    HAND THROUGH BODY? ${through.hand} within ${(through.closest * 100).toFixed(1)} cm of the body axis below the chest, ${through.frames} frames from ${through.first.toFixed(2)}s`
     : '    no hand within 6 cm of the body axis below the chest')
+  for (const [part, c] of Object.entries(s.clip ?? {})) {
+    if (c.m > 0.005) console.log(`    ${c.m > CLIP_GATE ? 'CLIP' : 'touch'} ${part.padEnd(5)} ${(c.m * 100).toFixed(1)} cm deep @ ${c.t.toFixed(2)}s${c.seconds ? `, over the gate for ${c.seconds.toFixed(2)} s` : ''}`)
+  }
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
