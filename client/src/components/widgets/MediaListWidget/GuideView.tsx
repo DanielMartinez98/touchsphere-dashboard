@@ -14,7 +14,7 @@
 // full-screen and portalled to body), so they're absolute layers here rather than
 // portals of their own.
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft, Check, CheckCheck, ChevronRight, Play, RefreshCw, ListOrdered, Square, Trash2,
   Loader2, AlertTriangle, X, Map as MapIcon, MapPin, Sparkles,
@@ -27,6 +27,7 @@ import { openBrowse } from '../../../hooks/useBrowse'
 import { MediaCover } from './MediaCover'
 import { TouchKeyboard } from '../../TouchKeyboard'
 import { useKeyboardMode } from '../../../hooks/useKeyboardMode'
+import { StuckButton, StuckSheet } from './StuckSheet'
 
 const KIND_LABEL: Record<SectionKind, string> = {
   progression: 'Walkthrough',
@@ -411,7 +412,7 @@ function ChapterMapView({
 
 function ChapterPage({
   section, index, total, busy, onBack, onClose, onToggleStep, onToggleSub, onTogglePart,
-  onToggleAll, onRebuild, onEnrich, onJump, onOpenMap, hasMap,
+  onToggleAll, onRebuild, onEnrich, onJump, onOpenMap, hasMap, highlightStepId, onStuck,
 }: {
   section:      GuideSection
   index:        number
@@ -435,6 +436,9 @@ function ChapterPage({
   /** Open the map for this chapter (its own, or the whole-game one). */
   onOpenMap:    () => void
   hasMap:       boolean
+  /** A step to show and mark: "I'm stuck" found the player there. */
+  highlightStepId?: string | null
+  onStuck:      () => void
 }) {
   const { done, total: steps, pct, complete } = sectionCounts(section)
   const rebuilding = busy && section.state === 'pending'
@@ -445,8 +449,23 @@ function ChapterPage({
   // boxes get ticked — right up until the user overrides one, which then stays
   // put. Keyed by part, and a part with no heading is never collapsible.
   const [overrides, setOverrides] = useState<Record<string, boolean>>({})
-  const isOpen = (p: Part) => overrides[p.key] ?? (!p.title || !p.complete)
+  const holds = (p: Part) => !!highlightStepId && p.steps.some(x => x.step.id === highlightStepId)
+  const isOpen = (p: Part) => overrides[p.key] ?? (holds(p) || !p.title || !p.complete)
   const toggleOpen = (p: Part) => setOverrides(o => ({ ...o, [p.key]: !isOpen(p) }))
+
+  // Bring the found step into view: by hand, inside this scroller only, since
+  // scrollIntoView would also scroll the app's overflow-hidden root.
+  const scroller = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!highlightStepId) return
+    const t = setTimeout(() => {
+      const box = scroller.current
+      const el = box?.querySelector<HTMLElement>(`[data-step-id="${CSS.escape(highlightStepId)}"]`)
+      if (!box || !el) return
+      box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 96
+    }, 60)
+    return () => clearTimeout(t)
+  }, [highlightStepId, section.id])
 
   return (
     <div className="absolute inset-0 z-[55] flex flex-col bg-[#07090f]">
@@ -460,7 +479,10 @@ function ChapterPage({
             <ArrowLeft size={20} />
             <span className="text-sm font-semibold">Chapters</span>
           </button>
-          <CloseGuideButton onClick={onClose} />
+          <span className="flex items-center gap-2">
+            <StuckButton compact onClick={onStuck} />
+            <CloseGuideButton onClick={onClose} />
+          </span>
         </div>
 
         <div className="flex items-start gap-3">
@@ -487,7 +509,7 @@ function ChapterPage({
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-auto scroll-fade-y px-3 sm:px-4 py-3 flex flex-col gap-3">
+      <div ref={scroller} className="flex-1 min-h-0 overflow-auto scroll-fade-y px-3 sm:px-4 py-3 flex flex-col gap-3">
         {section.summary && (
           <p className="text-[15px] sm:text-sm text-white/55 leading-relaxed sm:leading-snug">{section.summary}</p>
         )}
@@ -628,7 +650,11 @@ function ChapterPage({
               {open && (
                 <div className="flex flex-col px-1 pb-1">
                   {part.steps.map(({ step, n }) => (
-                    <div key={step.id} className="border-b border-white/[0.04] last:border-0">
+                    <div key={step.id} data-step-id={step.id}
+                      className={`border-b border-white/[0.04] last:border-0 ${step.id === highlightStepId ? 'rounded-lg bg-amber-400/10 ring-1 ring-amber-400/40' : ''}`}>
+                    {step.id === highlightStepId && (
+                      <p className="px-2.5 pt-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-amber-200/90">You are here</p>
+                    )}
                     <button type="button" onClick={() => onToggleStep(step.id)}
                       className="w-full flex items-start gap-2.5 sm:gap-3 py-3 px-2 sm:px-2.5 min-h-13 text-left active:bg-white/[0.05] rounded-lg">
                       <span className={`mt-0.5 w-7 h-7 shrink-0 rounded-md border-2 flex items-center justify-center transition-colors ${
@@ -833,6 +859,8 @@ interface Props {
   onDelete:     () => void
   /** Chapter the assistant asked for — name, number, or id. */
   chapterHint?: string | undefined
+  /** A step to mark, from "I'm stuck" by voice. */
+  stepHint?: string | undefined
   /** Bumped per command, so saying it again re-applies the hint after browsing. */
   hintSeq?:     number
 }
@@ -840,7 +868,7 @@ interface Props {
 export function GuideView({
   item, guide, loading, onClose, onToggleStep, onToggleSub, onTogglePart, onToggleSection,
   onRebuildSection, onEnrichSection, onAddPin, onMovePin, onRemovePin, onMoveStepPin,
-  onGenerate, onDelete, chapterHint, hintSeq = 0,
+  onGenerate, onDelete, chapterHint, stepHint, hintSeq = 0,
 }: Props) {
   // Which chapter's map is on screen, if any. Held here rather than inside
   // ChapterPage because the map is a full-screen layer over the whole guide, and
@@ -853,12 +881,16 @@ export function GuideView({
   const [tapped, setTapped] = useState<{ seq: number; id: string | null } | null>(null)
   const [showReorder, setShowReorder]   = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [stuckOpen, setStuckOpen] = useState(false)
+  // The step "I'm stuck" found from a tap, which wins over the voice hint until the next command.
+  const [foundStep, setFoundStep] = useState<{ seq: number; id: string } | null>(null)
 
   const generating = guide?.status === 'generating'
   const progress = guide ? guideProgress(guide) : null
 
   const openId = tapped?.seq === hintSeq ? tapped.id : resolveChapter(guide, chapterHint)
   const setOpenId = (id: string | null) => setTapped({ seq: hintSeq, id })
+  const highlight = foundStep?.seq === hintSeq ? foundStep.id : tapped?.seq === hintSeq ? null : (stepHint ?? null)
 
   const openIndex = guide ? guide.sections.findIndex(s => s.id === openId) : -1
   const openSection = openIndex >= 0 ? guide!.sections[openIndex]! : null
@@ -899,6 +931,10 @@ export function GuideView({
                 ` · ${progress.all.total - progress.counted.total} reference`}
             </p>
           </div>
+        )}
+
+        {guide && guide.sections.some(x => x.steps.length > 0) && (
+          <div className="mt-3"><StuckButton onClick={() => setStuckOpen(true)} /></div>
         )}
 
         {generating && (
@@ -1091,6 +1127,8 @@ export function GuideView({
           onToggleAll={done => onToggleSection(openSection.id, done)}
           onOpenMap={() => setMapOpen(true)}
           hasMap={!!(openSection.map ?? guide.map)}
+          highlightStepId={highlight}
+          onStuck={() => setStuckOpen(true)}
           onRebuild={() => onRebuildSection(openSection.id)}
           onEnrich={() => onEnrichSection(openSection.id)}
           onJump={delta => {
@@ -1118,6 +1156,18 @@ export function GuideView({
           // behind it, scrolled where it was. A second navigation would be a
           // second thing to undo.
           onJumpToStep={() => setMapOpen(false)}
+        />
+      )}
+
+      {stuckOpen && guide && (
+        <StuckSheet
+          itemId={item.id}
+          onClose={() => setStuckOpen(false)}
+          onGo={(sectionId, stepId) => {
+            setTapped({ seq: hintSeq, id: sectionId })
+            setFoundStep({ seq: hintSeq, id: stepId })
+            setStuckOpen(false)
+          }}
         />
       )}
 

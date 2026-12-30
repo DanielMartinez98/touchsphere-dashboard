@@ -972,3 +972,29 @@ export const GUIDE_CAPS = {
   MAX_STEP_CHARS,
   MAX_SOURCES,
 } as const
+
+/**
+ * Tick every step BEFORE one step of a chapter: "I'm stuck" found the player
+ * further on than their ticks say, and catching the boxes up is one tap rather
+ * than one per step. Leaves the step itself and everything after it alone.
+ * Returns the guide and how many steps changed, or null for a stale id.
+ */
+export function setStepsBefore(itemId: string, sectionId: string, stepId: string): { guide: Guide; ticked: number } | null {
+  let ticked = 0
+  let found = false
+  const guide = patchGuide(itemId, g => {
+    const section = g.sections.find(s => s.id === sectionId)
+    const at = section ? section.steps.findIndex(s => s.id === stepId) : -1
+    if (!section || at < 0) return
+    found = true
+    const now = new Date().toISOString()
+    for (const step of section.steps.slice(0, at)) {
+      if (step.done) continue
+      step.done = true
+      step.doneAt = now
+      for (const sub of step.subs ?? []) { sub.done = true; sub.doneAt = now }
+      ticked++
+    }
+  })
+  return guide && found ? { guide, ticked } : null
+}
