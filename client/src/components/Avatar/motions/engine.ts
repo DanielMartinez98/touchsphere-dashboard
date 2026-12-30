@@ -696,6 +696,8 @@ export class Animator {
         for (const k in first.pose) {
           const g = GROUPS[groupOf(k)]
           if (g === 'wrist' || g === 'fingers' || g === 'feet' || k.endsWith('touch')) continue
+          // A hand resting on her body has nowhere to wind back to but into it.
+          if (/^[lr][hp][xyz]$/.test(k) && (this.last[k[0] + 'touch'] ?? 0) > 0.3) continue
           const now = this.last[k] ?? 0
           pose[k] = now - amount * (first.pose[k]! - now)
         }

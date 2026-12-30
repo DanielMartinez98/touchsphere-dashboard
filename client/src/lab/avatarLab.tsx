@@ -188,12 +188,15 @@ const lab = {
     if (!d || !sheet) return
     const { camera, renderer, scene } = d
     // null: the avatar's own camera as it stands, moves and all.
+    const px = camera.position.clone(), pq = camera.quaternion.clone()
     if (yaw !== null) {
       const dist = Math.hypot(camera.position.x, camera.position.z), y = camera.position.y
       camera.position.set(Math.sin(yaw) * dist, y, Math.cos(yaw) * dist)
       camera.lookAt(0, y, 0)
     }
     renderer.render(scene, camera)
+    // Put her own camera back, so a 'cam' row after an orbit row is still hers.
+    camera.position.copy(px); camera.quaternion.copy(pq)
     const g = sheet.getContext('2d')!
     const x = col * cell.w, top = HEAD + row * cell.h
     g.drawImage(renderer.domElement, x, top, cell.w, cell.h)

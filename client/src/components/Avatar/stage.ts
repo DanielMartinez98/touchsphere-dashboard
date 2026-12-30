@@ -59,6 +59,9 @@ export class Stage {
   private scene: THREE.Scene
   private height = 1.6
   private floorY = 0
+  /** When the lights last came on. They count their beats from there, so a
+   *  dance that starts them can keep step with them. */
+  private onAt = -1
 
   constructor(scene: THREE.Scene) { this.scene = scene }
 
@@ -123,12 +126,14 @@ export class Stage {
         this.group.visible = false
         for (const l of this.sides) l.intensity = 0
       }
+      this.onAt = -1
       return
     }
+    if (this.onAt < 0) this.onAt = time
     if (!this.group) this.build()
     this.group!.visible = true
     // The colour steps on the beat and slides in between.
-    const beat = time * PARTY_BEAT
+    const beat = (time - this.onAt) * PARTY_BEAT
     const pulse = 1 - (beat - Math.floor(beat))            // 1 on the beat, falling to 0
     this.hue = (0.52 + Math.floor(beat / 2) * 0.19 + time * 0.03) % 1
     this.shade.opacity = 0.82 * level
