@@ -33,6 +33,7 @@ import hostRouter from './routes/host'
 import deployRouter from './routes/deploy'
 import presenceRouter from './routes/presence'
 import nudgesRouter from './routes/nudges'
+import wrappedRouter from './routes/wrapped'
 import { startNudges } from './nudges'
 import agentsRouter, { agentsPublicRouter } from './routes/agents'
 import aiBoxRouter from './routes/ai-box'
@@ -278,6 +279,8 @@ app.use('/api/deploy', deployRouter)
 // 30 s) and the screen and the assistant read from it.
 app.use('/api/presence', dataLimiter, presenceRouter)
 app.use('/api/nudges', dataLimiter, nudgesRouter)
+// The year in review: built from what the stores above already keep.
+app.use('/api/wrapped', dataLimiter, wrappedRouter)
 // The Agents corner. Hooks post an event per tool call from every Claude Code
 // session on every machine, so a busy minute is hundreds of posts: its own
 // budget, well above the corners' 60.
