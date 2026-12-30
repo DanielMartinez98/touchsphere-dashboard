@@ -33,6 +33,8 @@ import { useVoice } from './hooks/useVoice'
 import { useNudges } from './hooks/useNudges'
 import { useBuildReload } from './hooks/useBuildReload'
 import { NudgeBanner } from './components/NudgeBanner'
+import { DoorbellOverlay } from './components/DoorbellOverlay'
+import { listenForDoorbell, onDoorbellRing, playDoorChime, useDoorbell } from './hooks/useDoorbell'
 import { useWakeWord } from './hooks/useWakeWord'
 import { useTimers } from './hooks/useTimers'
 import { useStopwatch } from './hooks/useStopwatch'
@@ -276,6 +278,34 @@ function App() {
   // Check-ins: the assistant speaking first. The server proposes; this
   // decides when, from what only the kiosk can see (is the screen in use).
   const nudges = useNudges({ voice, panelOpen: open !== null, enabled: !companion && mode !== 'locked' })
+
+  // The doorbell (server/src/doorbell.ts): a ring opens the door camera on
+  // every screen; the kiosk also chimes and Miku says so, cutting off whatever
+  // she was saying, since a visitor outranks a sentence. Video and Plex hold
+  // (below) for as long as the camera is up.
+  const door = useDoorbell()
+  const voiceRef = useRef(voice)
+  useEffect(() => { voiceRef.current = voice })
+  useEffect(() => {
+    listenForDoorbell()
+    if (companion) return
+    return onDoorbellRing(r => {
+      playDoorChime()
+      if (!r.settings.speak) return
+      const v = voiceRef.current
+      if (v.isSpeaking || v.isThinking) v.stopSpeaking()
+      if (v.isListening || v.isTranscribing) v.cancelListening()
+      const line = `[surprised] ${r.settings.line.replace(/\{name\}/g, r.name)} [show]`
+      // After the chime, and once the voice loop has let go of the turn it was in.
+      let tries = 0
+      const go = () => {
+        const now = voiceRef.current
+        if ((now.isSpeaking || now.isThinking || now.isListening || now.isTranscribing) && tries++ < 8) { setTimeout(go, 400); return }
+        void now.speakFirst(line, false)
+      }
+      setTimeout(go, 1300)
+    })
+  }, [companion])
 
   const isRest = mode === 'rest' || mode === 'locked'
   // The work/rest timer under the sphere turns the backdrop green from the
@@ -677,13 +707,13 @@ function App() {
       {/* Browser window — pages and videos the assistant put on screen. `hold`
           keeps a video paused for as long as she has the floor, so playback and
           the voice loop never talk over each other. */}
-      <BrowserOverlay hold={voice.isListening || voice.isThinking || voice.isSpeaking} />
+      <BrowserOverlay hold={voice.isListening || voice.isThinking || voice.isSpeaking || !!door.ring} />
 
       {/* Plex playback — a film or episode playing on the kiosk, from a tap in
           the Plex corner or a spoken play_media. Same `hold` as the browser
           window: it pauses while the assistant has the floor. Above the browser
           window and the guide, below a generated picture. */}
-      <PlexPlayer hold={voice.isListening || voice.isThinking || voice.isSpeaking} />
+      <PlexPlayer hold={voice.isListening || voice.isThinking || voice.isSpeaking || !!door.ring} />
 
       {/* Game guide — opened by a tap in the Watch/Play list or by the assistant
           (show_game_guide). Top-level so it can be up with every widget closed. */}
@@ -695,6 +725,9 @@ function App() {
 
       {/* Away — the desk has been empty for a while: dim the whole screen
           (over every overlay, under the lock) and let the first tap through. */}
+      {/* The door camera: above every window and the away-dim, under the lock. */}
+      <DoorbellOverlay />
+
       {dimmed && <div aria-hidden className="fixed inset-0 z-[9700] bg-black/85 pointer-events-none transition-opacity duration-1000" />}
 
       {/* Lock screen — covers everything when mode is 'locked' */}

@@ -836,7 +836,10 @@ export function useVoice(): VoiceState {
   }, [isSpeaking, isThinking, isTranscribing, stopRecording, answer])
 
   const speakFirst = useCallback((raw: string, followUp: boolean): Promise<boolean> => {
-    const text = raw.replace(/\s+/g, ' ').trim()
+    // A line may carry avatar cues ("[surprised] Someone's at the door!"),
+    // fired as it is spoken, like a reply's.
+    const { clean, cues } = extractCues(raw)
+    const text = clean.replace(/\s+/g, ' ').trim()
     if (!text || isListening || isTranscribing || isThinking || isSpeaking) return Promise.resolve(false)
     clientLog('info', `check-in: "${text.slice(0, 160)}" (followUp=${followUp})`)
     historyRef.current = [{ role: 'assistant', content: text }]
@@ -855,7 +858,7 @@ export function useVoice(): VoiceState {
         // No answer wanted, or muted: the line stands on its own.
         if (!followUp || getMuted()) { historyRef.current = []; return }
         setTimeout(() => startListeningRef.current?.(true), POST_TTS_GRACE_MS)
-      })
+      }, cues)
     })
   }, [isListening, isTranscribing, isThinking, isSpeaking])
 
