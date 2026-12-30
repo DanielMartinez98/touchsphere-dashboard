@@ -7,6 +7,7 @@ import { GESTURES, gestureDuration } from '../components/Avatar/motions'
 import { dispatchCue } from '../utils/avatarCues'
 import { setMouthLevelOverride } from '../utils/lipsync'
 import type { AppMode } from '../hooks/useAppMode'
+import { forcedHouse } from '../hooks/useHouseState'
 
 // Avatar lab — a dev-only page (client/avatar-lab.html) that mounts nothing
 // but the 3D avatar and hands a script the controls a reviewer needs: fire a
@@ -19,7 +20,9 @@ import type { AppMode } from '../hooks/useAppMode'
 const params = new URLSearchParams(location.search)
 const num = (k: string, d: number) => { const v = Number(params.get(k)); return params.has(k) && Number.isFinite(v) ? v : d }
 const W = num('w', 480), H = num('h', 720)
-const BG = '#808080'
+const BG = params.get('bg') ?? '#808080'
+// ?house=rain,record,claude,unwell films the house's state around her.
+const HOUSE = forcedHouse() ?? undefined
 
 // Idle flourishes, blinks and saccades are Math.random; seeded (mulberry32) so
 // two runs of the same shot film the same thing.
@@ -254,6 +257,7 @@ const page = (s: LabState) => (
       trackPointer={false}
       viewYaw={s.yaw}
       quality={params.get('quality') === 'light' ? 'light' : 'full'}
+      house={HOUSE}
       onStatus={(status, detail) => {
         if (status === 'ready') { lab.isReady = true; resolveReady() }
         if (status === 'error') failed = detail ?? 'error'
