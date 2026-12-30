@@ -399,7 +399,7 @@ export class Rig {
             q1.setFromAxisAngle(f.axes[i]!, bends[i]! * curl)
             if (i === 0 && !f.thumb) {
               const fan = (f.order - 2) * 0.14 * spread + (f.order === 1 ? -0.5 : f.order === 2 ? 0.5 : 0) * vee
-              if (fan) q1.multiply(q2.setFromAxisAngle(Y, -out * fan))
+              if (fan) q1.multiply(q2.setFromAxisAngle(Y, out * fan))
             }
             this.setQ(f.bones[i], q1)
           }

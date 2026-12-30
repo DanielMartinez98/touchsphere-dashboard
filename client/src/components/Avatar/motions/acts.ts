@@ -493,8 +493,7 @@ export const ACTS: Record<string, Gesture> = {
       // The finish: a V by her eye, a hand on her hip, the hip out.
       { t: 0.33, hold: 1.4, ease: 'out', pose: {
         ...DANCE_SQUARE,
-        ...R({ hx: 0.42, hy: 0.06, hz: 0.36, px: 1, py: -0.9, pz: 0, fx: -0.1, dv: 0.1, tw: 0.05, ...HAND.PEACE,
-          vee: -0.42 }),   // minus parts the fingers: the rig's fan is reversed, and plus crosses them
+        ...R({ hx: 0.42, hy: 0.06, hz: 0.36, px: 1, py: -0.9, pz: 0, fx: -0.1, dv: 0.1, tw: 0.05, ...HAND.PEACE }),
         ...L(HAND_ON_HIP),
         wt: 1, hpX: 0.022, hpR: -0.15, hpY: -0.08, spP: 0, spR: 0.08, chP: -0.03, chR: 0.05, rfHeel: 0.4, hdR: -0.2, nkR: -0.06, hdP: -0.02 } },
     ],

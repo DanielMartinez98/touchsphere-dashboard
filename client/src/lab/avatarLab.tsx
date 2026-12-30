@@ -64,7 +64,7 @@ let resolveReady: () => void = () => {}
 let failed = ''
 
 // What bones() reports. "shoulder" is the upper-arm joint, "hand" the wrist,
-// "tip" the last index-finger bone the model has.
+// "tip" the last index-finger bone the model has, "mid" the middle finger's.
 const BONES: Record<string, VRMHumanBoneName[]> = {
   head: ['head'], chest: ['chest', 'upperChest', 'spine'], hips: ['hips'],
   shoulderL: ['leftUpperArm'], shoulderR: ['rightUpperArm'],
@@ -72,6 +72,8 @@ const BONES: Record<string, VRMHumanBoneName[]> = {
   handL: ['leftHand'], handR: ['rightHand'],
   tipL: ['leftIndexDistal', 'leftIndexIntermediate', 'leftIndexProximal'],
   tipR: ['rightIndexDistal', 'rightIndexIntermediate', 'rightIndexProximal'],
+  midL: ['leftMiddleDistal', 'leftMiddleIntermediate', 'leftMiddleProximal'],
+  midR: ['rightMiddleDistal', 'rightMiddleIntermediate', 'rightMiddleProximal'],
   kneeL: ['leftLowerLeg'], kneeR: ['rightLowerLeg'],
   footL: ['leftFoot'], footR: ['rightFoot'],
 }
