@@ -229,6 +229,8 @@ const BONES = ['head', 'chest', 'hips', 'shoulderL', 'shoulderR', 'elbowL', 'elb
 /** A foot within this of its lowest point in the shot counts as on the floor. */
 const FLOOR_EPS = 0.02
 const BODY_AXIS_R = 0.06
+/** A forearm or hand this far inside a body capsule is through it, not resting on it. */
+const CLIP_GATE = 0.035
 
 function summarise(frames) {
   const dt = 1 / FPS
@@ -278,6 +280,18 @@ function summarise(frames) {
     }
   }
   out.hands = { min: minH, through }
+  // Forearms and hands inside the body capsules (clip() in avatarLab.tsx):
+  // the deepest moment per part, and how long it lasted over the gate.
+  out.clip = {}
+  for (const part of ['torso', 'head', 'skirt', 'arms']) {
+    let worst = { m: 0, t: 0 }, over = 0
+    for (const f of frames) {
+      const m = f.clip?.[part] ?? 0
+      if (m > worst.m) worst = { m, t: f.t }
+      if (m > CLIP_GATE) over++
+    }
+    out.clip[part] = { ...worst, seconds: over * dt }
+  }
   return out
 }
 
@@ -295,6 +309,9 @@ function printSummary(s) {
   console.log(through.frames
     ? `    HAND THROUGH BODY? ${through.hand} within ${(through.closest * 100).toFixed(1)} cm of the body axis below the chest, ${through.frames} frames from ${through.first.toFixed(2)}s`
     : '    no hand within 6 cm of the body axis below the chest')
+  for (const [part, c] of Object.entries(s.clip ?? {})) {
+    if (c.m > 0.005) console.log(`    ${c.m > CLIP_GATE ? 'CLIP' : 'touch'} ${part.padEnd(5)} ${(c.m * 100).toFixed(1)} cm deep @ ${c.t.toFixed(2)}s${c.seconds ? `, over the gate for ${c.seconds.toFixed(2)} s` : ''}`)
+  }
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
