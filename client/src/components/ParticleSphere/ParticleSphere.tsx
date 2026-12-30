@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
 import type { AppMode } from '../../hooks/useAppMode'
 import type { HouseState } from '../../hooks/useHouseState'
+import { haloTexture, heartbeat, spriteTexture } from '../houseFx'
 
 const PARTICLE_COUNT = 3000
 const SPHERE_RADIUS = 120
@@ -28,35 +29,6 @@ const CLAUDE_TORUS = new THREE.Color(0xff7a45)
 const UNWELL_TINT  = new THREE.Color(0.55, 0.55, 0.6)  // washed-out grey-blue
 const GOLD         = new THREE.Color(1.0, 0.78, 0.25)
 const NO_HOUSE: HouseState = { rain: 0, record: false, claude: 0, unwell: false, unwellWhy: [] }
-
-/** A heartbeat in 0..1: two quick beats, then a rest, every 1.6 s. */
-function heartbeat(t: number): number {
-  const p = (t % 1.6) / 1.6
-  const beat = (c: number, w: number) => Math.max(0, 1 - Math.abs(p - c) / w)
-  return Math.max(beat(0.08, 0.08), beat(0.3, 0.09) * 0.7)
-}
-
-/** A soft sprite: a radial dot, or a thin vertical streak for rain. */
-function spriteTexture(kind: 'dot' | 'streak'): THREE.CanvasTexture {
-  const c = document.createElement('canvas')
-  c.width = 32; c.height = 32
-  const g = c.getContext('2d')!
-  if (kind === 'streak') {
-    const lin = g.createLinearGradient(0, 0, 0, 32)
-    lin.addColorStop(0, 'rgba(255,255,255,0)')
-    lin.addColorStop(1, 'rgba(255,255,255,1)')
-    g.fillStyle = lin
-    g.fillRect(14.5, 0, 3, 32)
-  } else {
-    const rad = g.createRadialGradient(16, 16, 0, 16, 16, 16)
-    rad.addColorStop(0, 'rgba(255,255,255,1)')
-    rad.addColorStop(0.35, 'rgba(255,255,255,0.6)')
-    rad.addColorStop(1, 'rgba(255,255,255,0)')
-    g.fillStyle = rad
-    g.fillRect(0, 0, 32, 32)
-  }
-  return new THREE.CanvasTexture(c)
-}
 
 interface Props {
   mode: AppMode
@@ -227,17 +199,7 @@ export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, vo
     // ── Claude halo: one soft orange disc behind the sphere that beats. The
     // particles' blue vertex colours cannot be tinted orange (the tint is a
     // multiplier), so the beat needs light of its own. One quad, one draw.
-    const haloCanvas = document.createElement('canvas')
-    haloCanvas.width = haloCanvas.height = 128
-    const hg = haloCanvas.getContext('2d')!
-    const hr = hg.createRadialGradient(64, 64, 0, 64, 64, 64)
-    hr.addColorStop(0,    'rgba(255,122,69,0.0)')
-    hr.addColorStop(0.55, 'rgba(255,122,69,0.35)')
-    hr.addColorStop(0.72, 'rgba(255,122,69,0.6)')
-    hr.addColorStop(1,    'rgba(255,122,69,0)')
-    hg.fillStyle = hr
-    hg.fillRect(0, 0, 128, 128)
-    const haloTex = new THREE.CanvasTexture(haloCanvas)
+    const haloTex = haloTexture()
     const haloMat = new THREE.SpriteMaterial({ map: haloTex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })
     const halo = new THREE.Sprite(haloMat)
     halo.scale.set(SPHERE_RADIUS * 3.0, SPHERE_RADIUS * 3.0, 1)

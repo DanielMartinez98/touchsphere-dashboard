@@ -37,7 +37,8 @@ const RAIN_MIN_CHANCE = 0.5
 const HEALTH_MS = 60_000
 const SUMMARY_MS = 60 * 60_000
 
-function forced(): HouseState | null {
+/** The signals `?house=` forces, or null when the address names none. */
+export function forcedHouse(): HouseState | null {
   try {
     const q = new URLSearchParams(window.location.search).get('house')
     if (q === null) return null
@@ -119,7 +120,7 @@ export function useHouseState(agents: AgentsView | null): HouseState {
   const record = useRecordDay()
   const rain = useMemo(() => rainSoon(timeline), [timeline])
   const claude = needsYou(agents).length + (agents?.threads?.needYou ?? 0)
-  const force = useMemo(() => forced(), [])
+  const force = useMemo(() => forcedHouse(), [])
 
   useEffect(() => {
     if (health.unwell) console.warn('[house] server unwell:', health.why.join(' '))

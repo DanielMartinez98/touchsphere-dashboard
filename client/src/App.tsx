@@ -413,6 +413,7 @@ function App() {
               offsetY={avatarFraming.offsetY}
               onStatus={setAvatarRuntime}
               onFps={noteAvatarFps}
+              house={house}
             />
           )}
         </Suspense>
