@@ -422,7 +422,7 @@ export const FLOURISHES: Record<string, Gesture> = {
 /** One-handed (or one-sided) gestures, each written for one hand. Asked for
  *  by name with an L on the end (`yawnL`), any gesture plays mirrored: see
  *  gestureNamed() in index.ts. */
-const HANDED = ['glance', 'hairFlick', 'headset', 'yawn', 'hi', 'explain', 'count', 'idea', 'me', 'present', 'tilt', 'chop', 'leek']
+const HANDED = ['glance', 'hairFlick', 'headset', 'yawn', 'hi', 'explain', 'count', 'idea', 'me', 'present', 'tilt', 'chop', 'leek', 'phone']
 
 // ── Choosing ─────────────────────────────────────────────────────────────────
 
@@ -441,6 +441,11 @@ export const TALK_ACTIONS: [string, number][] = [
 ]
 
 const LEEK_ACTION: [string, number] = ['leek', 1.2]
+/** The longer pieces (acts.ts), each rare: about one in fifteen of what she
+ *  does unasked is one of them. Off duty she plays and dances more and takes
+ *  fewer calls. */
+const ACT_ACTIONS: [string, number][] = [['phone', 0.45], ['game', 0.4], ['camera', 0.4], ['dance', 0.3]]
+const REST_ACT_ACTIONS: [string, number][] = [['game', 0.7], ['dance', 0.5], ['camera', 0.4], ['phone', 0.25]]
 
 /** Picks what she does next: by weight, never the same thing twice running
  *  (nor one of the last two while idle), and a one-handed gesture uses the
@@ -450,10 +455,13 @@ export class Repertoire {
   private hand: 'L' | '' = Math.random() < 0.5 ? 'L' : ''
   /** The model has the leek prop, so she may take it out now and then. */
   leek = false
+  /** She may start one of the longer acts on her own (a call, a game, a dance, the camera). */
+  acts = true
 
   idle(rest: boolean): string {
     const list = rest ? REST_ACTIONS : IDLE_ACTIONS
-    return this.pick(this.leek ? [...list, LEEK_ACTION] : list, 2)
+    const acts = !this.acts ? [] : rest ? REST_ACT_ACTIONS : ACT_ACTIONS
+    return this.pick([...list, ...(this.leek ? [LEEK_ACTION] : []), ...acts], 2)
   }
   talk(): string { return this.pick(TALK_ACTIONS, 1) }
 

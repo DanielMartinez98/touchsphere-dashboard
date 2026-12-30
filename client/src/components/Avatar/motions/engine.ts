@@ -67,6 +67,8 @@ import type { BodyMetrics, Pose } from '../rig'
 //                               //   both, or [her left, her right] for a wink
 //     mouth: (c) => ['aa', 0.6],// optional mouth shape; lip-sync wins while she speaks
 //     leek: (c) => 1,           // optional: the leek in her hand, 0..1 (see FLOURISHES.leek)
+//     prop: { name: 'phone', show: (c) => 1 },  // optional: a built prop, 'phone' or 'console' (props.ts, acts.ts)
+//     lights: (c) => 1,         // optional: the party lights, 0..1 (stage.ts)
 //     retractVia: { r: [0.5, 0, 0.3] },  // optional: a point the hand passes going home
 //     add(c, o) {               // optional: extra motion on top, through the springs.
 //       if (c.hold > 0) add(o, 'rdv', Math.sin(c.hold * 9) * 0.1 * c.w)   // c.w fades it in and out
@@ -462,6 +464,14 @@ export interface Gesture {
   leek?: (c: GestureClock) => number
   /** Which hand holds it. Default her right; mirrored() swaps it. */
   leekHand?: 'l' | 'r'
+  /** Something built for her to hold (props.ts): a phone in one hand, or a
+   *  handheld console between both. `show` is 0 away .. 1 there; like the
+   *  leek it appears, so bring it out where the hands are hidden. `hand` is
+   *  the phone's (default her right; mirrored() swaps it). */
+  prop?: { name: 'phone' | 'console'; hand?: 'l' | 'r'; show: (c: GestureClock) => number }
+  /** The party lights (stage.ts), 0 off .. 1 up: the room goes dark and
+   *  coloured beams sweep behind her. */
+  lights?: (c: GestureClock) => number
   /** Where the camera wants to be while this plays (see Shot); null hands it
    *  back to the state's own framing. The avatar eases toward it on a spring,
    *  so return the destination, not a path. Keep moves small: the camera
@@ -526,6 +536,7 @@ export function mirrored(g: Gesture): Gesture {
       add: mirrorFn(g.add),
       direct: mirrorFn(g.direct),
       leekHand: g.leek ? (g.leekHand === 'l' ? 'r' : 'l') : undefined,
+      prop: g.prop && { ...g.prop, hand: g.prop.hand === 'l' ? 'r' : 'l' },
       camera: camera && ((c) => {
         const at = camera(c); if (!at) return null
         shot.push = at.push; shot.y = at.y; shot.x = at.x === undefined ? undefined : -at.x
