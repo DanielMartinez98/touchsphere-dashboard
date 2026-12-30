@@ -85,7 +85,7 @@ const r4 = (n: number) => Math.round(n * 1e4) / 1e4
 // a rest ON the body reads 0 to 0.02, a pass THROUGH it reads 0.04 and up.
 // The pictures have the last word.
 const ca = new THREE.Vector3(), cb = new THREE.Vector3(), cp = new THREE.Vector3(), cq = new THREE.Vector3(), up = new THREE.Vector3()
-const V = (a: number[]) => new THREE.Vector3(a[0], a[1], a[2])
+const vec = (a: number[]) => new THREE.Vector3(a[0], a[1], a[2])
 const side = new THREE.Vector3()
 /** Distance from point p to segment a-b. `wide` > 1 makes the capsule that
  *  much wider across her shoulders than it is deep (a body is not round). */
@@ -99,14 +99,14 @@ function segDist(p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3, wide = 1)
 function clip(vrm: VRM, b: Record<string, number[]>) {
   const need = ['head', 'chest', 'hips', 'shoulderL', 'shoulderR', 'elbowL', 'elbowR', 'handL', 'handR', 'kneeL', 'kneeR']
   if (need.some(n => !b[n])) return null
-  const S = V(b.shoulderL!).distanceTo(V(b.shoulderR!)) / 2          // half the shoulder span
-  const hips = V(b.hips!), chest = V(b.chest!), head = V(b.head!)
-  const neck = V(b.shoulderL!).add(V(b.shoulderR!)).multiplyScalar(0.5)
+  const S = vec(b.shoulderL!).distanceTo(vec(b.shoulderR!)) / 2          // half the shoulder span
+  const hips = vec(b.hips!), chest = vec(b.chest!), head = vec(b.head!)
+  const neck = vec(b.shoulderL!).add(vec(b.shoulderR!)).multiplyScalar(0.5)
   const headNode = vrm.humanoid.getRawBoneNode('head')!
   up.set(0, 1, 0).applyQuaternion(headNode.getWorldQuaternion(new THREE.Quaternion()))
   const skull = head.clone().addScaledVector(up, S * 0.75)
-  const thighs = V(b.kneeL!).add(V(b.kneeR!)).multiplyScalar(0.5).lerp(hips, 0.45)
-  side.subVectors(V(b.shoulderL!), V(b.shoulderR!)).normalize()
+  const thighs = vec(b.kneeL!).add(vec(b.kneeR!)).multiplyScalar(0.5).lerp(hips, 0.45)
+  side.subVectors(vec(b.shoulderL!), vec(b.shoulderR!)).normalize()
   // [name, segment start, segment end, half depth front to back, width / depth]
   const body: [string, THREE.Vector3, THREE.Vector3, number, number][] = [
     ['torso', hips, chest, S * 0.52, 1.6], ['torso', chest, neck, S * 0.55, 1.5],
@@ -115,7 +115,7 @@ function clip(vrm: VRM, b: Record<string, number[]>) {
   ]
   const out: Record<string, number> = { torso: 0, head: 0, skirt: 0, arms: 0 }
   for (const s of ['L', 'R'] as const) {
-    const elbow = V(b['elbow' + s]!), hand = V(b['hand' + s]!), tip = b['tip' + s] ? V(b['tip' + s]!) : hand
+    const elbow = vec(b['elbow' + s]!), hand = vec(b['hand' + s]!), tip = b['tip' + s] ? vec(b['tip' + s]!) : hand
     // Probes down the forearm (the sleeve widens toward the wrist) and the hand.
     const probes: [THREE.Vector3, number][] = [0.35, 0.6, 0.85].map(k => [cp.clone().lerpVectors(elbow, hand, k), 0.035 + 0.02 * k] as [THREE.Vector3, number])
     probes.push([hand, 0.03], [hand.clone().lerp(tip, 0.6), 0.02])
@@ -125,7 +125,7 @@ function clip(vrm: VRM, b: Record<string, number[]>) {
     }
     // This forearm through the other arm (upper arm and forearm; not the hands, which may meet).
     const o = s === 'L' ? 'R' : 'L'
-    const oSh = V(b['shoulder' + o]!), oEl = V(b['elbow' + o]!), oHa = V(b['hand' + o]!)
+    const oSh = vec(b['shoulder' + o]!), oEl = vec(b['elbow' + o]!), oHa = vec(b['hand' + o]!)
     for (const [p, r] of probes.slice(0, 3)) {
       const depth = Math.max(0.04 + r - segDist(p, oSh, oEl), 0.04 + r - segDist(p, oEl, cp.clone().lerpVectors(oEl, oHa, 0.7)))
       if (depth > out.arms!) out.arms = r4(depth)
