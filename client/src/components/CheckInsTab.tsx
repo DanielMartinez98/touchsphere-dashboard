@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { onServerEvent } from '../hooks/useServerEvents'
 import { Card, Hint, PageIntro, Section, SwitchRow } from './settings/ui'
+import { DoorbellSettings } from './DoorbellSettings'
 
 type Level = 'off' | 'important' | 'helpful'
 interface Settings {
@@ -185,6 +186,8 @@ export function CheckInsTab() {
           <Stepper label="Break after" value={s.breakAfterMin} unit="min" step={15} min={0} max={480} onChange={v => save({ breakAfterMin: v })} />
         </Card>
       </Section>
+
+      <DoorbellSettings />
 
       <Section title="What she said" description="Every check-in, and why it came up. Kept on the server only, the last 60.">
         <Card className="divide-y divide-white/5">
