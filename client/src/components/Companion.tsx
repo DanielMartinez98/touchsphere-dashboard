@@ -18,7 +18,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Fragment } from 'react'
 import { inWrappedSeason, openWrapped, wrappedYear } from '../hooks/useWrapped'
-import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail, Asterisk, ChevronRight } from 'lucide-react'
+import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail, Asterisk, ChevronRight, Sofa } from 'lucide-react'
+import { openCouch, useCouchNow } from '../hooks/useCouch'
 import { TouchInput } from './TouchInput'
 import { TodayCard } from './widgets/TimeWidget/TodayCard'
 import { glassStyle } from './widgets/glass'
@@ -143,6 +144,8 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
   const [queued, setQueued] = useState<number>(0)
   const [busy, setBusy] = useState<string | null>(null)
   const plexOk = !!plexStatus?.enabled && plexStatus.services.plex.ok
+  const couch = useCouchNow(plexOk)
+  const onTv = couch?.session ?? null
 
   // How many pictures are drawing on the kiosk: the queue endpoint is the
   // catch-up half of the `image` event; polling it is enough for a badge.
@@ -422,6 +425,27 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
             )}
           </div>
         </section>
+        )}
+
+        {/* Couch mode: the TV's second screen, and the roulette. In rest mode,
+            or whenever a TV is playing, since that is when it is wanted. */}
+        {plexOk && (rest || onTv) && (
+          <section>
+            <SectionHead colour="#e5a00d">{onTv ? `On ${onTv.player.title}` : 'Couch'}</SectionHead>
+            <button type="button" onClick={() => openCouch()}
+              className="w-full text-left rounded-[24px] border p-3 flex items-center gap-3 active:scale-[0.99] transition" style={glassStyle('#e5a00d')}>
+              <div className="w-12 h-[72px] rounded-lg overflow-hidden bg-white/5 shrink-0 flex items-center justify-center text-[#e5a00d]">
+                {onTv?.thumb ? <img src={plexImg(onTv.thumb, 96) ?? ''} alt="" className="w-full h-full object-cover" /> : <Sofa size={22} />}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[16px] font-semibold leading-snug line-clamp-2">
+                  {onTv ? `${onTv.heading}${onTv.label ? ` · ${onTv.label}` : ''}` : 'Pick something for us'}
+                </p>
+                <p className="text-[14px] text-white/60 mt-1">{onTv ? `${onTv.player.state === 'paused' ? 'Paused · ' : ''}Who's in it, up next, pause` : 'Spin through your list and what is trending'}</p>
+              </div>
+              <ChevronRight size={18} className="text-white/40 shrink-0" />
+            </button>
+          </section>
         )}
 
         {/* Up next */}

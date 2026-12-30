@@ -23,7 +23,8 @@
     "test:daily-picture": "ts-node --transpile-only scripts/daily-picture-test.ts",
     "test:doorbell": "ts-node --transpile-only scripts/doorbell-test.ts",
     "test:checkup": "ts-node --transpile-only scripts/checkup-test.ts",
-    "test:stuck": "ts-node --transpile-only scripts/stuck-test.ts"
+    "test:stuck": "ts-node --transpile-only scripts/stuck-test.ts",
+    "test:couch": "ts-node --transpile-only scripts/couch-test.ts"
   },
   "keywords": [],
   "author": "",

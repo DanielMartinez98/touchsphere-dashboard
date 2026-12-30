@@ -49,6 +49,7 @@ import appStoreRouter from './routes/app-store'
 import { elevenLabsKeyState } from './config/keys'
 import { sweepInterrupted } from './guides'
 import { startPlexWatch } from './plex-watch'
+import { startCouchPoll } from './couch'
 import { startAiBoxProbe } from './ai-box'
 import { startAppStoreSync } from './app-store'
 import { startAgentsSweep, flushAgents } from './agents'
@@ -144,6 +145,7 @@ sweepInterrupted()
 // The Watch/Play list follows Plex: playing adds and starts a row, finishing
 // ticks it. No-op without a Plex URL.
 startPlexWatch()
+startCouchPoll()
 // Which GPU box the local AI goes to (Settings → AI box). No-op without AI_BOXES.
 startAiBoxProbe()
 // App Store Connect, hourly: a no-op until a key is saved in Settings → App Store.
@@ -337,7 +339,7 @@ app.use('/api/image', tileLimiter, imageRouter)
 // quietly put every poster on the 60-a-minute data budget. The old panel drew
 // ~35 posters a screen and stayed just under; a library page draws over a
 // hundred and 429'd on the second shelf.
-const PLEX_STRICT = /^\/(discover|request|requests|torrents|indexers)(\/|$)/
+const PLEX_STRICT = /^\/(discover|request|requests|torrents|indexers|couch\/pick)(\/|$)/
 app.use('/api/plex', (req, res, next) =>
   PLEX_STRICT.test(req.path) ? dataLimiter(req, res, next) : tileLimiter(req, res, next), plexRouter)
 // Artwork is split across both limiters. Cached covers are served off local

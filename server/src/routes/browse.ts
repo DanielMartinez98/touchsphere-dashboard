@@ -69,7 +69,11 @@ export type DisplayPayload =
   | { kind: 'plex'; action: 'open'; tab: 'library' | 'downloads' | 'requests' | 'indexers'; title: string; key?: string; query?: string }
   // The year in review (wrapped.ts), full screen as slides.
   | { kind: 'wrapped'; year: number }
+  // Couch mode: the second screen for a TV, optionally spinning the roulette to land on one pick.
+  | { kind: 'plex'; action: 'couch'; title: string; spin?: { from: 'list' | 'trending' | 'both'; land: CouchPick } }
   | { kind: 'close' }
+
+import type { CouchPick } from '../couch'
 
 // ── URL helpers ──────────────────────────────────────────────────────────────
 

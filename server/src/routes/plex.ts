@@ -8,6 +8,7 @@ import axios from 'axios'
 import crypto from 'crypto'
 import { broadcast, kioskCount } from './system'
 import { nudgePlexWatch } from '../plex-watch'
+import { couchNow, couchPool, playableKey } from '../couch'
 import { diagnose, diagnoseStack } from '../downloads'
 import { bulkState, cancelBulk, isBulkAction, startBulk, BULK_ACTIONS } from '../downloads-bulk'
 import {
@@ -32,6 +33,7 @@ import {
   plexOnDeck,
   plexPlayOn,
   plexPlayers,
+  plexPlayerCommand,
   plexRecentlyAdded,
   plexSearch,
   plexSelectStreams,
@@ -536,6 +538,63 @@ router.post('/remote', async (req: Request, res: Response) => {
   broadcast('plex-remote', { action, ...(action === 'play' ? { key, title } : {}) }, 'kiosk')
   console.log(`[plex] remote ${action}${key ? ` ${key}` : ''} → ${kiosks} kiosk(s)`)
   res.json({ ok: true, kiosks })
+})
+
+// ── Couch mode ───────────────────────────────────────────────────────────────
+// The kiosk as a second screen while Plex plays on a TV: what is on, who is in
+// it, what comes next, and a roulette for "what shall we watch". See couch.ts.
+
+router.get('/couch', async (_req: Request, res: Response) => {
+  if (!plexEnabled()) return disabled(res)
+  res.setHeader('Cache-Control', 'no-store')
+  try { res.json(await couchNow()) }
+  catch (err) { res.status(502).json({ error: `Plex: ${msg(err)}` }) }
+})
+
+router.get('/couch/pick', async (req: Request, res: Response) => {
+  if (!plexEnabled()) return disabled(res)
+  res.setHeader('Cache-Control', 'no-store')
+  const f = String(req.query['from'] ?? 'both')
+  const from = f === 'list' || f === 'trending' ? f : 'both'
+  try { res.json({ pool: await couchPool(from, req.query['playable'] === '1'), trending: seerrEnabled() }) }
+  catch (err) { res.status(502).json({ error: msg(err) }) }
+})
+
+/** Pause, resume or stop the TV. Answers with Plex's refusal when the app won't take remote commands. */
+router.post('/couch/tv', async (req: Request, res: Response) => {
+  if (!plexEnabled()) return disabled(res)
+  const body = (req.body ?? {}) as Record<string, unknown>
+  const action = body['action']
+  const player = typeof body['player'] === 'string' ? body['player'] : ''
+  if ((action !== 'pause' && action !== 'play' && action !== 'stop') || !/^[\w.:-]{1,128}$/.test(player)) {
+    return res.status(400).json({ error: 'action (pause|play|stop) and player required' })
+  }
+  try { await plexPlayerCommand(player, action); res.json({ ok: true }) }
+  catch (err) {
+    const status = axios.isAxiosError(err) ? err.response?.status : undefined
+    res.status(502).json({ error: status ? `That Plex app didn't take the command (${status}).` : `Plex: ${msg(err)}` })
+  }
+})
+
+/**
+ * Start something from the couch screen: on the TV when a player is named,
+ * else answer with the key so the kiosk plays it itself. A show resolves to
+ * its next episode, as everywhere else.
+ */
+router.post('/couch/play', async (req: Request, res: Response) => {
+  if (!plexEnabled()) return disabled(res)
+  const body = (req.body ?? {}) as Record<string, unknown>
+  const key = String(body['key'] ?? '')
+  const player = typeof body['player'] === 'string' ? body['player'] : ''
+  if (!/^\d+$/.test(key) || (player && !/^[\w.:-]{1,128}$/.test(player))) return res.status(400).json({ error: 'bad key or player' })
+  try {
+    const k = await playableKey(key)
+    if (player) await plexPlayOn(player, k)
+    nudgePlexWatch()
+    res.json({ ok: true, key: k, title: (await describe(k).catch(() => ({ title: 'Plex' }))).title })
+  } catch (err) {
+    res.status(502).json({ error: `Plex: ${msg(err)}` })
+  }
 })
 
 // ── Downloads ────────────────────────────────────────────────────────────────
