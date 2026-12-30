@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react'
 import { Asterisk, Brush, ChartColumn, Clapperboard, ClipboardCheck, ListChecks, Mail } from 'lucide-react'
 import Widget from './components/widgets/Widget'
 import ParticleSphere from './components/ParticleSphere/ParticleSphere'
+import { useHouseState } from './hooks/useHouseState'
 import TimeExpanded from './components/widgets/TimeWidget/TimeExpanded'
 import { PlexBadge, PlexCollapsed, usePlexSummary } from './components/widgets/PlexWidget/PlexWidget'
 import { Companion, type CornerTile } from './components/Companion'
@@ -155,6 +156,9 @@ function App() {
   // Claude Code sessions on every machine: in both modes, since sessions keep
   // running while the wall is on rest and "something wants you" is the point.
   const agents = useAgents(open === 'agents')
+  // What the sphere shows without a word: rain coming, a record app day,
+  // Claude waiting, the server unwell.
+  const house = useHouseState(agents.view)
   const voice = useVoice()
   const muted = useMuted()
   // The assistant owns its own face: it names a model from the catalogue, so
@@ -420,6 +424,7 @@ function App() {
           voiceListening={voice.isListening}
           voiceSpeaking={voice.isSpeaking}
           voiceVolume={voice.volume}
+          house={house}
         />
       )}
 

@@ -99,4 +99,52 @@ router.get('/', (_req: Request, res: Response) => {
   })
 })
 
+// ── GET /api/device/health ───────────────────────────────────────────────────
+// Whether the server is unwell, in a sentence per reason. The particle sphere
+// dims slowly while this has reasons (the "house state" in ParticleSphere),
+// so a threshold here is a promise that something is really wrong: a full
+// volume, a box that has been flat out for five minutes, memory nearly gone,
+// a chip running hot. Cheap: a statfs, /proc/meminfo and the load averages.
+
+const DISK_MIN_FREE_PCT = 5
+const DISK_MIN_FREE_GB  = 1
+const LOAD_PER_CPU_MAX  = 1.5
+const MEM_MIN_AVAIL_PCT = 5
+const TEMP_MAX_C        = 80
+
+/** MemAvailable (what Linux can hand out without swapping), not MemFree, which counts the page cache as used. */
+function memAvailablePct(): number | null {
+  const raw = readFileSafe('/proc/meminfo')
+  if (!raw) return null
+  const kb = (key: string) => { const m = raw.match(new RegExp(`^${key}:\\s+(\\d+)`, 'm')); return m ? Number(m[1]) : null }
+  const total = kb('MemTotal'), avail = kb('MemAvailable')
+  return total && avail !== null ? (avail / total) * 100 : null
+}
+
+export function serverHealth(): { ok: boolean; reasons: string[]; checkedAt: number } {
+  const reasons: string[] = []
+  try {
+    const st = fs.statfsSync(process.env['CACHE_DIR'] ?? '/tmp/touchsphere-cache')
+    const freeGb  = (st.bavail * st.bsize) / 1024 ** 3
+    const freePct = st.blocks > 0 ? (st.bavail / st.blocks) * 100 : 100
+    if (freePct < DISK_MIN_FREE_PCT || freeGb < DISK_MIN_FREE_GB) {
+      reasons.push(`The dashboard's disk is almost full: ${freeGb.toFixed(1)} GB left.`)
+    }
+  } catch { /* no volume to measure: say nothing rather than guess */ }
+  const cpus = Math.max(1, os.cpus().length)
+  const load5 = os.loadavg()[1]
+  if (load5 / cpus > LOAD_PER_CPU_MAX) reasons.push(`The server has been flat out for five minutes (load ${load5.toFixed(1)} on ${cpus} cores).`)
+  const mem = memAvailablePct()
+  if (mem !== null && mem < MEM_MIN_AVAIL_PCT) reasons.push(`The server is nearly out of memory (${mem.toFixed(0)}% free).`)
+  const rawTemp = readFileSafe('/sys/class/thermal/thermal_zone0/temp')
+  const temp = rawTemp && !isNaN(parseInt(rawTemp, 10)) ? parseInt(rawTemp, 10) / 1000 : null
+  if (temp !== null && temp > TEMP_MAX_C) reasons.push(`The server is running hot (${temp?.toFixed(0)} °C).`)
+  return { ok: reasons.length === 0, reasons, checkedAt: Date.now() }
+}
+
+router.get('/health', (_req: Request, res: Response) => {
+  res.set('Cache-Control', 'no-store')
+  res.json(serverHealth())
+})
+
 export default router
