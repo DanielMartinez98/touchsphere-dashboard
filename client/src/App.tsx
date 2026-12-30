@@ -36,6 +36,8 @@ import { useBuildReload } from './hooks/useBuildReload'
 import { NudgeBanner } from './components/NudgeBanner'
 import { DoorbellOverlay } from './components/DoorbellOverlay'
 import { listenForDoorbell, onDoorbellRing, playDoorChime, useDoorbell } from './hooks/useDoorbell'
+import { CheckupOverlay, CheckupToast } from './components/Checkup'
+import { setCheckupPlexHere } from './hooks/useCheckup'
 import { useWakeWord } from './hooks/useWakeWord'
 import { useTimers } from './hooks/useTimers'
 import { useStopwatch } from './hooks/useStopwatch'
@@ -238,6 +240,8 @@ function App() {
   useEffect(() => { modeRef.current = mode }, [mode])
   useEffect(() => onDrawPanelRequest(() => { if (modeRef.current !== 'work') setOpen('images') }), [])
   useEffect(() => onPlexPanelRequest(() => setOpen('plex')), [])
+  // The check-up's "Open Downloads" needs the Plex corner, which is the rest-mode one.
+  useEffect(() => { setCheckupPlexHere(mode === 'rest') }, [mode])
 
   const plexStatus = usePlexStatus()
   const plexSummary = usePlexSummary(plexStatus)
@@ -714,6 +718,10 @@ function App() {
 
       {/* An urgent check-in that met a busy screen, shown instead of spoken */}
       {nudges.banner && <NudgeBanner nudge={nudges.banner} onHear={nudges.hearBanner} onDismiss={nudges.dismissBanner} />}
+
+      {/* The morning server check-up: a note when it is in, and the card it opens. */}
+      {mode !== 'locked' && <CheckupToast />}
+      <CheckupOverlay />
 
       {/* Countdown timers & alarms — glanceable pills + ringing banner */}
       <TimersOverlay timers={timers} stopwatch={stopwatch} pills={!companion} />
