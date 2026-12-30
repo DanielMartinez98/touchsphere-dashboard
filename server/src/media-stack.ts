@@ -377,6 +377,58 @@ function metadata(data: unknown): PlexItem[] {
   return Array.isArray(list) ? (list as Raw[]).map(x => toItem(x)).filter((x): x is PlexItem => !!x) : []
 }
 
+/** One play from Plex's own watch history (`/status/sessions/history/all`). */
+export interface PlexHistoryEntry {
+  key: string
+  type: 'movie' | 'episode'
+  title: string
+  /** The show, for an episode. */
+  show?: string
+  showKey?: string
+  /** The show's poster for an episode, the film's own for a film. Plex-relative. */
+  thumb?: string
+  /** Epoch ms. */
+  viewedAt: number
+  accountId: number
+}
+
+/**
+ * Every film and episode Plex recorded as watched between two times, oldest
+ * first. Paged 500 at a time and capped at 20,000 plays, which is more than a
+ * year of anyone's evenings; music and clips are left out.
+ */
+export async function plexHistory(sinceMs: number, untilMs: number): Promise<PlexHistoryEntry[]> {
+  const out: PlexHistoryEntry[] = []
+  const PAGE = 500
+  for (let start = 0; start < 20_000; start += PAGE) {
+    const data = await plexGet('/status/sessions/history/all', {
+      sort: 'viewedAt:asc',
+      'viewedAt>': Math.floor(sinceMs / 1000),
+      'X-Plex-Container-Start': start,
+      'X-Plex-Container-Size': PAGE,
+    })
+    const list = container(data)['Metadata']
+    const rows = Array.isArray(list) ? (list as Raw[]) : []
+    for (const m of rows) {
+      const type = str(m['type'])
+      const at = (num(m['viewedAt']) ?? 0) * 1000
+      if ((type !== 'movie' && type !== 'episode') || !at || at < sinceMs || at >= untilMs) continue
+      const key = str(m['ratingKey']) ?? ''
+      const title = str(m['title']) ?? ''
+      if (!title) continue
+      const showKey = (str(m['grandparentKey']) ?? '').replace(/^\/library\/metadata\//, '') || undefined
+      out.push({
+        key, type, title, viewedAt: at, accountId: num(m['accountID']) ?? 0,
+        ...(type === 'episode' && str(m['grandparentTitle']) ? { show: str(m['grandparentTitle'])! } : {}),
+        ...(type === 'episode' && showKey ? { showKey } : {}),
+        ...((type === 'episode' ? str(m['grandparentThumb']) : str(m['thumb'])) ? { thumb: (type === 'episode' ? str(m['grandparentThumb']) : str(m['thumb']))! } : {}),
+      })
+    }
+    if (rows.length < PAGE) break
+  }
+  return out
+}
+
 export interface PlexIdentity { name: string; version: string; machineIdentifier: string }
 
 export async function plexIdentity(): Promise<PlexIdentity> {
@@ -1243,6 +1295,24 @@ export async function stackDownloadHealth(): Promise<StackHealth> {
     })(),
   ])
   return out
+}
+
+/**
+ * Every mount Sonarr (else Radarr) can see, with its free and total space.
+ * The morning check-up reads the whole list: the download mount is only one
+ * of them, and the library drive filling up is the one that bit before.
+ */
+export async function arrDiskSpace(): Promise<{ path: string; label: string; freeBytes: number; totalBytes: number }[]> {
+  const base = sonarrEnabled() ? SONARR_URL : radarrEnabled() ? RADARR_URL : ''
+  const key = sonarrEnabled() ? SONARR_KEY : radarrEnabled() ? RADARR_KEY : ''
+  if (!base) return []
+  const disks = await arrGet<Raw[]>(base, key, '/api/v3/diskspace')
+  if (!Array.isArray(disks)) return []
+  return disks.flatMap(d => {
+    const free = num(d['freeSpace']); const total = num(d['totalSpace'])
+    if (free === undefined || !total) return []
+    return [{ path: str(d['path']) ?? '', label: str(d['label']) ?? '', freeBytes: free, totalBytes: total }]
+  })
 }
 
 /** Ask the trackers again now, verify the data, or jump the queue. */

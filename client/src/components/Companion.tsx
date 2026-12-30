@@ -17,6 +17,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Fragment } from 'react'
+import { inWrappedSeason, openWrapped, wrappedYear } from '../hooks/useWrapped'
 import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail, Asterisk, ChevronRight } from 'lucide-react'
 import { TouchInput } from './TouchInput'
 import { TodayCard } from './widgets/TimeWidget/TodayCard'
@@ -252,6 +253,18 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
             )}
           </div>
         </div>
+        {/* The year in review, around New Year only. */}
+        {inWrappedSeason() && (
+          <button type="button" onClick={() => openWrapped()}
+            className="h-14 px-4 rounded-2xl bg-gradient-to-r from-violet-600/70 to-pink-500/70 border border-pink-300/30 flex items-center gap-3 text-left active:scale-[0.98]">
+            <Sparkles size={22} className="text-pink-100 shrink-0" />
+            <span className="flex-1 min-w-0">
+              <span className="block text-[16px] font-bold leading-tight">Your {wrappedYear()} Wrapped</span>
+              <span className="block text-[13px] text-white/75 leading-tight">The year on TouchSphere, in a minute</span>
+            </span>
+            <ChevronRight size={20} className="text-white/70 shrink-0" />
+          </button>
+        )}
       </div>
 
       {agent ? (
