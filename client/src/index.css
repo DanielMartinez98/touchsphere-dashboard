@@ -333,3 +333,15 @@
 }
 .agents-needs { animation: agents-needs 2.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .agents-needs { animation: none; } }
+
+/* A slow graphics chip (the kiosk's Pi) gets no frosted glass: utils/gpu.ts
+   sets data-gpu at boot. Measured there, the blur alone took the screen from
+   60 fps to 19. `contain: layout` keeps what the filter also did for layout
+   (a containing block for fixed children, a stacking context), so nothing
+   inside a card moves. Cards are darker instead, to stay readable. */
+:root[data-gpu="slow"] [class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  contain: layout;
+}
+:root[data-gpu="slow"] .bg-black\/55[class*="backdrop-blur"] { background-color: rgb(0 0 0 / 0.86); }

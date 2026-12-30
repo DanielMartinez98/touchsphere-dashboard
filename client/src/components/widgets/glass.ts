@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { glassOff } from '../../utils/gpu'
 
 /**
  * The surface every card on the home screen shares: dark frosted glass with
@@ -7,8 +8,11 @@ import type { CSSProperties } from 'react'
  */
 export function glassStyle(accent?: string): CSSProperties {
   if (!accent) return {}
+  // With no blur behind it (a slow graphics chip) the card has to carry its
+  // own contrast, so the same wash sits on a nearly solid layer there.
+  const wash = `linear-gradient(140deg, ${accent}2e 0%, ${accent}0d 42%, rgba(8,10,18,0.62) 100%)`
   return {
-    background: `linear-gradient(140deg, ${accent}2e 0%, ${accent}0d 42%, rgba(8,10,18,0.62) 100%)`,
+    background: glassOff() ? `${wash}, rgba(8,10,18,0.84)` : wash,
     borderColor: `${accent}40`,
     boxShadow: `0 18px 40px -18px ${accent}66, inset 0 1px 0 rgba(255,255,255,0.06)`,
   }
