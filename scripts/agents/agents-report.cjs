@@ -18,6 +18,11 @@
 // (up to 8,000 characters) and Claude's final message of a turn (up to 4,000), so
 // the Claude corner can show what was asked and what came back.
 //
+// As "agents-report.cjs answer" it is a synchronous hook instead: a question
+// Claude asks the person (its words and options) or a permission request (the
+// tool and its few words) goes to the dashboard, and the person's answer there
+// comes back as the hook's decision (see answerMode).
+//
 // Config: ~/.touchsphere/agents.json  { "url": "...", "token": "...", "machine": "...", "prompts": true }
 // or env TS_AGENTS_URL / TS_AGENTS_TOKEN / TS_AGENTS_MACHINE / TS_AGENTS_PROMPTS=1|0 (env wins).
 // Debug: TS_AGENTS_DUMP=<dir> also writes each raw hook input there (local only).
@@ -30,10 +35,17 @@ const HTTP_TIMEOUT_MS = 1200      // under SessionEnd's 1.5 s budget
 const HARD_EXIT_MS    = 1400      // whatever happens, be gone by then
 const MAX_STDIN       = 16 * 1024 * 1024
 
+// "answer": the same script as a SYNCHRONOUS hook on PermissionRequest (which
+// also fires for AskUserQuestion), which asks the dashboard and waits for the person to
+// answer there (a tap, or out loud to the voice assistant). See answerMode below.
+const ANSWER = process.argv[2] === 'answer'
+/** However long the dashboard says, never longer than this: a stuck hook must not hold a session. */
+const ANSWER_MAX_MS = 300_000
+
 const bye = () => process.exit(0)
 process.on('uncaughtException', bye)
 process.on('unhandledRejection', bye)
-setTimeout(bye, HARD_EXIT_MS)
+setTimeout(bye, ANSWER ? ANSWER_MAX_MS + 10_000 : HARD_EXIT_MS)
 
 /** Which copy of this script is installed: the dashboard compares it with the one it serves. */
 function ownRv() {
@@ -50,6 +62,8 @@ function config() {
     machine:     env.TS_AGENTS_MACHINE || file.machine || (env.CLAUDE_CODE_REMOTE === 'true' ? 'cloud' : os.hostname()),
     promptChars: Number(file.promptChars) > 0 ? Math.min(Number(file.promptChars), 200) : 0,
     prompts:     env.TS_AGENTS_PROMPTS ? env.TS_AGENTS_PROMPTS === '1' : file.prompts === true,
+    // Answering from the dashboard: on unless "answer": false (or TS_AGENTS_NO_ANSWER=1).
+    answer:      env.TS_AGENTS_NO_ANSWER === '1' ? false : file.answer !== false,
   }
 }
 
@@ -173,6 +187,89 @@ function post(cfg, body) {
   req.end(data)
 }
 
+// ── answer mode ─────────────────────────────────────────────────────────────
+//
+// Claude asks the person something (AskUserQuestion), or wants permission for a
+// tool call. The question goes to the dashboard, and this hook waits, in long
+// polls, for as long as the dashboard says (Settings: 45 s by default). An
+// answer is printed in Claude Code's own hook shape and Claude carries on; no
+// answer, any error, or the dashboard saying "don't wait", and this prints
+// nothing, so the computer shows its own prompt exactly as it would have.
+//
+// What leaves the computer: the question and its options as Claude wrote them
+// for the person, or for a permission the tool's name and its few words (Bash's
+// own description, a file's base name), never a command or a file's contents.
+
+function request(cfg, method, p, body, timeoutMs) {
+  return new Promise(resolve => {
+    const target = cfg.url + p
+    const data = body === undefined ? undefined : JSON.stringify(body)
+    let u
+    try { u = new URL(target) } catch { return resolve(null) }
+    const lib = u.protocol === 'http:' ? require('http') : require('https')
+    const headers = { 'x-agents-token': cfg.token || '' }
+    if (data) { headers['content-type'] = 'application/json'; headers['content-length'] = Buffer.byteLength(data) }
+    const req = lib.request(u, { method, headers, timeout: timeoutMs }, res => {
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', c => { text += c; if (text.length > 1e6) req.destroy() })
+      res.on('end', () => { if (res.statusCode !== 200) return resolve(null); try { resolve(JSON.parse(text)) } catch { resolve(null) } })
+      res.on('error', () => resolve(null))
+    })
+    req.on('timeout', () => { req.destroy(); resolve(null) })
+    req.on('error', () => resolve(null))
+    req.end(data)
+  })
+}
+
+function print(obj) { process.stdout.write(JSON.stringify(obj)); process.exit(0) }
+
+async function answerMode(cfg, h) {
+  const ev = h.hook_event_name
+  const tool = h.tool_name
+  // Only a computer: a cloud session is a project thread, answered in Claude.
+  // Only a session someone could answer: not a chat the dashboard itself started.
+  if (!cfg.answer || CLOUD || process.env.TS_AGENTS_JOB) return bye()
+  // PermissionRequest, not PreToolUse, for Claude's questions too: where the
+  // computer has its own prompt host (the Claude app), the hook runs ALONGSIDE
+  // the prompt on screen and whichever is answered first wins, so waiting here
+  // never hides the question from someone sitting at that computer.
+  if (ev !== 'PermissionRequest' || tool === 'ExitPlanMode') return bye()
+  const kind = tool === 'AskUserQuestion' ? 'question' : 'permission'
+  const input = h.tool_input && typeof h.tool_input === 'object' ? h.tool_input : {}
+  if (kind === 'question' && (!Array.isArray(input.questions) || input.questions.length === 0)) return bye()
+  if (kind === 'question' && input.answers && typeof input.answers === 'object' && Object.keys(input.answers).length) return bye()   // already answered
+  const questions = kind === 'question' ? input.questions.slice(0, 4).map(q => ({
+    question: str(q && q.question, 400), header: str(q && q.header, 40), multiSelect: q && q.multiSelect === true,
+    options: (Array.isArray(q && q.options) ? q.options : []).slice(0, 8).map(o => ({ label: str(o && o.label, 120), description: str(o && o.description, 240) })),
+  })) : undefined
+  const started = Date.now()
+  const made = await request(cfg, 'POST', '/api/agents/ask', {
+    machine: cfg.machine, session_id: h.session_id, cwd: str(h.cwd, 300), kind,
+    tool: str(tool, 80), label: toolLabel(tool, input), questions,
+  }, 5000)
+  if (!made || !made.id || !(made.waitMs > 0)) return bye()
+  const deadline = started + Math.min(made.waitMs, ANSWER_MAX_MS)
+  const close = why => request(cfg, 'POST', `/api/agents/ask/${made.id}/close`, { why }, 2000).then(bye, bye)
+  while (Date.now() < deadline) {
+    const left = deadline - Date.now()
+    const r = await request(cfg, 'GET', `/api/agents/ask/${made.id}/wait?ms=${Math.min(left, 20_000)}`, undefined, Math.min(left, 20_000) + 5000)
+    if (!r) { await new Promise(res => setTimeout(res, Math.min(2000, Math.max(0, deadline - Date.now())))); continue }
+    if (r.state === 'gone') return bye()
+    if (r.state !== 'answered' || !r.answer) continue
+    const a = r.answer
+    if (kind === 'question') {
+      if (!a.answers || typeof a.answers !== 'object') return bye()
+      return print({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow', updatedInput: { ...input, answers: a.answers } } } })
+    }
+    if (typeof a.allow !== 'boolean') return bye()
+    return print({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: a.allow
+      ? { behavior: 'allow' }
+      : { behavior: 'deny', message: 'The person said no from the TouchSphere dashboard.' } } })
+  }
+  return close('nobody answered in time, so the computer asked on its own screen')
+}
+
 const cfg = config()
 if (!cfg.url) bye()
 
@@ -186,6 +283,7 @@ process.stdin.on('end', () => {
   try { hook = JSON.parse(raw) } catch { return bye() }
   if (!hook || typeof hook.session_id !== 'string' || typeof hook.hook_event_name !== 'string') return bye()
   const dump = process.env.TS_AGENTS_DUMP
+  if (ANSWER) return void answerMode(cfg, hook).catch(bye)
   if (dump) { try { fs.mkdirSync(dump, { recursive: true }); fs.appendFileSync(path.join(dump, hook.session_id + '.jsonl'), raw.trim() + '\n') } catch { /* debug only */ } }
   post(cfg, trim(hook, cfg))
 })

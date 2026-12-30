@@ -30,6 +30,7 @@
 // `minGapMin` (an urgent one may come sooner), nothing said twice (by key, for
 // a day), and in rest mode only the urgent kind.
 
+import { askSpeech, askSummary, onAskEvents, readAskSettings } from './agents-asks'
 import fs from 'fs'
 import path from 'path'
 import { broadcast, kioskCount } from './routes/system'
@@ -288,9 +289,11 @@ export function someoneThere(now = Date.now()): { there: boolean; how: string } 
   return { there: false, how: 'no sensor reading and no recent touch' }
 }
 
-export function gate(urgency: NudgeUrgency, now = Date.now(), s = readNudgeSettings(), source?: Nudge['source']): { ok: boolean; why: string } {
+export function gate(urgency: NudgeUrgency, now = Date.now(), s = readNudgeSettings(), source?: Nudge['source'], ask = false): { ok: boolean; why: string } {
   loadRun()
-  if (s.level === 'off') return { ok: false, why: 'Check-ins are off.' }
+  // A question from Claude has its own switch (Settings → Check-ins → Claude's questions):
+  // check-ins being off, and the gap between two of them, do not hold it back.
+  if (s.level === 'off' && !ask) return { ok: false, why: 'Check-ins are off.' }
   if (s.snoozeUntil && Date.parse(s.snoozeUntil) > now) return { ok: false, why: `Snoozed until ${clock(s.snoozeUntil)}.` }
   if (inQuietHours(s, new Date(now))) return { ok: false, why: `Quiet hours (${s.quietFrom} to ${s.quietTo}).` }
   const mode = appMode()
@@ -303,7 +306,7 @@ export function gate(urgency: NudgeUrgency, now = Date.now(), s = readNudgeSetti
   if (!who.there) return { ok: false, why: `Nobody there (${who.how}).` }
   const gap = (now - run.lastSaidAt) / 60_000
   const need = urgency === 'urgent' ? 5 : s.minGapMin
-  if (gap < need) return { ok: false, why: `Spoke ${Math.round(gap)} min ago; waits ${need} min between check-ins.` }
+  if (gap < need && !ask) return { ok: false, why: `Spoke ${Math.round(gap)} min ago; waits ${need} min between check-ins.` }
   return { ok: true, why: `Ready (${who.how}).` }
 }
 
@@ -515,14 +518,16 @@ function dropPending(note: string): void {
 }
 
 /** Put one up for the kiosk, if the gate allows and it was not said already. */
-export function offer(n: Nudge, opts: { force?: boolean } = {}): boolean {
+export function offer(n: Nudge, opts: { force?: boolean; ask?: boolean } = {}): boolean {
   loadRun()
   if (!opts.force) {
     if (run.said[n.key]) return false
-    const g = gate(n.urgency, Date.now(), readNudgeSettings(), n.source)
+    const g = gate(n.urgency, Date.now(), readNudgeSettings(), n.source, opts.ask)
     if (!g.ok) return false
     // An urgent one replaces a waiting ordinary one; otherwise first come.
-    if (pending && !(n.urgency === 'urgent' && pending.urgency !== 'urgent')) return false
+    // A question from Claude goes first: a computer is waiting on it.
+    if (pending && !opts.ask && !(n.urgency === 'urgent' && pending.urgency !== 'urgent')) return false
+    if (pending && opts.ask && pending.key.startsWith('ask:')) return false
   }
   if (pending) dropPending('replaced')
   pending = n; claimedBy = null
@@ -627,6 +632,19 @@ async function arrived(awayMs: number): Promise<void> {
 
 export function startNudges(): void {
   loadRun()
+  // Claude asks something on a computer: she reads it out, and the answer goes back (agents-asks.ts).
+  onAskEvents({
+    added: a => {
+      if (!readAskSettings().speak) return
+      const n = make({
+        key: `ask:${a.id}`, source: 'claude', urgency: 'urgent', text: askSpeech(a),
+        short: `Claude on ${a.machine} asks: ${askSummary(a)}`.slice(0, 140),
+        why: `Claude on ${a.machine} is waiting for an answer`, followUp: true, expiresAt: a.expiresAt - 3000,
+      })
+      if (!offer(n, { ask: true })) console.log(`[nudges] Claude's question not read out: ${gate('urgent', Date.now(), readNudgeSettings(), 'claude', true).why}`)
+    },
+    ended: a => { if (pending?.key === `ask:${a.id}` && !claimedBy) dropPending(a.state === 'answered' ? 'answered on a screen' : 'no longer waiting') },
+  })
   onPresenceFlip((present, previousForMs) => {
     if (present && previousForMs > 0) void arrived(previousForMs)
   })

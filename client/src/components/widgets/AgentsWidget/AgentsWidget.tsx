@@ -27,6 +27,8 @@ import { useAgentLogs, useClaudeChats } from '../../../hooks/useClaudeChats'
 import { conversationKeys, useConversations } from '../../../hooks/useConversations'
 import { useProjectThreads } from '../../../hooks/useProjectThreads'
 import { AskClaude } from './AskClaude'
+import { AskSettingsSection, AsksSection } from './Asks'
+import { useClaudeAsks } from '../../../hooks/useClaudeAsks'
 import { ChatsSection } from './Chats'
 import { ComputersSection } from './Computers'
 import { ConversationsSection } from './Conversations'
@@ -222,6 +224,7 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
   const chats = useClaudeChats()
   const threads = useProjectThreads()
   const conv = useConversations()
+  const asks = useClaudeAsks()
   const { logs } = useAgentLogs()
   // null = nobody has touched it: open only while no computer has ever reported.
   const [connect, setConnect] = useState<boolean | null>(null)
@@ -338,6 +341,7 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
 
       {tab === 'now' && (
         <>
+          <AsksSection asks={asks} />
           {/* The three questions a glance asks, as filters: tap one to see only
               those rows, tap it again for everything. */}
           <div role="group" aria-label="Show only" className="grid grid-cols-3 gap-2 lg:max-w-[720px]">
@@ -399,6 +403,7 @@ export function AgentsExpanded({ agents }: { agents: AgentsState }) {
         </div>
       )}
 
+      {tab === 'computers' && <AskSettingsSection asks={asks} />}
       {tab === 'computers' && view && (
         <ComputersSection machines={machines} now={now} onForget={forget}
           connectOpen={connectOpen} onConnectToggle={() => setConnect(!connectOpen)}

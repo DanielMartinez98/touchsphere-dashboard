@@ -5,6 +5,7 @@
 // answer, and one tapped there can be asked about, or continued, out loud.
 
 import { machineInfos, type MachineInfo } from '../agents'
+import { answerAsk, askSummary, waitingAsks, yesNo, AskError } from '../agents-asks'
 import { chooseMachine, createJob, getJob, jobsView, newestReplyable, replyJob, type ClaudeJob } from '../claude-jobs'
 
 export const CLAUDE_TOOLS = [
@@ -38,6 +39,33 @@ export const CLAUDE_TOOLS = [
       description:
         'What came of the prompts sent to Claude from this dashboard: which are still running (and what Claude ' +
         'is doing right now) and what Claude answered. Use for "what did Claude say", "is Claude done", "what did Claude find".',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'answer_claude',
+      description:
+        'Answer a question or a permission request that Claude Code on one of the user\'s computers is waiting on ' +
+        '(the system prompt lists them under CLAUDE IS WAITING, with ids). Use when the user picks an option ' +
+        '("the first one", "go with React", "number two") or says yes or no to a permission ("allow it", "no, don\'t"). ' +
+        'Pass their choice in their own words; never choose for them.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'The id of the question, from CLAUDE IS WAITING. Empty when only one is waiting.' },
+          choices: { type: 'array', items: { type: 'string' }, description: 'For a question: the user\'s choice for each of its questions, in order, in their words ("the first one", "React").' },
+          allow: { type: 'boolean', description: 'For a permission request or a plan: true to allow it, false to refuse.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'claude_waiting',
+      description: 'Read out what Claude Code on the user\'s computers is waiting for them to answer. Use for "what is Claude asking", "read me Claude\'s question again".',
       parameters: { type: 'object', properties: {} },
     },
   },
@@ -79,8 +107,38 @@ function describe(j: ClaudeJob): string {
   }
 }
 
+function answerTool(args: Record<string, unknown>): string {
+  const waiting = waitingAsks()
+  if (waiting.length === 0) return 'Claude is not waiting for an answer on any computer right now (it may have been answered on the computer, or it stopped waiting and asked there).'
+  const id = typeof args['id'] === 'string' ? args['id'].trim() : ''
+  const a = id ? waiting.find(w => w.id === id) : waiting.length === 1 ? waiting[0] : undefined
+  if (!a) return `Which one? Claude is waiting on ${waiting.length} things: ${waiting.map(w => `${w.id} on ${w.machine}: ${askSummary(w)}`).join('; ')}. Call answer_claude again with the id.`
+  try {
+    if (a.kind === 'question') {
+      let choices = Array.isArray(args['choices']) ? args['choices'].map(c => String(c ?? '')) : typeof args['choices'] === 'string' ? [args['choices']] : []
+      if (choices.length === 0 && typeof args['choice'] === 'string') choices = [args['choice']]
+      const done = answerAsk(a.id, { choices, by: 'voice' })
+      const picked = Object.entries(done.answer?.answers ?? {}).map(([q, v]) => `"${v}" for "${q}"`).join(' and ')
+      return `Answered Claude on ${a.machine}: ${picked}. Claude carries on with it. Tell the user in a few words what you sent.`
+    }
+    let allow = typeof args['allow'] === 'boolean' ? args['allow'] : undefined
+    if (allow === undefined && Array.isArray(args['choices']) && typeof args['choices'][0] === 'string') allow = yesNo(args['choices'][0]) ?? undefined
+    if (allow === undefined) return 'Is that a yes or a no? Ask the user, then call answer_claude with allow true or false.'
+    answerAsk(a.id, { allow, by: 'voice' })
+    return allow ? `Allowed it on ${a.machine}; Claude carries on.` : `Refused it on ${a.machine}; Claude is told no and finds another way or asks.`
+  } catch (err) {
+    return err instanceof AskError ? `Could not answer: ${err.message}` : `Could not answer: ${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
 /** Text for the model, or null when the tool is not ours. */
 export async function runClaudeTool(name: string, args: Record<string, unknown>): Promise<string | null> {
+  if (name === 'answer_claude') return answerTool(args)
+  if (name === 'claude_waiting') {
+    const w = waitingAsks()
+    if (w.length === 0) return 'Claude is not waiting for an answer on any computer right now.'
+    return `Claude is waiting on:\n${w.map(a => `- ${a.id} on ${a.machine}${a.project ? ` (${a.project})` : ''}: ${a.kind === 'question' ? a.questions.map(q => `${q.question} Options: ${q.options.map((o, i) => `${i + 1}, ${o.label}`).join('; ')}`).join(' ') : askSummary(a)}`).join('\n')}\nRead it to the user and ask which they want.`
+  }
   if (name === 'claude_answers') {
     const { jobs } = jobsView()
     if (jobs.length === 0) return 'Nothing has been sent to Claude from this dashboard yet.'
