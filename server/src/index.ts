@@ -34,6 +34,8 @@ import deployRouter from './routes/deploy'
 import presenceRouter from './routes/presence'
 import nudgesRouter from './routes/nudges'
 import { startNudges } from './nudges'
+import checkupRouter from './routes/checkup'
+import { startCheckup } from './checkup'
 import agentsRouter, { agentsPublicRouter } from './routes/agents'
 import aiBoxRouter from './routes/ai-box'
 import aiDevicesRouter from './routes/ai-devices'
@@ -148,6 +150,8 @@ startMetaAdsSync()
 // Claude Code sessions reported by hooks: mark quiet ones, expire ended ones.
 startAgentsSweep()
 startNudges()
+// The morning server check-up: disks, stuck downloads, imports, missing, AI PCs.
+startCheckup()
 // Keep the last few seconds of agent state across a restart.
 for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { flushAgents(); process.exit(0) })
 
@@ -278,6 +282,7 @@ app.use('/api/deploy', deployRouter)
 // 30 s) and the screen and the assistant read from it.
 app.use('/api/presence', dataLimiter, presenceRouter)
 app.use('/api/nudges', dataLimiter, nudgesRouter)
+app.use('/api/checkup', dataLimiter, checkupRouter)
 // The Agents corner. Hooks post an event per tool call from every Claude Code
 // session on every machine, so a busy minute is hundreds of posts: its own
 // budget, well above the corners' 60.

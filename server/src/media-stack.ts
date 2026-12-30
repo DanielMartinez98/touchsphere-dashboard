@@ -1245,6 +1245,24 @@ export async function stackDownloadHealth(): Promise<StackHealth> {
   return out
 }
 
+/**
+ * Every mount Sonarr (else Radarr) can see, with its free and total space.
+ * The morning check-up reads the whole list: the download mount is only one
+ * of them, and the library drive filling up is the one that bit before.
+ */
+export async function arrDiskSpace(): Promise<{ path: string; label: string; freeBytes: number; totalBytes: number }[]> {
+  const base = sonarrEnabled() ? SONARR_URL : radarrEnabled() ? RADARR_URL : ''
+  const key = sonarrEnabled() ? SONARR_KEY : radarrEnabled() ? RADARR_KEY : ''
+  if (!base) return []
+  const disks = await arrGet<Raw[]>(base, key, '/api/v3/diskspace')
+  if (!Array.isArray(disks)) return []
+  return disks.flatMap(d => {
+    const free = num(d['freeSpace']); const total = num(d['totalSpace'])
+    if (free === undefined || !total) return []
+    return [{ path: str(d['path']) ?? '', label: str(d['label']) ?? '', freeBytes: free, totalBytes: total }]
+  })
+}
+
 /** Ask the trackers again now, verify the data, or jump the queue. */
 export async function torrentCommand(hash: string, action: 'recheck' | 'reannounce' | 'force-start' | 'top'): Promise<void> {
   if (action === 'recheck')    { await qbitFetch('/api/v2/torrents/recheck', { hashes: hash }, 'post'); return }
