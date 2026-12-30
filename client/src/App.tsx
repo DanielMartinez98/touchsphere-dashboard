@@ -49,6 +49,7 @@ import { TimersOverlay } from './components/TimersOverlay'
 import { BrowserOverlay } from './components/BrowserOverlay'
 import { GuideOverlay } from './components/GuideOverlay'
 import { ImageOverlay } from './components/ImageOverlay'
+import { WrappedOverlay } from './components/Wrapped/WrappedOverlay'
 import { openGuide } from './hooks/useGuideOverlay'
 import { openImage } from './hooks/useImageOverlay'
 import { onDrawPanelRequest } from './hooks/useImagePrompt'
@@ -698,6 +699,13 @@ function App() {
       {/* Above the browser window and the guide — a picture is the thing that
           was just asked for, and it can be asked for while a video is playing. */}
       <ImageOverlay />
+
+      {/* The year in review: from the dock in late December and January, or
+          "show me my year". Under a generated picture, over everything else. */}
+      <WrappedOverlay
+        voice={{ speak: (t: string) => voice.speakFirst(t, false), stop: voice.stopSpeaking, speaking: voice.isSpeaking }}
+        companion={companion}
+      />
 
       {/* Away — the desk has been empty for a while: dim the whole screen
           (over every overlay, under the lock) and let the first tap through. */}

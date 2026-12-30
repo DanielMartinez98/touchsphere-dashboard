@@ -99,7 +99,7 @@ function toEvent(key: string, event: VEvent): CalendarEvent {
 
 const ICAL_TIMEOUT_MS = 10_000
 
-function fetchIcal(url: string) {
+export function fetchIcal(url: string) {
   return Promise.race([
     ical.async.fromURL(url),
     new Promise<never>((_, reject) =>
