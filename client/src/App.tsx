@@ -42,6 +42,7 @@ import { LockScreen } from './components/LockScreen'
 import { SettingsPanel } from './components/SettingsPanel'
 import { FocusTimer } from './components/FocusTimer'
 import { useFocusTimer, isResting } from './hooks/useFocusTimer'
+import { DailyBackdrop, DailyVerdictCard } from './components/DailyPicture'
 import { HomeDock } from './components/HomeDock'
 import { VoiceInterface } from './components/VoiceInterface'
 import { BedtimeBanner } from './components/BedtimeBanner'
@@ -362,6 +363,9 @@ function App() {
               : 'bg-[radial-gradient(ellipse_at_center,#0a0f2e_0%,#000000_70%)]'
         }`}
       />
+      {/* Picture of the day — painted overnight, behind the rest screen only.
+          Under the drift layer so the room still breathes over it. */}
+      {!companion && <DailyBackdrop show={mode === 'rest'} />}
       {/* Ambient drift — a second hue breathing in over ~90s so the backdrop
           feels alive without costing the Pi anything (opacity-only animation) */}
       <div
@@ -642,6 +646,9 @@ function App() {
           mode only, and out of the way during a voice turn, whose transcript
           and Stop button use the same slot (unless it is ringing). */}
       {!companion && (mode === 'work' || focus.ringing) && (focus.ringing || !(voice.isListening || voice.isThinking || voice.isSpeaking)) && <FocusTimer />}
+
+      {/* Keep or skip the picture of the day — rest mode's use of that slot. */}
+      {!companion && mode === 'rest' && <DailyVerdictCard hidden={open !== null || voice.isListening || voice.isThinking || voice.isSpeaking} />}
 
       {/* Bottom-Center — the dock: Settings, the mic mute and typing. The
           settings panel itself opens on the dock's event (and the phone's gear). */}

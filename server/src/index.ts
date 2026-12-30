@@ -35,6 +35,8 @@ import presenceRouter from './routes/presence'
 import nudgesRouter from './routes/nudges'
 import wrappedRouter from './routes/wrapped'
 import { startNudges } from './nudges'
+import { startDailyPicture } from './daily-picture'
+import dailyPictureRouter from './routes/daily-picture'
 import agentsRouter, { agentsPublicRouter } from './routes/agents'
 import aiBoxRouter from './routes/ai-box'
 import aiDevicesRouter from './routes/ai-devices'
@@ -149,6 +151,8 @@ startMetaAdsSync()
 // Claude Code sessions reported by hooks: mark quiet ones, expire ended ones.
 startAgentsSweep()
 startNudges()
+// Picture of the day: one render overnight while the GPU is idle (see daily-picture.ts).
+startDailyPicture()
 // Keep the last few seconds of agent state across a restart.
 for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { flushAgents(); process.exit(0) })
 
@@ -281,6 +285,8 @@ app.use('/api/presence', dataLimiter, presenceRouter)
 app.use('/api/nudges', dataLimiter, nudgesRouter)
 // The year in review: built from what the stores above already keep.
 app.use('/api/wrapped', dataLimiter, wrappedRouter)
+// Answered from memory and read by every screen at load: the looser budget.
+app.use('/api/daily-picture', tileLimiter, dailyPictureRouter)
 // The Agents corner. Hooks post an event per tool call from every Claude Code
 // session on every machine, so a busy minute is hundreds of posts: its own
 // budget, well above the corners' 60.
