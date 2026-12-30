@@ -466,9 +466,17 @@ case "$verb" in
       cd "$1" || fail "the dashboard folder $1 is missing"
       git pull --ff-only || fail "git pull failed (see the lines above)"
       want=$(git rev-parse HEAD)
-      img=$(docker compose config --images app 2>/dev/null | head -1)
+      # `config --images app` also lists the images of services app depends on
+      # (crawl4ai since 2026-12-29), in no promised order, so the dashboard
+      # image is the one that carries a GIT_SHA, not the first line: taking the
+      # first line read crawl4ai, found no commit, waited the full 20 minutes
+      # and then built an image that was already pulled.
+      img=$(docker compose config --images app 2>/dev/null)
       built() {
-        docker image inspect --format "{{range .Config.Env}}{{println .}}{{end}}" "$img" 2>/dev/null | sed -n "s/^GIT_SHA=//p"
+        local one
+        for one in $img; do
+          docker image inspect --format "{{range .Config.Env}}{{println .}}{{end}}" "$one" 2>/dev/null | sed -n "s/^GIT_SHA=//p"
+        done | head -1
       }
       got=""
       if [ -z "$img" ]; then

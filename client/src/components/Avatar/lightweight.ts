@@ -145,30 +145,7 @@ export function trimMorphTargets(vrm: VRM): [number, number] {
 }
 
 // ── Which devices get it ────────────────────────────────────────────────────
+// Asked of WebGL in utils/gpu.ts, which the page also reads at boot (without
+// loading three) to switch the frosted glass off on a slow chip.
 
-let slowGpu: boolean | null = null
-let gpuName = ''
-
-/** The graphics chip's own name, as far as the browser tells. */
-export function gpuRenderer(): string {
-  void isSlowGpu()
-  return gpuName
-}
-
-/** True on a Raspberry Pi's graphics (V3D / VideoCore) and on software
- *  rendering. Asked of WebGL once and kept. */
-export function isSlowGpu(): boolean {
-  if (slowGpu !== null) return slowGpu
-  slowGpu = false
-  try {
-    const canvas = document.createElement('canvas')
-    const gl = (canvas.getContext('webgl2') ?? canvas.getContext('webgl')) as WebGLRenderingContext | null
-    if (gl) {
-      const ext = gl.getExtension('WEBGL_debug_renderer_info')
-      gpuName = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? '')
-      slowGpu = /\bV3D\b|VideoCore|Broadcom|llvmpipe|softpipe|SwiftShader|Software/i.test(gpuName)
-      gl.getExtension('WEBGL_lose_context')?.loseContext()
-    }
-  } catch { /* no WebGL: the avatar will say so itself */ }
-  return slowGpu
-}
+export { gpuRenderer, isSlowGpu } from '../../utils/gpu'

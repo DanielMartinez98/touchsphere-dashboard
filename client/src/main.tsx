@@ -15,6 +15,7 @@ import { installDebugLog } from './utils/debugLog'
 // Suppress the phantom tap that a scroll gesture fires when the finger lifts
 import { installTapGuard } from './utils/tapGuard'
 import { clientRole } from './hooks/useClientRole'
+import { applyGlassMode } from './utils/gpu'
 
 installDebugLog()
 installTapGuard()
@@ -79,6 +80,9 @@ class ErrorBoundary extends Component<
 
 const rootEl = document.getElementById('root')
 if (!rootEl) throw new Error('Root element #root not found in document')
+
+// Before the first paint: a slow graphics chip gets solid cards, not blurred ones.
+applyGlassMode()
 
 createRoot(rootEl).render(
   <StrictMode>
