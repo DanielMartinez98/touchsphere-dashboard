@@ -24,6 +24,7 @@ import {
   plexItemFull,
 } from '../media-stack'
 import { displayTitle } from './plex'
+import { couchNow, couchPool } from '../couch'
 import { diagnose } from '../downloads'
 import type { BrowseToolResult, DisplayPayload } from './browse'
 
@@ -70,6 +71,40 @@ export const PLEX_TOOLS = !plexEnabled() ? [] : [
         type: 'object',
         properties: {
           query: { type: 'string', description: 'A title to look for; empty for the overview.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'whats_on_tv',
+      description:
+        'What is playing on the TV (any Plex app in the house) right now: the title, how far in, ' +
+        'who is in it, and what comes next. Use for "who is that actor?", "who plays the doctor?", ' +
+        '"what episode is this?", "how long is left?", "what\'s on after this?". Puts the couch ' +
+        'screen up on the dashboard with the cast as well.',
+      parameters: {
+        type: 'object',
+        properties: {
+          character: { type: 'string', description: 'A character they asked about ("the doctor", "Kim"), to find who plays them.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'pick_for_us',
+      description:
+        'Pick something to watch at random — the roulette on the couch screen. Use for "pick something ' +
+        'for us", "what should we watch?", "surprise me", "spin the wheel". Picks from the unfinished ' +
+        'films and shows on the Watch/Play list and, unless they said "from our list", what is trending ' +
+        'this week. Say what it landed on; they can play it from the screen or ask you to.',
+      parameters: {
+        type: 'object',
+        properties: {
+          from: { type: 'string', enum: ['list', 'trending', 'both'], description: '"list" for "from our list", "trending" for "something new", else both.' },
         },
       },
     },
@@ -324,6 +359,47 @@ async function whatsOn(query: string): Promise<BrowseToolResult> {
   return { text: parts.join(' ') || 'The library is empty.', display: openPanel('library', 'Plex') }
 }
 
+function clock(ms: number): string {
+  const m = Math.round(ms / 60_000)
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`
+}
+
+async function whatsOnTv(character: string): Promise<BrowseToolResult> {
+  const now = await couchNow()
+  const s = now.session
+  if (!s) {
+    return {
+      text: now.here ? 'Nothing is playing on a TV; the dashboard itself is playing something.' : 'Nothing is playing on any Plex TV right now.',
+      display: null,
+    }
+  }
+  const what = s.type === 'episode' ? `${s.heading} ${s.label ?? ''}, "${s.title}"`.replace(/\s+/g, ' ') : `${s.title}${s.year ? ` (${s.year})` : ''}`
+  const left = s.durationMs ? `, ${clock(Math.max(0, s.durationMs - s.offsetMs))} left` : ''
+  const parts = [`On ${s.player.title}${s.player.state === 'paused' ? ' (paused)' : ''}: ${what}${left}.`]
+  if (character.trim()) {
+    const want = character.toLowerCase().replace(/^(the|a|an)\s+/, '')
+    const hit = s.cast.find(p => p.role && p.role.toLowerCase().includes(want))
+    parts.push(hit ? `${hit.role} is played by ${hit.name}${hit.guest ? ' (a guest star in this episode)' : ''}.` : `No character matching "${character}" is in the credits Plex has.`)
+  }
+  if (s.cast.length) parts.push(`Cast: ${s.cast.slice(0, 8).map(p => p.role ? `${p.name} as ${p.role}` : p.name).join('; ')}.`)
+  const guests = s.cast.filter(p => p.guest)
+  if (guests.length) parts.push(`Guest stars: ${guests.slice(0, 5).map(p => p.role ? `${p.name} as ${p.role}` : p.name).join('; ')}.`)
+  if (now.upNext) parts.push(`Next episode: ${now.upNext.label ?? ''} "${now.upNext.title}".`)
+  return { text: parts.join(' '), display: { kind: 'plex', action: 'couch', title: s.heading } }
+}
+
+async function pickForUs(fromArg: string): Promise<BrowseToolResult> {
+  const from = fromArg === 'list' || fromArg === 'trending' ? fromArg : 'both'
+  const pool = await couchPool(from)
+  if (!pool.length) return { text: from === 'trending' ? 'Nothing trending came back from Seerr.' : 'The Watch/Play list has no unfinished films or shows to pick from.', display: null }
+  const pick = pool[Math.floor(Math.random() * pool.length)]!
+  const how = pick.plexKey ? 'It is in the library, ready to play.' : pick.requested ? 'It is already requested and not in the library yet.' : 'It is not in the library; it can be requested.'
+  return {
+    text: `Landed on ${pick.title}${pick.year ? ` (${pick.year})` : ''}, a ${pick.type === 'show' ? 'show' : 'film'} from ${pick.source === 'list' ? 'the Watch/Play list' : 'this week\'s trending'}. ${how} The roulette is on screen.`,
+    display: { kind: 'plex', action: 'couch', title: 'Pick for us', spin: { from, land: pick } },
+  }
+}
+
 function listLangs(count: Record<string, number>, files: number): string {
   const entries = Object.entries(count)
   if (!entries.length) return 'none'
@@ -544,6 +620,8 @@ export async function runPlexTool(name: string, args: Record<string, unknown>): 
     switch (name) {
       case 'play_media':       return await playMedia(str('title'), int('season'), int('episode'), str('player') || undefined, str('mode'))
       case 'whats_on_plex':    return await whatsOn(str('query'))
+      case 'whats_on_tv':      return await whatsOnTv(str('character'))
+      case 'pick_for_us':      return await pickForUs(str('from'))
       case 'media_languages':  return await mediaLanguages(str('title'), int('season'))
       case 'download_status':  return await downloadStatus(str('query'))
       case 'control_download': return await controlDownload(str('name'), str('action'))

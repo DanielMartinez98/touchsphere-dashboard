@@ -21,6 +21,8 @@ import { putThreadList, removeThread, threadsView } from '../agents-threads'
 import { cancelJob, claimJob, createJob, deleteJob, downloadPrompt, finishJob, getJob, isChatSession, jobsView, progressJob, replyJob, retryJob, seenJob, NoSuchJob, type NewJob } from '../claude-jobs'
 import { arrQueue, qbitEnabled, stackDownloadHealth, torrents, torrentTrackers, torrentProperties } from '../media-stack'
 import { diagnose } from '../downloads'
+import { receiveShot, shotFor } from '../game-stuck'
+import express from 'express'
 
 const router = Router()
 
@@ -39,7 +41,7 @@ const router = Router()
 // X-Forwarded-Host: a page can send that header itself.
 
 const OPEN_PATHS = new Set(['/event', '/ask', '/jobs/claim', '/manifest', ...SCRIPT_NAMES.map(n => `/${n}`)])
-const TOKEN_JOB_PATH = /^\/(jobs\/[^/]+\/(progress|result)|ask\/[^/]+\/(wait|close))$/
+const TOKEN_JOB_PATH = /^\/(jobs\/[^/]+\/(progress|result)|shots\/[\w-]+|ask\/[^/]+\/(wait|close))$/
 
 function hostnameOf(v: string | undefined): string {
   if (!v) return ''
@@ -170,7 +172,7 @@ function claimBody(b: Record<string, unknown>): ClaimBody {
   const c = obj(b['caps'])
   const cl = obj(c?.['claude'])
   const caps: MachineCaps | undefined = c ? {
-    prompts: bool(c['prompts']), run: bool(c['run']), autoUpdate: bool(c['autoUpdate']), runMode: str(c['runMode'], 30),
+    prompts: bool(c['prompts']), run: bool(c['run']), autoUpdate: bool(c['autoUpdate']), runMode: str(c['runMode'], 30), screenshots: bool(c['screenshots']),
     claude: cl && typeof cl['found'] === 'boolean' ? {
       found: cl['found'], version: str(cl['version'], 30), where: str(cl['where'], 20), path: str(cl['path'], 400),
       signedIn: typeof cl['signedIn'] === 'boolean' ? cl['signedIn'] : null, error: str(cl['error'], 300),
@@ -318,7 +320,31 @@ router.post('/jobs/claim', (req: Request, res: Response) => {
   const b = (req.body ?? {}) as Record<string, unknown>
   const machine = machineName(b['machine'])
   if (!machine) { res.status(400).json({ error: 'machine is required' }); return }
-  res.json({ ...claimJob(machine, claimBody(b)), latest: scriptRvs() })
+  const body = claimBody(b)
+  const claimed = claimJob(machine, body)
+  // "I'm stuck" wants this computer's screen: asked here, like a chat, since the dashboard never reaches into a computer.
+  const shot = body.caps?.screenshots === true ? shotFor(machine) : undefined
+  res.json({ ...claimed, ...(shot ? { shot } : {}), latest: scriptRvs() })
+})
+
+// POST /api/agents/shots/:id — a computer's screenshot for "I'm stuck". Token
+// required. The body is the JPEG (or PNG) itself, so it is not held to the JSON
+// parser's 100 KB; what goes with it rides in headers. A computer that could
+// not take one posts JSON {error} instead.
+const rawShot = express.raw({ type: ['image/jpeg', 'image/png'], limit: '8mb' })
+router.post('/shots/:id', rawShot, (req: Request, res: Response) => {
+  if (!authorized(req, res)) return
+  const machine = machineName(req.header('x-machine') ?? (req.body as Record<string, unknown> | undefined)?.['machine'])
+  if (!machine) { res.status(400).json({ error: 'machine is required' }); return }
+  const dec = (v: string | undefined) => { if (!v) return undefined; try { return decodeURIComponent(v) } catch { return v } }
+  const ok = Buffer.isBuffer(req.body)
+    ? receiveShot(idOf(req), machine, {
+        image: req.body, mime: req.header('content-type') ?? 'image/jpeg',
+        title: dec(req.header('x-shot-title')), app: dec(req.header('x-shot-app')),
+        fullscreen: req.header('x-shot-fullscreen') === '1' ? true : req.header('x-shot-fullscreen') === '0' ? false : undefined,
+      })
+    : receiveShot(idOf(req), machine, { error: str((req.body as Record<string, unknown> | undefined)?.['error'], 300) ?? 'no picture' })
+  res.json({ ok })
 })
 // GET /api/agents/jobs/:id → the whole job: its prompt and all of its answer.
 router.get('/jobs/:id', (req: Request, res: Response) => {

@@ -359,6 +359,18 @@ export function machineInfo(name: string): MachineInfo | null {
   return m ? infoOf(m, Date.now()) : null
 }
 
+/**
+ * The computers that can send their screen now: they said so in their last
+ * claim, and that claim was recent enough that the next one is seconds away.
+ */
+export function screenMachines(now = Date.now()): string[] {
+  ready()
+  return [...store.machines.values()]
+    .filter(m => !m.remote && m.caps?.screenshots === true && now - (m.claimAt ?? 0) < 60_000)
+    .sort((a, b) => (b.claimAt ?? 0) - (a.claimAt ?? 0))
+    .map(m => m.name)
+}
+
 export function machineInfos(): MachineInfo[] {
   ready()
   const now = Date.now()

@@ -33,7 +33,14 @@ import hostRouter from './routes/host'
 import deployRouter from './routes/deploy'
 import presenceRouter from './routes/presence'
 import nudgesRouter from './routes/nudges'
+import wrappedRouter from './routes/wrapped'
 import { startNudges } from './nudges'
+import { startDailyPicture } from './daily-picture'
+import dailyPictureRouter from './routes/daily-picture'
+import doorbellRouter from './routes/doorbell'
+import { startDoorbell } from './doorbell'
+import checkupRouter from './routes/checkup'
+import { startCheckup } from './checkup'
 import agentsRouter, { agentsPublicRouter } from './routes/agents'
 import aiBoxRouter from './routes/ai-box'
 import aiDevicesRouter from './routes/ai-devices'
@@ -42,6 +49,7 @@ import appStoreRouter from './routes/app-store'
 import { elevenLabsKeyState } from './config/keys'
 import { sweepInterrupted } from './guides'
 import { startPlexWatch } from './plex-watch'
+import { startCouchPoll } from './couch'
 import { startAiBoxProbe } from './ai-box'
 import { startAppStoreSync } from './app-store'
 import { startAgentsSweep, flushAgents } from './agents'
@@ -137,6 +145,7 @@ sweepInterrupted()
 // The Watch/Play list follows Plex: playing adds and starts a row, finishing
 // ticks it. No-op without a Plex URL.
 startPlexWatch()
+startCouchPoll()
 // Which GPU box the local AI goes to (Settings → AI box). No-op without AI_BOXES.
 startAiBoxProbe()
 // App Store Connect, hourly: a no-op until a key is saved in Settings → App Store.
@@ -148,6 +157,11 @@ startMetaAdsSync()
 // Claude Code sessions reported by hooks: mark quiet ones, expire ended ones.
 startAgentsSweep()
 startNudges()
+// Picture of the day: one render overnight while the GPU is idle (see daily-picture.ts).
+startDailyPicture()
+startDoorbell()
+// The morning server check-up: disks, stuck downloads, imports, missing, AI PCs.
+startCheckup()
 // Keep the last few seconds of agent state across a restart.
 for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { flushAgents(); process.exit(0) })
 
@@ -278,6 +292,13 @@ app.use('/api/deploy', deployRouter)
 // 30 s) and the screen and the assistant read from it.
 app.use('/api/presence', dataLimiter, presenceRouter)
 app.use('/api/nudges', dataLimiter, nudgesRouter)
+// The year in review: built from what the stores above already keep.
+app.use('/api/wrapped', dataLimiter, wrappedRouter)
+// Answered from memory and read by every screen at load: the looser budget.
+app.use('/api/daily-picture', tileLimiter, dailyPictureRouter)
+// The door camera is a held-open MJPEG stream; the rest is light.
+app.use('/api/doorbell', tileLimiter, doorbellRouter)
+app.use('/api/checkup', dataLimiter, checkupRouter)
 // The Agents corner. Hooks post an event per tool call from every Claude Code
 // session on every machine, so a busy minute is hundreds of posts: its own
 // budget, well above the corners' 60.
@@ -318,7 +339,7 @@ app.use('/api/image', tileLimiter, imageRouter)
 // quietly put every poster on the 60-a-minute data budget. The old panel drew
 // ~35 posters a screen and stayed just under; a library page draws over a
 // hundred and 429'd on the second shelf.
-const PLEX_STRICT = /^\/(discover|request|requests|torrents|indexers)(\/|$)/
+const PLEX_STRICT = /^\/(discover|request|requests|torrents|indexers|couch\/pick)(\/|$)/
 app.use('/api/plex', (req, res, next) =>
   PLEX_STRICT.test(req.path) ? dataLimiter(req, res, next) : tileLimiter(req, res, next), plexRouter)
 // Artwork is split across both limiters. Cached covers are served off local

@@ -377,6 +377,58 @@ function metadata(data: unknown): PlexItem[] {
   return Array.isArray(list) ? (list as Raw[]).map(x => toItem(x)).filter((x): x is PlexItem => !!x) : []
 }
 
+/** One play from Plex's own watch history (`/status/sessions/history/all`). */
+export interface PlexHistoryEntry {
+  key: string
+  type: 'movie' | 'episode'
+  title: string
+  /** The show, for an episode. */
+  show?: string
+  showKey?: string
+  /** The show's poster for an episode, the film's own for a film. Plex-relative. */
+  thumb?: string
+  /** Epoch ms. */
+  viewedAt: number
+  accountId: number
+}
+
+/**
+ * Every film and episode Plex recorded as watched between two times, oldest
+ * first. Paged 500 at a time and capped at 20,000 plays, which is more than a
+ * year of anyone's evenings; music and clips are left out.
+ */
+export async function plexHistory(sinceMs: number, untilMs: number): Promise<PlexHistoryEntry[]> {
+  const out: PlexHistoryEntry[] = []
+  const PAGE = 500
+  for (let start = 0; start < 20_000; start += PAGE) {
+    const data = await plexGet('/status/sessions/history/all', {
+      sort: 'viewedAt:asc',
+      'viewedAt>': Math.floor(sinceMs / 1000),
+      'X-Plex-Container-Start': start,
+      'X-Plex-Container-Size': PAGE,
+    })
+    const list = container(data)['Metadata']
+    const rows = Array.isArray(list) ? (list as Raw[]) : []
+    for (const m of rows) {
+      const type = str(m['type'])
+      const at = (num(m['viewedAt']) ?? 0) * 1000
+      if ((type !== 'movie' && type !== 'episode') || !at || at < sinceMs || at >= untilMs) continue
+      const key = str(m['ratingKey']) ?? ''
+      const title = str(m['title']) ?? ''
+      if (!title) continue
+      const showKey = (str(m['grandparentKey']) ?? '').replace(/^\/library\/metadata\//, '') || undefined
+      out.push({
+        key, type, title, viewedAt: at, accountId: num(m['accountID']) ?? 0,
+        ...(type === 'episode' && str(m['grandparentTitle']) ? { show: str(m['grandparentTitle'])! } : {}),
+        ...(type === 'episode' && showKey ? { showKey } : {}),
+        ...((type === 'episode' ? str(m['grandparentThumb']) : str(m['thumb'])) ? { thumb: (type === 'episode' ? str(m['grandparentThumb']) : str(m['thumb']))! } : {}),
+      })
+    }
+    if (rows.length < PAGE) break
+  }
+  return out
+}
+
 export interface PlexIdentity { name: string; version: string; machineIdentifier: string }
 
 export async function plexIdentity(): Promise<PlexIdentity> {
@@ -602,6 +654,63 @@ export async function plexCollections(sectionKey: string): Promise<PlexCollectio
 /** What is playing right now, on every Plex client — the kiosk, the TV app, a phone. */
 export async function plexSessions(): Promise<PlexItem[]> {
   return metadata(await plexGet('/status/sessions'))
+}
+
+/** Who is playing a session: the Plex app, its device, and whether it is paused. */
+export interface PlexSessionPlayer {
+  /** The player's machineIdentifier — what Plex Companion commands are addressed to. */
+  id: string
+  title: string
+  product?: string
+  device?: string
+  state: 'playing' | 'paused' | 'buffering'
+  /** True when this dashboard is the player (the kiosk's own full-screen player). */
+  here: boolean
+}
+export interface PlexSession { item: PlexItem; player: PlexSessionPlayer; user?: string }
+
+/**
+ * The same /status/sessions as plexSessions(), keeping the half that one
+ * drops: which app is playing it and whether it is paused. Couch mode needs
+ * both — "on the Living Room TV, paused" — and needs to tell the kiosk's own
+ * player apart, since the kiosk showing a film is not a second screen.
+ */
+export async function plexSessionsDetailed(): Promise<PlexSession[]> {
+  const list = container(await plexGet('/status/sessions'))['Metadata']
+  if (!Array.isArray(list)) return []
+  return (list as Raw[]).flatMap(m => {
+    const item = toItem(m)
+    const p = (m['Player'] ?? {}) as Raw
+    const id = str(p['machineIdentifier']) ?? ''
+    if (!item) return []
+    const st = str(p['state'])
+    const user = str(((m['User'] ?? {}) as Raw)['title'])
+    return [{
+      item,
+      player: {
+        id,
+        title: str(p['title']) ?? str(p['product']) ?? 'Plex',
+        ...(str(p['product']) ? { product: str(p['product']) } : {}),
+        ...(str(p['device']) ? { device: str(p['device']) } : {}),
+        state: st === 'paused' ? 'paused' as const : st === 'buffering' ? 'buffering' as const : 'playing' as const,
+        here: id === PLEX_CLIENT_ID || str(p['product']) === 'TouchSphere',
+      },
+      ...(user ? { user } : {}),
+    }]
+  })
+}
+
+/**
+ * Pause, resume or stop another Plex app, through the server's Companion
+ * relay (the same route plexPlayOn uses). Not every app accepts it — a smart
+ * TV app that only advertises "timeline" ignores it — and the error says so.
+ */
+export async function plexPlayerCommand(playerId: string, command: 'pause' | 'play' | 'stop' | 'skipNext'): Promise<void> {
+  await axios.get(`${PLEX_URL}/player/playback/${command}`, {
+    headers: { ...plexHeaders(), 'X-Plex-Target-Client-Identifier': playerId },
+    params: { type: 'video', commandID: Date.now() % 100000 },
+    timeout: HTTP_TIMEOUT_MS,
+  })
 }
 
 /** Seasons of a show, or episodes of a season. */
@@ -1245,6 +1354,24 @@ export async function stackDownloadHealth(): Promise<StackHealth> {
   return out
 }
 
+/**
+ * Every mount Sonarr (else Radarr) can see, with its free and total space.
+ * The morning check-up reads the whole list: the download mount is only one
+ * of them, and the library drive filling up is the one that bit before.
+ */
+export async function arrDiskSpace(): Promise<{ path: string; label: string; freeBytes: number; totalBytes: number }[]> {
+  const base = sonarrEnabled() ? SONARR_URL : radarrEnabled() ? RADARR_URL : ''
+  const key = sonarrEnabled() ? SONARR_KEY : radarrEnabled() ? RADARR_KEY : ''
+  if (!base) return []
+  const disks = await arrGet<Raw[]>(base, key, '/api/v3/diskspace')
+  if (!Array.isArray(disks)) return []
+  return disks.flatMap(d => {
+    const free = num(d['freeSpace']); const total = num(d['totalSpace'])
+    if (free === undefined || !total) return []
+    return [{ path: str(d['path']) ?? '', label: str(d['label']) ?? '', freeBytes: free, totalBytes: total }]
+  })
+}
+
 /** Ask the trackers again now, verify the data, or jump the queue. */
 export async function torrentCommand(hash: string, action: 'recheck' | 'reannounce' | 'force-start' | 'top'): Promise<void> {
   if (action === 'recheck')    { await qbitFetch('/api/v2/torrents/recheck', { hashes: hash }, 'post'); return }
@@ -1698,6 +1825,12 @@ export async function seerrSearch(query: string, limit = 10): Promise<SeerrResul
   return (data.results ?? []).map(toSeerrResult).filter((x): x is SeerrResult => !!x)
     .filter(r => r.mediaType === 'movie' || r.mediaType === 'tv')
     .slice(0, limit)
+}
+
+/** What is popular this week on TMDB, through Seerr, each with its library status. */
+export async function seerrTrending(limit = 20): Promise<SeerrResult[]> {
+  const data = await seerrGet<{ results?: Raw[] }>('/discover/trending', { page: 1, language: 'en' })
+  return (data.results ?? []).map(toSeerrResult).filter((x): x is SeerrResult => !!x).slice(0, limit)
 }
 
 /** Ask for a film, or every season of a show. */

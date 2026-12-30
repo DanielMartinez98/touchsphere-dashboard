@@ -291,6 +291,8 @@ async function main() {
     prompts = process.env.TS_AGENTS_NO_PROMPTS !== '1'
     run = process.env.TS_AGENTS_NO_RUN !== '1' && !CLOUD
     const next = { ...before, url, token, machine, prompts, run }
+    // "I'm stuck" in a game guide may ask for this computer's screen. On unless set off here or by hand.
+    if (process.env.TS_AGENTS_NO_SCREENSHOTS === '1' || CLOUD) next.screenshots = false
     if (next.promptChars === 0) delete next.promptChars          // older installers wrote it; it never meant anything at 0
     fs.writeFileSync(cfgPath, JSON.stringify(next, null, 2), { mode: 0o600 })
   }
@@ -332,6 +334,7 @@ async function main() {
   say(`hooks:    ${settingsPath} (${hooksNote})`)
   say(`machine:  ${machine}`)
   say(`prompts:  ${prompts ? 'sent to the dashboard (TS_AGENTS_NO_PROMPTS=1 to keep them here)' : 'kept on this computer'}`)
+  say(`screen:   ${before.screenshots === false || process.env.TS_AGENTS_NO_SCREENSHOTS === '1' || CLOUD ? 'never sent' : 'sent only when "I\'m stuck" in a game guide asks (TS_AGENTS_NO_SCREENSHOTS=1 or "screenshots": false to turn off)'}`)
   say(`run:      ${run ? 'the dashboard can start Claude Code here (TS_AGENTS_NO_RUN=1 to turn off)' : 'off'}`)
 
   // Say hello, so the computer appears on the dashboard now and a wrong address
