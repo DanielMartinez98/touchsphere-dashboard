@@ -309,6 +309,12 @@ async function main() {
       .filter(g => g.hooks.length > 0)
     // SessionEnd runs while the session is being torn down: synchronous, inside its 1.5 s budget.
     groups.push({ hooks: [ev === 'SessionEnd' ? hook({}) : hook({ async: true })] })
+    // Answering from the dashboard: the same script, synchronous, waiting for the
+    // person's answer there (a tap, or out loud). It prints nothing when nobody
+    // answers in time, so the computer then asks on its own screen as before.
+    // "answer": false in agents.json turns it off on this computer.
+    const answer = hook({ args: [script, 'answer'], timeout: 330 })
+    if (ev === 'PermissionRequest') groups.push({ hooks: [answer] })
     settings.hooks[ev] = groups
   }
   let hooksNote = 'already in place'

@@ -12,6 +12,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { broadcast } from './routes/system'
+import { sessionMovedOn } from './agents-asks'
 import { flushConversations, forgetConversations } from './agents-conversations'
 import { flushLog, forgetMachineLogs, logCount, noteEntry, noteTitle } from './agents-prompts'
 import { dropSessionLinks, flushThreads, noteThreadLive, noteThreadResolved, onThreadsChange, threadsBrief, type ThreadState } from './agents-threads'
@@ -258,6 +259,11 @@ export function ingest(ev: AgentEvent): void {
     }
   }
   const s = applyEvent(store, ev, now)
+  // A question asked of the dashboard ends when the session moves on without it:
+  // it was answered on the computer.
+  if (!ev.agent_id && !hello && /^(PostToolUse|PostToolUseFailure|PermissionDenied|UserPromptSubmit|Stop|SessionEnd)$/.test(ev.hook_event_name)) {
+    sessionMovedOn(canonMachine(store, ev.machine), ev.session_id)
+  }
   if (s && !ev.agent_id) {
     if (ev.hook_event_name === 'UserPromptSubmit' && ev.prompt) noteEntry(s.key, s.machine, s.project, s.title, 'you', cleanPrompt(ev.prompt), ev.prompt_at)
     else if (ev.hook_event_name === 'Stop' && ev.said) noteEntry(s.key, s.machine, s.project, s.title, 'claude', ev.said, ev.said_at)
@@ -392,6 +398,9 @@ export function forgetMachine(name: string): boolean {
 }
 
 /** The name a computer is listed under, however its script spelled it; undefined when it never reported. */
+/** The name a computer is shown by, for a name its scripts sent. */
+export function canonicalMachine(name: string): string { ready(); return canonMachine(store, name) }
+
 export function knownMachineName(name: string): string | undefined {
   ready()
   return findMachine(store, name)?.name

@@ -12,7 +12,8 @@ import os from 'os'
 import fs from 'fs'
 import path from 'path'
 import { Router, type NextFunction, type Request, type Response } from 'express'
-import { agentsToken, agentsSeen, agentsView, dismissSession, forgetMachine, ingest, knownMachineName, scriptRvs, tokenOk, SCRIPTS_DIR, SCRIPT_NAMES } from '../agents'
+import { addAsk, answerAsk, asksView, closeAsk, getAsk, waitForAnswer, writeAskSettings, AskError, type AskKind } from '../agents-asks'
+import { canonicalMachine, agentsToken, agentsSeen, agentsView, dismissSession, forgetMachine, ingest, knownMachineName, scriptRvs, tokenOk, SCRIPTS_DIR, SCRIPT_NAMES } from '../agents'
 import { conversationsView, putConversations, setChatSessionCheck } from '../agents-conversations'
 import type { AgentEvent, ClaimBody, MachineCaps } from '../agents-core'
 import { conversationLog, conversationLogs, forgetLog, MAX_PROMPT_CHARS, MAX_SAID_CHARS } from '../agents-prompts'
@@ -37,8 +38,8 @@ const router = Router()
 // ignored, and with the address the operator configured. Not with
 // X-Forwarded-Host: a page can send that header itself.
 
-const OPEN_PATHS = new Set(['/event', '/jobs/claim', '/manifest', ...SCRIPT_NAMES.map(n => `/${n}`)])
-const TOKEN_JOB_PATH = /^\/jobs\/[^/]+\/(progress|result)$/
+const OPEN_PATHS = new Set(['/event', '/ask', '/jobs/claim', '/manifest', ...SCRIPT_NAMES.map(n => `/${n}`)])
+const TOKEN_JOB_PATH = /^\/(jobs\/[^/]+\/(progress|result)|ask\/[^/]+\/(wait|close))$/
 
 function hostnameOf(v: string | undefined): string {
   if (!v) return ''
@@ -399,6 +400,70 @@ router.get('/setup', (req: Request, res: Response) => {
     : /^[\w.-]+$/.test(token) ? undefined
       : 'The token has characters a command line may change. Set AGENTS_TOKEN to letters, digits, - and _ only, then copy the command again.'
   res.json({ url, command, ...(warn ? { warn } : {}) })
+})
+
+// ── answering Claude from here (agents-asks.ts) ─────────────────────────────
+//
+// The computer's half (token): its hook posts what Claude asks, then waits for
+// the answer in long polls. The screens' half (browser guard): the list, the
+// settings and the answer itself.
+
+const ASK_KINDS: AskKind[] = ['question', 'permission', 'plan']
+
+// POST /api/agents/ask { machine, session_id, cwd, kind, tool, label, questions } → { id, waitMs }
+router.post('/ask', (req: Request, res: Response) => {
+  if (!authorized(req, res)) return
+  const b = (req.body ?? {}) as Record<string, unknown>
+  const session = typeof b['session_id'] === 'string' ? b['session_id'].slice(0, 80) : ''
+  const kind = ASK_KINDS.find(k => k === b['kind'])
+  const raw = typeof b['machine'] === 'string' ? b['machine'].slice(0, 40).replace(/[^\w .@-]/g, '') : ''
+  if (!session || !kind || !raw) { res.status(400).json({ error: 'machine, session_id and kind are required' }); return }
+  const { ask, waitMs, why } = addAsk({
+    machine: canonicalMachine(raw), sessionId: session, kind,
+    cwd: typeof b['cwd'] === 'string' ? b['cwd'].slice(0, 300) : undefined,
+    tool: typeof b['tool'] === 'string' ? b['tool'] : undefined,
+    label: typeof b['label'] === 'string' ? b['label'] : undefined,
+    questions: b['questions'],
+  })
+  res.json(ask ? { id: ask.id, waitMs } : { id: null, waitMs: 0, why })
+})
+// GET /api/agents/ask/:id/wait?ms= → { state, answer? } once answered or gone, or { state: 'waiting' } after ms.
+router.get('/ask/:id/wait', async (req: Request, res: Response) => {
+  if (!authorized(req, res)) return
+  res.setHeader('Cache-Control', 'no-store')
+  const ms = Math.max(0, Math.min(Number(req.query['ms']) || 20_000, 25_000))
+  const a = await waitForAnswer(idOf(req), ms)
+  if (!a) { res.json({ state: 'gone' }); return }
+  res.json({ state: a.state, answer: a.state === 'answered' ? a.answer : undefined, expiresAt: a.expiresAt })
+})
+// POST /api/agents/ask/:id/close { why } — the hook stopped waiting.
+router.post('/ask/:id/close', (req: Request, res: Response) => {
+  if (!authorized(req, res)) return
+  const why = typeof req.body?.why === 'string' ? req.body.why.slice(0, 120) : 'the computer stopped waiting'
+  res.json({ ok: closeAsk(idOf(req), why) })
+})
+// GET /api/agents/asks → { settings, asks }
+router.get('/asks', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.json(asksView())
+})
+// POST /api/agents/asks/settings { on?, waitSec?, speak?, permissions? }
+router.post('/asks/settings', (req: Request, res: Response) => {
+  res.json({ settings: writeAskSettings((req.body ?? {}) as Record<string, never>) })
+})
+// POST /api/agents/asks/:id/answer { choices?: string[], allow?: boolean }
+router.post('/asks/:id/answer', (req: Request, res: Response) => {
+  const b = (req.body ?? {}) as { choices?: unknown; allow?: unknown }
+  try {
+    const a = answerAsk(idOf(req), {
+      choices: Array.isArray(b.choices) ? b.choices.map(c => String(c ?? '').slice(0, 400)) : undefined,
+      allow: typeof b.allow === 'boolean' ? b.allow : undefined, by: 'tap',
+    })
+    res.json({ ok: true, ask: a })
+  } catch (err) {
+    if (err instanceof AskError) { res.status(409).json({ error: err.message, ask: getAsk(idOf(req)) }); return }
+    failed(res, err)
+  }
 })
 
 // GET /api/agents/manifest → { files: { name: version } }: the scripts this

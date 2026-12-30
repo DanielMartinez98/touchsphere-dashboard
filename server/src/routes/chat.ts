@@ -39,6 +39,7 @@ import { APP_STORE_TOOLS, runAppStoreTool } from './app-store-tools'
 import { CLAUDE_TOOLS, runClaudeTool } from './claude-tools'
 import { NUDGE_TOOLS, runNudgeTool } from './nudge-tools'
 import { nudgesForPrompt } from '../nudges'
+import { asksForPrompt, directAnswer } from '../agents-asks'
 import { addMemory, formatForPrompt as formatMemoryForPrompt } from '../memory'
 import { presenceForPrompt } from '../presence'
 import {
@@ -334,7 +335,7 @@ export function assistantSystemPrompt(): string {
   const memoryBlock = formatMemoryForPrompt()
   return buildSystemPrompt(getSelectedProfile())
     + presenceForPrompt()
-    + nudgesForPrompt()
+    + nudgesForPrompt() + asksForPrompt()
     + (memoryBlock ? `\n${memoryBlock}` : '')
 }
 
@@ -905,6 +906,14 @@ router.post('/', async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'a final user message (or `prompt`) is required' })
   }
 
+  // Answering a question Claude asked, which Miku just read out: plain words
+  // ("the first one", "yes") are answered here, without a model call.
+  const quick = directAnswer(history)
+  if (quick) {
+    console.log(`[chat] ← reply="${quick}" (answered Claude directly)`)
+    return res.json({ reply: quick, model: 'direct', changed: [], keepListening: false, tools: ['answer_claude'] })
+  }
+
   // ── Same topic, or a new one? ───────────────────────────────────────────
   // Only asked on the opening utterance of a conversation. Later turns inherit
   // whatever was decided then, via the `carry` latch — re-scoring mid-thread
@@ -954,7 +963,7 @@ router.post('/', async (req: Request, res: Response) => {
   // Whether they are at the desk right now, from the sensor on the Pi — one
   // line, per request, since it changes between one question and the next.
   const systemContent =
-    basePrompt + presenceForPrompt() + nudgesForPrompt() + (memoryBlock ? `\n${memoryBlock}` : '') + (carry ? `\n${carry.note}` : '')
+    basePrompt + presenceForPrompt() + nudgesForPrompt() + asksForPrompt() + (memoryBlock ? `\n${memoryBlock}` : '') + (carry ? `\n${carry.note}` : '')
   const messages: ChatMessage[] = [
     { role: 'system', content: systemContent },
     ...(carry?.turns ?? []),
