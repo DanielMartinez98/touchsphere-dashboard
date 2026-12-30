@@ -96,6 +96,7 @@ function bones() {
 let sheet: HTMLCanvasElement | null = null
 const HEAD = 34
 let cell = { w: 0, h: 0 }
+let still: HTMLCanvasElement | null = null
 
 const lab = {
   ready: new Promise<void>((res) => { resolveReady = res }),
@@ -144,6 +145,22 @@ const lab = {
     g.font = '15px sans-serif'
     g.fillStyle = '#000'
     g.fillText(label, x + 6, top + 18)
+  },
+  /** The current pose through the avatar's own camera, over a backdrop like
+   *  the dashboard's, as one JPEG: a frame of film.mjs --video. */
+  frame(quality = 0.9) {
+    const d = debug()
+    if (!d) return ''
+    d.renderer.render(d.scene, d.camera)
+    still ??= document.createElement('canvas')
+    still.width = W; still.height = H
+    const g = still.getContext('2d')!
+    const bg = g.createRadialGradient(W / 2, H * 0.45, 0, W / 2, H * 0.45, H * 0.75)
+    bg.addColorStop(0, '#16233c'); bg.addColorStop(1, '#05070d')
+    g.fillStyle = bg
+    g.fillRect(0, 0, W, H)
+    g.drawImage(d.renderer.domElement, 0, 0, W, H)
+    return still.toDataURL('image/jpeg', quality)
   },
   sheetBegin(title: string, rows: number, cols: number, cellW: number) {
     cell = { w: cellW, h: Math.round(cellW * H / W) }

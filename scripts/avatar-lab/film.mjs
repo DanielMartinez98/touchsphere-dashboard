@@ -11,6 +11,7 @@
 import { createRequire } from 'node:module'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawn } from 'node:child_process'
 
 const FPS = 30
 const SETTLE_S = 1.5
@@ -35,6 +36,7 @@ Shots (any mix):
   --sequence wave,peace,jump              fired 0.8 s apart
 
 Options:
+  --video            also write <shot>.mp4 through the dashboard's own camera (needs ffmpeg)
   --trace            also write <shot>.trace.json and print the motion summary
   --out DIR          default /tmp/avatar-lab
   --frames N         columns in the sheet (default 10)
@@ -55,6 +57,7 @@ const outDir = opt('out', '/tmp/avatar-lab')
 const cols = Math.max(2, Number(opt('frames', 10)))
 const views = (list('views').length ? list('views') : ['front', 'three', 'side'])
 const trace = flag('trace')
+const video = flag('video')
 const [W, H] = opt('size', '480x720').split('x').map(Number)
 for (const v of views) if (!(v in VIEWS)) { console.error(`Unknown view "${v}". Use ${Object.keys(VIEWS).join(', ')}.`); process.exit(1) }
 
@@ -165,6 +168,10 @@ async function film(browser, shot) {
     window.__lab.sheetBegin(title, rows, n, cellW)
   }, [STATES[shot.start], `${shot.name}   (${shot.seconds.toFixed(1)} s, rows: ${views.join(', ')})`, views.length, cols, Number(opt('cell', 240))])
 
+  // --video: every filmed frame goes to ffmpeg as a JPEG, at the real rate.
+  const videoPath = join(outDir, `${shot.name}.mp4`)
+  const ff = video ? spawn('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(FPS), '-i', '-',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '20', '-movflags', '+faststart', videoPath], { stdio: ['pipe', 'inherit', 'inherit'] }) : null
   let state = shot.start
   let clockMs = 0
   const pending = [...shot.events].sort((a, b) => a.t - b.t)
@@ -201,7 +208,12 @@ async function film(browser, shot) {
       state === 'listen' ? Number(listenLevel(Math.max(0, t + SETTLE_S)).toFixed(3)) : null,
     ])
     if (f >= 0) frames.push({ t: Number(t.toFixed(4)), ...bones })
+    if (ff && f >= 0) {
+      const jpg = await page.evaluate(() => window.__lab.frame())
+      if (!ff.stdin.write(Buffer.from(jpg.split(',')[1], 'base64'))) await new Promise(r => ff.stdin.once('drain', r))
+    }
   }
+  if (ff) { ff.stdin.end(); await new Promise(r => ff.on('close', r)); console.log(`  video → ${videoPath}`) }
 
   const jpeg = await page.evaluate(() => window.__lab.sheetEnd())
   await context.close()
