@@ -7,7 +7,8 @@
 // here so the tap doesn't open a panel that can't work.
 
 import { useEffect, useState } from 'react'
-import { Download, Play } from 'lucide-react'
+import { Download, Play, Sofa } from 'lucide-react'
+import { openCouch, type CouchNow } from '../../../hooks/useCouch'
 import { openPlexPlayer, plexApi, type PlexItem, type PlexStatus } from '../../../hooks/usePlex'
 
 export interface PlexSummary {
@@ -60,8 +61,9 @@ function itemLine(i: PlexItem): string {
 }
 
 /** The Plex corner's header badge: downloads in flight, and Play for up next. */
-export function PlexBadge({ summary }: { summary: PlexSummary | null }) {
+export function PlexBadge({ summary, couch }: { summary: PlexSummary | null; couch?: CouchNow | null }) {
   const next = summary?.onDeck ?? null
+  const onTv = couch?.session ?? null
   const playNext = (e: React.SyntheticEvent) => {
     // The pill itself is the button that opens the corner; this one is
     // inside it and must not open the corner as well.
@@ -84,7 +86,22 @@ export function PlexBadge({ summary }: { summary: PlexSummary | null }) {
           playing without opening the corner, finding the row and tapping
           Play. A span with a role rather than a nested button — the pill
           is already a button, and a button inside a button is invalid. */}
-      {next && (
+      {/* Something is on the TV: the sofa opens couch mode instead of
+          starting up-next here, which would be the wrong screen for it. */}
+      {onTv && (
+        <span
+          role="button"
+          tabIndex={0}
+          aria-label="Couch mode"
+          onClick={e => { e.stopPropagation(); e.preventDefault(); openCouch() }}
+          onPointerDown={e => e.stopPropagation()}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCouch() } }}
+          className="w-10 h-10 -my-2 rounded-full bg-[#e5a00d] text-black flex items-center justify-center active:scale-90 shadow-lg"
+        >
+          <Sofa size={18} />
+        </span>
+      )}
+      {next && !onTv && (
         <span
           role="button"
           tabIndex={0}
@@ -101,10 +118,15 @@ export function PlexBadge({ summary }: { summary: PlexSummary | null }) {
   )
 }
 
-export function PlexCollapsed({ status, summary }: { status: PlexStatus | null; summary: PlexSummary | null }) {
+export function PlexCollapsed({ status, summary, couch }: { status: PlexStatus | null; summary: PlexSummary | null; couch?: CouchNow | null }) {
+  const tv = couch?.session ?? null
   return (
     <>
-      {status === null ? (
+      {tv ? (
+        <span className="text-[15px] text-ink-dim leading-tight line-clamp-2">
+          <span className="text-white/60">On {tv.player.title}{tv.player.state === 'paused' ? ' (paused)' : ''} · </span>{tv.heading}{tv.label ? ` ${tv.label.replace(' · ', '')}` : ''}
+        </span>
+      ) : status === null ? (
         <span className="text-[15px] text-ink-dim">…</span>
       ) : !status.enabled ? (
         <span className="text-[15px] text-ink-dim">Not set up</span>

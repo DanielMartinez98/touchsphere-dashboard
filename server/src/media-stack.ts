@@ -604,6 +604,63 @@ export async function plexSessions(): Promise<PlexItem[]> {
   return metadata(await plexGet('/status/sessions'))
 }
 
+/** Who is playing a session: the Plex app, its device, and whether it is paused. */
+export interface PlexSessionPlayer {
+  /** The player's machineIdentifier — what Plex Companion commands are addressed to. */
+  id: string
+  title: string
+  product?: string
+  device?: string
+  state: 'playing' | 'paused' | 'buffering'
+  /** True when this dashboard is the player (the kiosk's own full-screen player). */
+  here: boolean
+}
+export interface PlexSession { item: PlexItem; player: PlexSessionPlayer; user?: string }
+
+/**
+ * The same /status/sessions as plexSessions(), keeping the half that one
+ * drops: which app is playing it and whether it is paused. Couch mode needs
+ * both — "on the Living Room TV, paused" — and needs to tell the kiosk's own
+ * player apart, since the kiosk showing a film is not a second screen.
+ */
+export async function plexSessionsDetailed(): Promise<PlexSession[]> {
+  const list = container(await plexGet('/status/sessions'))['Metadata']
+  if (!Array.isArray(list)) return []
+  return (list as Raw[]).flatMap(m => {
+    const item = toItem(m)
+    const p = (m['Player'] ?? {}) as Raw
+    const id = str(p['machineIdentifier']) ?? ''
+    if (!item) return []
+    const st = str(p['state'])
+    const user = str(((m['User'] ?? {}) as Raw)['title'])
+    return [{
+      item,
+      player: {
+        id,
+        title: str(p['title']) ?? str(p['product']) ?? 'Plex',
+        ...(str(p['product']) ? { product: str(p['product']) } : {}),
+        ...(str(p['device']) ? { device: str(p['device']) } : {}),
+        state: st === 'paused' ? 'paused' as const : st === 'buffering' ? 'buffering' as const : 'playing' as const,
+        here: id === PLEX_CLIENT_ID || str(p['product']) === 'TouchSphere',
+      },
+      ...(user ? { user } : {}),
+    }]
+  })
+}
+
+/**
+ * Pause, resume or stop another Plex app, through the server's Companion
+ * relay (the same route plexPlayOn uses). Not every app accepts it — a smart
+ * TV app that only advertises "timeline" ignores it — and the error says so.
+ */
+export async function plexPlayerCommand(playerId: string, command: 'pause' | 'play' | 'stop' | 'skipNext'): Promise<void> {
+  await axios.get(`${PLEX_URL}/player/playback/${command}`, {
+    headers: { ...plexHeaders(), 'X-Plex-Target-Client-Identifier': playerId },
+    params: { type: 'video', commandID: Date.now() % 100000 },
+    timeout: HTTP_TIMEOUT_MS,
+  })
+}
+
 /** Seasons of a show, or episodes of a season. */
 export async function plexChildren(key: string): Promise<PlexItem[]> {
   return metadata(await plexGet(`/library/metadata/${key}/children`))
@@ -1698,6 +1755,12 @@ export async function seerrSearch(query: string, limit = 10): Promise<SeerrResul
   return (data.results ?? []).map(toSeerrResult).filter((x): x is SeerrResult => !!x)
     .filter(r => r.mediaType === 'movie' || r.mediaType === 'tv')
     .slice(0, limit)
+}
+
+/** What is popular this week on TMDB, through Seerr, each with its library status. */
+export async function seerrTrending(limit = 20): Promise<SeerrResult[]> {
+  const data = await seerrGet<{ results?: Raw[] }>('/discover/trending', { page: 1, language: 'en' })
+  return (data.results ?? []).map(toSeerrResult).filter((x): x is SeerrResult => !!x).slice(0, limit)
 }
 
 /** Ask for a film, or every season of a show. */

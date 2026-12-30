@@ -23,7 +23,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Library, Download, Inbox, Play, Tv, Clapperboard, Search, Check, Clock, Languages, Subtitles, AlertTriangle, RefreshCw, Radar,
+  Library, Download, Inbox, Play, Tv, Clapperboard, Search, Check, Clock, Languages, Subtitles, AlertTriangle, RefreshCw, Radar, Sofa,
 } from 'lucide-react'
 import { TouchInput } from '../../TouchInput'
 import {
@@ -31,6 +31,7 @@ import {
   type LanguageSummary, type PlexItem, type PlexItemDetail, type PlexPlayerInfo, type PlexStatus, type PlexStream,
   type PlexTab, type SeerrRequest, type SeerrResult,
 } from '../../../hooks/usePlex'
+import { openCouch } from '../../../hooks/useCouch'
 import { ACCENT, ContinueCard, Heading, itemTitle, itemSubtitle, playTitle, PlexColumnSlider, PlexSheet, PosterGrid, Row, SheetRow } from './items'
 import { clientRole } from '../../../hooks/useClientRole'
 import { IndexersTab } from './IndexersTab'
@@ -118,6 +119,11 @@ export default function PlexExpanded({ status }: { status: PlexStatus | null }) 
               </button>
             ))}
           </div>
+          {/* Couch mode: the second screen for the TV, and the roulette. */}
+          <button type="button" onClick={() => openCouch()} aria-label="Couch mode"
+            className="shrink-0 h-14 px-3 md:px-4 rounded-2xl bg-white/5 border border-hairline text-white/80 flex items-center gap-2 text-[14px] font-semibold active:bg-white/15">
+            <Sofa size={19} className="text-[#e5a00d]" /><span className="hidden min-[480px]:inline">Couch</span>
+          </button>
         </div>
       </div>
 

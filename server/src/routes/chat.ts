@@ -284,6 +284,9 @@ export function assistantParts(): Record<string, string> {
       "\"want the trailer first?\" and call keep_listening, and call play_media again with mode trailer or film. " +
       "NOT play_video, which is YouTube. whats_on_plex says what is in the library or what is new; " +
       "media_languages answers dub and subtitle questions; download_status is the torrents. " +
+      "whats_on_tv answers questions about what is playing on the TV right now (\"who is that actor?\", " +
+      "\"what episode is this?\", \"what's next?\") from Plex's own credits — never guess an actor; " +
+      "pick_for_us spins the roulette for \"pick something for us\". " +
       (PLEX_TOOLS.some(t => t.function.name === 'request_media')
         ? "request_media asks for something to be ADDED — say what was requested and whether it was approved. "
         : "") +

@@ -9,7 +9,9 @@ import { useClientRole } from './hooks/useClientRole'
 import { usePresence } from './hooks/usePresence'
 import PlexExpanded from './components/widgets/PlexWidget/PlexExpanded'
 import { PlexPlayer } from './components/PlexPlayer'
-import { onPlexPanelRequest, usePlexStatus } from './hooks/usePlex'
+import { isPlexPlayerOpen, onPlexPanelRequest, usePlexStatus } from './hooks/usePlex'
+import { couchAutoOn, isCouchOpen, openCouch, useCouchNow } from './hooks/useCouch'
+import { CouchOverlay } from './components/couch/CouchOverlay'
 import { MediaCollapsed } from './components/widgets/MediaListWidget/MediaListWidget'
 import MediaListExpanded from './components/widgets/MediaListWidget/MediaListExpanded'
 import { ImageCollapsed } from './components/widgets/ImageWidget/ImageWidget'
@@ -273,6 +275,28 @@ function App() {
     if (mode !== 'work' && open === 'apps')    setOpen(null)
   }, [mode])
 
+  // Couch mode: when something starts on a TV, the wall becomes its second
+  // screen — only on a wall screen, only in rest mode, and only when nobody is
+  // using it (a panel open, a voice turn, the kiosk's own player). The first
+  // answer after a load is the state, not a start, so a reload mid-film does
+  // not throw the screen up again.
+  const plexOk = !!plexStatus?.enabled && plexStatus.services.plex.ok
+  const couch = useCouchNow(plexOk)
+  const couchSig = couch ? (couch.session ? `${couch.session.key}|${couch.session.player.id}` : '') : null
+  const couchSeen = useRef<string | null>(null)
+  const couchBusy = useRef(false)
+  const screenBusy = open !== null || voice.isListening || voice.isThinking || voice.isSpeaking
+  useEffect(() => { couchBusy.current = screenBusy }, [screenBusy])
+  useEffect(() => {
+    if (couchSig === null) return
+    const first = couchSeen.current === null
+    const started = !!couchSig && couchSig !== couchSeen.current
+    couchSeen.current = couchSig
+    if (first || !started || companion || mode !== 'rest') return
+    if (!couchAutoOn() || couchBusy.current || isPlexPlayerOpen() || isCouchOpen()) return
+    openCouch({ auto: true })
+  }, [couchSig, companion, mode])
+
   // Check-ins: the assistant speaking first. The server proposes; this
   // decides when, from what only the kiosk can see (is the screen in use).
   const nudges = useNudges({ voice, panelOpen: open !== null, enabled: !companion && mode !== 'locked' })
@@ -311,8 +335,8 @@ function App() {
   // corner pills on the wall, and as the tiles on the phone's home screen, so
   // the phone answers "how is it going" in exactly the wall's words.
   const mailPill  = <MailCollapsed counts={mail.counts} total={mail.total} enabled={mail.enabled} />
-  const plexPill  = <PlexCollapsed status={plexStatus} summary={plexSummary} />
-  const plexBadge = <PlexBadge summary={plexSummary} />
+  const plexPill  = <PlexCollapsed status={plexStatus} summary={plexSummary} couch={couch} />
+  const plexBadge = <PlexBadge summary={plexSummary} couch={couch} />
   const appsPill  = <AppStoreCollapsed view={appStore.view} error={appStore.error} />
   const drawPill  = (
     <ImageCollapsed
@@ -687,6 +711,7 @@ function App() {
 
       {/* Game guide — opened by a tap in the Watch/Play list or by the assistant
           (show_game_guide). Top-level so it can be up with every widget closed. */}
+      <CouchOverlay />
       <GuideOverlay />
 
       {/* Above the browser window and the guide — a picture is the thing that

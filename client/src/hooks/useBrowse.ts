@@ -13,6 +13,7 @@ import { useSyncExternalStore } from 'react'
 import { closeGuide, openGuide } from './useGuideOverlay'
 import { closeImage, openImage } from './useImageOverlay'
 import { closePlexPlayer, openPlexPlayer, requestPlexPanel } from './usePlex'
+import { closeCouch, openCouch, type CouchPick } from './useCouch'
 
 /** Mirrors DisplayPayload in server/src/routes/browse.ts. */
 export type BrowseTarget =
@@ -86,6 +87,15 @@ export function openBrowseFromPayload(raw: unknown): void {
       openPlexPlayer({ key: d['key'], title: title || 'Plex' })
       return
     }
+    if (d['action'] === 'couch') {
+      closeBrowse()
+      const spin = d['spin'] && typeof d['spin'] === 'object' ? d['spin'] as Record<string, unknown> : null
+      const from = spin?.['from'] === 'list' || spin?.['from'] === 'trending' ? spin['from'] : 'both'
+      const land = spin?.['land'] && typeof spin['land'] === 'object' && typeof (spin['land'] as CouchPick).id === 'string'
+        ? spin['land'] as CouchPick : undefined
+      openCouch(spin ? { spin: { from, ...(land ? { land } : {}) } } : {})
+      return
+    }
     if (d['action'] === 'open' && (d['tab'] === 'library' || d['tab'] === 'downloads' || d['tab'] === 'requests' || d['tab'] === 'indexers')) {
       requestPlexPanel({
         tab: d['tab'],
@@ -100,6 +110,7 @@ export function openBrowseFromPayload(raw: unknown): void {
     closeGuide()
     closeImage()
     closePlexPlayer()
+    closeCouch()
     return
   }
 
