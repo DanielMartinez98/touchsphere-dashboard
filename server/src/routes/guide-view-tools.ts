@@ -24,6 +24,8 @@ import { isGenerating, regenerateSection } from '../guide-generator'
 import { pushGuide } from '../guide-events'
 import { note } from '../guide-activity'
 import { findByTitle, readMedia, type MediaItem } from './dashboard-tools'
+import { findPlace, lastPlace, pickShot, rememberPlace, shotsForChoice, titleNames, viewOf } from '../game-stuck'
+import { setStepsBefore } from '../guides'
 import type { BrowseToolResult, DisplayPayload } from './browse'
 
 // ── Resolving what the user said ─────────────────────────────────────────────
@@ -94,6 +96,35 @@ export const GUIDE_VIEW_TOOLS = [
           chapter: { type: 'string', description: 'A chapter name or number, if they named one.' },
         },
       },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'im_stuck',
+      description:
+        'The player is stuck in a game, or lost, and wants to know where they are and what to do: "I\'m stuck", ' +
+        '"where am I in the guide", "what do I do here", "I don\'t know where to go". Takes a screenshot of the game on ' +
+        'their computer, finds the chapter and step of the guide it shows, opens the guide there and gives you that ' +
+        'step to read aloud. Takes up to half a minute: say you are looking first only if you can. Prefer it to ' +
+        'read_guide_step whenever they sound stuck rather than just asking for the next step.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title:   { type: 'string', description: 'The game, if said. Omit otherwise: the screen often says which.' },
+          machine: { type: 'string', description: 'The computer the game is on, only if they named one.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'catch_up_guide',
+      description:
+        'After im_stuck: tick off every step before the one it found, in that chapter, when the player says yes to ' +
+        '"want me to tick off the steps before it?" ("yes", "tick them", "mark those done").',
+      parameters: { type: 'object', properties: { title: { type: 'string', description: 'The game, if said.' } } },
     },
   },
   {
@@ -294,7 +325,20 @@ function showGuide(title: string, chapterHint: string): BrowseToolResult {
  */
 function currentChapter(guide: Guide, hint: string): GuideSection | undefined {
   if (hint.trim()) return findChapter(guide, hint)
+  // "I'm stuck" found the player in a chapter of its own: carry on from there,
+  // not from the first chapter with a box left, which may be one they skipped.
+  const at = lastPlace(guide.itemId)
+  const found = at && guide.sections.find(s => s.id === at.sectionId)
+  if (found && openFrom(guide, found) >= 0) return found
   return guide.sections.find(s => s.steps.some(x => !x.done))
+}
+
+/** The step to read in a chapter: the first unticked one, from the step "I'm stuck" found when it is this chapter. */
+function openFrom(guide: Guide, chapter: GuideSection): number {
+  const at = lastPlace(guide.itemId)
+  const from = at && at.sectionId === chapter.id ? Math.max(0, chapter.steps.findIndex(s => s.id === at.stepId)) : 0
+  const i = chapter.steps.findIndex((s, k) => k >= from && !s.done)
+  return i >= 0 ? i : chapter.steps.findIndex(s => !s.done)
 }
 
 function stepText(guide: Guide, chapter: GuideSection, step: GuideStep, i: number): string {
@@ -318,7 +362,7 @@ function readStep(title: string, chapterHint: string): BrowseToolResult {
       ? noDisplay(`"${chapterHint}" isn't a chapter in the guide for ${guide.title}. Its chapters are: ${guide.sections.map((s, i) => chapterLine(s, i)).join('; ')}.`)
       : noDisplay(`Every step in the guide for ${guide.title} is ticked off. Congratulate them, or ask which chapter to redo.`)
   }
-  const i = chapter.steps.findIndex(s => !s.done)
+  const i = openFrom(guide, chapter)
   if (i < 0) return noDisplay(`Every step in "${chapter.title}" is done. Offer the next chapter: ${guide.sections.map((s, k) => chapterLine(s, k)).join('; ')}.`)
   const shown = showGuide(item.title, chapter.title)
   return { text: stepText(guide, chapter, chapter.steps[i]!, i), display: shown.display }
@@ -330,7 +374,7 @@ function nextStep(title: string, chapterHint: string): BrowseToolResult {
   const { item, guide } = found
   const chapter = currentChapter(guide, chapterHint)
   if (!chapter) return noDisplay(`Nothing left to tick off in the guide for ${guide.title}.`)
-  const i = chapter.steps.findIndex(s => !s.done)
+  const i = openFrom(guide, chapter)
   if (i < 0) return noDisplay(`"${chapter.title}" is already complete. Offer the next chapter.`)
   const step = chapter.steps[i]!
   // Same store write as a tap on the box, so the bar on screen moves under
@@ -340,7 +384,7 @@ function nextStep(title: string, chapterHint: string): BrowseToolResult {
   pushGuide(saved)
   note({ itemId: item.id, title: saved.title, section: chapter.title, stage: 'progress', level: 'info', message: `Ticked "${step.text}" by voice` })
   const fresh = saved.sections.find(s => s.id === chapter.id) ?? chapter
-  const j = fresh.steps.findIndex(s => !s.done)
+  const j = fresh.steps.findIndex((s, k) => k > i && !s.done) >= 0 ? fresh.steps.findIndex((s, k) => k > i && !s.done) : fresh.steps.findIndex(s => !s.done)
   const p = guideProgress(saved)
   console.log(`[chat:tool] next_guide_step → ${chapter.title} #${i + 1} done (${p.percent}%)`)
   if (j < 0) {
@@ -520,6 +564,69 @@ function deleteGuideTool(title: string): BrowseToolResult {
   }
 }
 
+// ── I'm stuck ────────────────────────────────────────────────────────────────
+
+let lastStuckItem: string | null = null
+
+async function imStuck(title: string, machine: string): Promise<BrowseToolResult> {
+  // The game: named, else the only guide, else the one the screen's window names.
+  let found = resolveGuide(title)
+  let preShot: Awaited<ReturnType<typeof shotsForChoice>>[number] | undefined
+  if (typeof found === 'string' && !title.trim()) {
+    const games = readMedia().filter(g => g.type === 'game' && loadGuide(g.id))
+    const shots = games.length > 1 ? await shotsForChoice() : []
+    const byWindow = games.filter(g => shots.some(s => titleNames(s.title, g.title)))
+    const playing = games.filter(g => g.status === 'in_progress')
+    const pick = byWindow.length === 1 ? byWindow[0] : playing.length === 1 ? playing[0] : undefined
+    if (pick) {
+      found = resolveGuide(pick.title)
+      preShot = pickShot(shots, [pick.title])
+    } else if (shots.length > 0 && games.length > 0) {
+      return noDisplay(`Which game are you stuck in? The screen shows "${shots.map(s => s.title).filter(Boolean).join('", "') || 'a window with no title'}", and there are guides for: ${games.map(g => g.title).join(', ')}. Ask the user.`)
+    }
+  }
+  if (typeof found === 'string') return noDisplay(found)
+  const { item, guide } = found
+  const place = await findPlace(guide, { ...(machine ? { machine } : {}), ...(preShot ? { shot: preShot } : {}) })
+  if (!place) return noDisplay(`Every step in the guide for ${guide.title} is ticked off already. Ask whether they want a chapter reopened.`)
+  rememberPlace(item.id, place)
+  lastStuckItem = item.id
+  const v = viewOf(guide, place)
+  note({ itemId: item.id, title: guide.title, section: v.chapterTitle, stage: 'stuck', level: place.guessed ? 'warn' : 'info',
+    message: `I'm stuck (voice): ${place.guessed ? `guessed, ${place.guessed}` : `read from ${place.machine}'s screen`}, step ${place.stepIndex + 1}${place.seen ? `. On screen: ${place.seen}` : ''}` })
+  console.log(`[chat:tool] im_stuck → ${v.chapterTitle} #${place.stepIndex + 1}${place.guessed ? ` (guessed: ${place.guessed})` : ` (${place.confidence})`}`)
+  const display: DisplayPayload = { kind: 'guide', itemId: item.id, title: guide.title || item.title, chapter: place.sectionId, step: place.stepId }
+  const how = place.guessed
+    ? `I could not read their screen (${place.guessed}), so this is only the first step they have not ticked. Say so in a few words.`
+    : place.notGame
+      ? `Their screen did not show the game${place.seen ? ` (${place.seen})` : ''}, so this is only the first step they have not ticked. Say so in a few words.`
+      : `From their screen${place.seen ? ` (${place.seen})` : ''}, with ${place.confidence} confidence${place.confidence === 'low' ? ': say it is your best guess' : ''}.`
+  return {
+    text:
+      `${how} Chapter ${place.chapterIndex + 1} of ${v.chapterCount}, "${v.chapterTitle}", step ${place.stepIndex + 1} of ${v.stepCount}: ${v.stepText}.` +
+      `${v.note ? ` ${v.note}` : ''}${v.subs?.length ? ` It breaks down into: ${v.subs.join('; ')}.` : ''}` +
+      ` The guide is open on that step. Read the step and its explanation aloud, close to as written, then stop.` +
+      (v.earlierOpen > 0 && !place.guessed
+        ? ` ${v.earlierOpen} earlier step${v.earlierOpen === 1 ? ' in this chapter is' : 's in this chapter are'} not ticked: ask in a few words whether to tick ${v.earlierOpen === 1 ? 'it' : 'them'} off (catch_up_guide), and call keep_listening.`
+        : ' "next" or "done" means next_guide_step.'),
+    display,
+  }
+}
+
+function catchUp(title: string): BrowseToolResult {
+  const found = title.trim() ? resolveGuide(title) : lastStuckItem ? resolveGuide(readMedia().find(i => i.id === lastStuckItem)?.title ?? '') : resolveGuide('')
+  if (typeof found === 'string') return noDisplay(found)
+  const at = lastPlace(found.item.id)
+  if (!at) return noDisplay(`There is no "I'm stuck" answer to catch up to for ${found.guide.title}. Use im_stuck first.`)
+  const r = setStepsBefore(found.item.id, at.sectionId, at.stepId)
+  if (!r) return noDisplay('That step is no longer in the guide. Run im_stuck again.')
+  pushGuide(r.guide)
+  return {
+    text: `Ticked off ${r.ticked} step${r.ticked === 1 ? '' : 's'} before it. Say so in a few words; "next" or "done" means next_guide_step.`,
+    display: { kind: 'guide', itemId: found.item.id, title: found.guide.title, chapter: at.sectionId, step: at.stepId },
+  }
+}
+
 /** Dispatch for the guide-view tools. Returns null for names it doesn't own. */
 export async function runGuideViewTool(
   name: string,
@@ -529,6 +636,8 @@ export async function runGuideViewTool(
   switch (name) {
     case 'show_game_guide':        return showGuide(str('title'), str('chapter'))
     case 'read_guide_step':        return readStep(str('title'), str('chapter'))
+    case 'im_stuck':               return imStuck(str('title'), str('machine'))
+    case 'catch_up_guide':         return catchUp(str('title'))
     case 'next_guide_step':        return nextStep(str('title'), str('chapter'))
     case 'close_screen':           return closeScreen()
     case 'play_guide_video':       return playGuideVideo(str('title'), str('chapter'))
@@ -545,6 +654,7 @@ export async function runGuideViewTool(
 
 /** Guide-view tools that change stored state, for the chat route's refetch hints. */
 export const GUIDE_VIEW_MUTATING = new Set([
+  'catch_up_guide',
   'next_guide_step',
   'check_off_guide_chapter',
   'regenerate_guide_chapter',

@@ -84,6 +84,8 @@ function config() {
     claude: env.TS_AGENTS_CLAUDE || (typeof file.claude === 'string' ? file.claude : ''),
     runMode: typeof file.runMode === 'string' && /^[A-Za-z]{1,30}$/.test(file.runMode) ? file.runMode : 'auto',
     autoUpdate: file.autoUpdate !== false,
+    // "I'm stuck" in a game guide may ask for this computer's screen; false and it is never asked.
+    screenshots: env.TS_AGENTS_SCREENSHOTS ? env.TS_AGENTS_SCREENSHOTS === '1' : file.screenshots !== false,
   }
 }
 const cfg = config()
@@ -1271,6 +1273,128 @@ function startJob(job) {
   })().catch(err => log(`job ${run.id}: ${err && err.message}`)).finally(() => { if (running === run) running = null })
 }
 
+// ── the screen, for "I'm stuck" ─────────────────────────────────────────────
+//
+// The dashboard's guide can ask where the player is in a game: the claim's
+// answer then carries `shot: {id}`, and this grabs the monitor the focused
+// window is on, shrinks it to a JPEG (1600 px on the long side) and posts it
+// with the focused window's title and program, which is how the dashboard
+// tells the game from a browser. Only when asked, never on a timer, and
+// never with "screenshots": false in agents.json. Nothing is kept here.
+
+const SHOT_PS1 = String.raw`param([string]$out)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class TsShot {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public struct RECT { public int Left, Top, Right, Bottom; }
+}
+"@
+[void][TsShot]::SetProcessDPIAware()
+$h = [TsShot]::GetForegroundWindow()
+$sb = New-Object System.Text.StringBuilder 512
+[void][TsShot]::GetWindowText($h, $sb, 512)
+$r = New-Object TsShot+RECT
+[void][TsShot]::GetWindowRect($h, [ref]$r)
+$procId = [uint32]0
+[void][TsShot]::GetWindowThreadProcessId($h, [ref]$procId)
+$app = ''
+try { $app = (Get-Process -Id $procId).ProcessName } catch {}
+$scr = [System.Windows.Forms.Screen]::FromHandle($h).Bounds
+$full = ($r.Left -le $scr.Left -and $r.Top -le $scr.Top -and $r.Right -ge $scr.Right -and $r.Bottom -ge $scr.Bottom)
+$bmp = New-Object System.Drawing.Bitmap $scr.Width, $scr.Height
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($scr.Left, $scr.Top, 0, 0, $bmp.Size)
+$k = [Math]::Min(1.0, 1600.0 / [Math]::Max($scr.Width, $scr.Height))
+$w = [int]($scr.Width * $k); $hh = [int]($scr.Height * $k)
+$small = New-Object System.Drawing.Bitmap $w, $hh
+$g2 = [System.Drawing.Graphics]::FromImage($small)
+$g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+$g2.DrawImage($bmp, 0, 0, $w, $hh)
+$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+$ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), ([long]82)
+$small.Save($out, $codec, $ep)
+@{ title = $sb.ToString(); app = $app; fullscreen = [bool]$full } | ConvertTo-Json -Compress`
+
+function runCapture(bin, args, ms) {
+  return new Promise(resolve => {
+    cp.execFile(bin, args, { timeout: ms, windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024 }, (err, stdout, stderr) =>
+      resolve({ ok: !err, out: String(stdout || ''), err: err ? String(stderr || err.message || err).trim().split('\n').pop() : '' }))
+  })
+}
+
+/** Takes the screen into `file`. Resolves to {title, app, fullscreen} or throws a sentence. */
+async function captureScreen(file) {
+  const tmp = path.join(os.tmpdir(), 'touchsphere-shot')
+  fs.mkdirSync(tmp, { recursive: true })
+  if (process.env.TS_AGENTS_SHOT_CMD) {                       // tests, and anyone with a better tool: a command that writes the file
+    const r = await runCapture(process.execPath, [process.env.TS_AGENTS_SHOT_CMD, file], 20_000)
+    if (!r.ok) throw new Error(r.err || 'the capture command failed')
+    try { return JSON.parse(r.out.trim().split('\n').pop() || '{}') } catch { return {} }
+  }
+  if (WIN) {
+    const ps1 = path.join(tmp, 'shot.ps1')
+    fs.writeFileSync(ps1, SHOT_PS1)
+    const r = await runCapture('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1, file], 30_000)
+    if (!r.ok) throw new Error(/handle is invalid/i.test(r.err) ? 'the screen is locked or asleep' : r.err || 'PowerShell could not take the screen')
+    try { return JSON.parse(r.out.trim().split('\n').pop() || '{}') } catch { return {} }
+  }
+  if (process.platform === 'darwin') {
+    const r = await runCapture('screencapture', ['-x', '-t', 'jpg', file], 20_000)
+    if (!r.ok) throw new Error(r.err || 'screencapture failed (Screen Recording permission for node?)')
+    await runCapture('sips', ['-Z', '1600', file], 20_000)
+    const a = await runCapture('osascript', ['-e', 'tell application "System Events" to get name of first application process whose frontmost is true'], 5000)
+    return a.ok ? { app: a.out.trim(), title: a.out.trim() } : {}
+  }
+  const png = file.replace(/\.jpg$/, '.png')
+  const tries = [['grim', ['-t', 'jpeg', file]], ['gnome-screenshot', ['-f', png]], ['scrot', ['-o', file]], ['import', ['-window', 'root', file]]]
+  for (const [bin, args] of tries) {
+    const r = await runCapture(bin, args, 20_000)
+    if (r.ok && (fs.existsSync(file) || fs.existsSync(png))) {
+      const t = await runCapture('xdotool', ['getactivewindow', 'getwindowname'], 3000)
+      return { ...(t.ok ? { title: t.out.trim() } : {}), ...(fs.existsSync(png) && !fs.existsSync(file) ? { png } : {}) }
+    }
+  }
+  throw new Error('no screenshot tool found (grim, gnome-screenshot, scrot or ImageMagick)')
+}
+
+let shooting = false
+async function sendShot(id) {
+  if (shooting) return
+  shooting = true
+  const file = path.join(os.tmpdir(), 'touchsphere-shot', `${id.replace(/[^\w-]/g, '')}.jpg`)
+  const url = `${cfg.url}/api/agents/shots/${encodeURIComponent(id)}`
+  const headers = { 'x-agents-token': cfg.token, 'x-machine': cfg.machine }
+  try {
+    const info = await captureScreen(file)
+    const real = info && info.png ? info.png : file
+    const bytes = fs.readFileSync(real)
+    const enc = v => encodeURIComponent(String(v || '').slice(0, 200))
+    await fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': real.endsWith('.png') ? 'image/png' : 'image/jpeg',
+        'x-shot-title': enc(info && info.title), 'x-shot-app': enc(info && info.app),
+        ...(info && typeof info.fullscreen === 'boolean' ? { 'x-shot-fullscreen': info.fullscreen ? '1' : '0' } : {}) },
+      body: bytes, signal: AbortSignal.timeout(30_000),
+    })
+    log(`screen sent for "I'm stuck" (${Math.round(bytes.length / 1024)} KB, "${(info && info.title) || ''}")`)
+  } catch (err) {
+    const error = String(err && err.message || err).slice(0, 300)
+    log(`screen not sent: ${error}`)
+    await fetch(url, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ machine: cfg.machine, error }), signal: AbortSignal.timeout(10_000) }).catch(() => {})
+  } finally {
+    for (const f of [file, file.replace(/\.jpg$/, '.png')]) { try { fs.unlinkSync(f) } catch { /* not there */ } }
+    shooting = false
+  }
+}
+
 let claiming = false
 let pausedUntil = 0
 
@@ -1283,7 +1407,7 @@ async function claim() {
     else findClaude()                                         // looks again in the background when what it knows is old
     const r = await post('/api/agents/jobs/claim', {
       machine: cfg.machine, v: 2, rv: RV, reportRv: reportRv(), platform: process.platform, node: process.version,
-      caps: { prompts: cfg.prompts, run: cfg.run, autoUpdate: cfg.autoUpdate, runMode: cfg.runMode, claude: claudeInfo ? claudeView() : undefined },
+      caps: { prompts: cfg.prompts, run: cfg.run, autoUpdate: cfg.autoUpdate, runMode: cfg.runMode, screenshots: cfg.screenshots, claude: claudeInfo ? claudeView() : undefined },
       folders: [...folders].slice(-30),
       running: running ? running.id : undefined,
     }, 8000)
@@ -1293,6 +1417,7 @@ async function claim() {
     const a = await r.json().catch(() => null)
     if (!a || typeof a !== 'object') return
     if (a.cancel && running && String(a.cancel) === running.id) stopJob(running, 'cancel')
+    if (a.shot && a.shot.id) sendShot(String(a.shot.id))
     if (a.job && a.job.id) {
       if (!cfg.run) deliver(a.job.id, { ok: false, error: `Starting chats from the dashboard is turned off on ${cfg.machine} ("run" in ~/.touchsphere/agents.json).` })
       else if (running) deliver(a.job.id, { ok: false, error: `${cfg.machine} was already busy with another chat.` })
@@ -1377,7 +1502,7 @@ async function main() {
   scan()
   setInterval(scan, SCAN_MS)
   claim()
-  setInterval(claim, cfg.run ? POLL_MS : IDLE_POLL_MS)
+  setInterval(claim, cfg.run || cfg.screenshots ? POLL_MS : IDLE_POLL_MS)
 }
 
 main().catch(err => { log(`error: ${err && err.stack || err}`); process.exit(1) })

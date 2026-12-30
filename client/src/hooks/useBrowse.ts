@@ -58,7 +58,11 @@ export function openBrowseFromPayload(raw: unknown): void {
   if (d['kind'] === 'guide' && typeof d['itemId'] === 'string' && d['itemId']) {
     closeBrowse()
     closePlexPlayer()
-    openGuide(d['itemId'], typeof d['chapter'] === 'string' && d['chapter'] ? d['chapter'] : undefined)
+    openGuide(
+      d['itemId'],
+      typeof d['chapter'] === 'string' && d['chapter'] ? d['chapter'] : undefined,
+      typeof d['step'] === 'string' && d['step'] ? d['step'] : undefined,
+    )
     return
   }
   // A generated picture is its own overlay too, and — unlike the others — it

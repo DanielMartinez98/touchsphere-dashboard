@@ -16,6 +16,7 @@ import {
   setSectionDone,
   setStepDone,
   setStepPin,
+  setStepsBefore,
   setSubStepDone,
   updateMapPin,
 } from '../guides'
@@ -24,6 +25,7 @@ import { enrichSection, isGenerating, regenerateSection, startGuide } from '../g
 import { normalizeSiteHost } from '../research'
 import { pushGuide } from '../guide-events'
 import { note, recentActivity } from '../guide-activity'
+import { findPlace, keptShot, rememberPlace, viewOf } from '../game-stuck'
 
 const router = Router()
 
@@ -42,6 +44,46 @@ router.use((_req, res, next) => {
 router.get('/', (_req: Request, res: Response) => {
   const summaries = listGuides()
   res.json(summaries)
+})
+
+// GET /api/guides/stuck/shot/:id — the screenshot "I'm stuck" read, so the
+// screen can show what it was looking at. Kept in memory, the last four only.
+// Above GET /:itemId like /image and /activity.
+router.get('/stuck/shot/:id', (req: Request, res: Response) => {
+  const shot = keptShot(String(req.params['id'] ?? ''))
+  if (!shot) { res.status(404).json({ error: 'That screenshot is no longer kept.' }); return }
+  res.type(shot.mime).send(shot.image)
+})
+
+// POST /api/guides/:itemId/stuck { machine? } — "I'm stuck": grab the game's
+// screen from the computer it runs on, have the local vision model find the
+// chapter and step, and answer with that step. Takes 10-40 s.
+router.post('/:itemId/stuck', async (req: Request, res: Response) => {
+  const itemId = String(req.params['itemId'] ?? '')
+  const guide = loadGuide(itemId)
+  if (!guide) { res.status(404).json({ error: 'There is no guide for that game yet.' }); return }
+  const machine = typeof req.body?.machine === 'string' ? req.body.machine : undefined
+  try {
+    const place = await findPlace(guide, machine ? { machine } : {})
+    if (!place) { res.status(409).json({ error: 'Every step in this guide is ticked off already.' }); return }
+    rememberPlace(itemId, place)
+    note({
+      itemId, title: guide.title, section: guide.sections[place.chapterIndex]?.title ?? '', stage: 'stuck', level: place.guessed ? 'warn' : 'info',
+      message: `I'm stuck: ${place.guessed ? `guessed, ${place.guessed}` : `read from ${place.machine}'s screen`}, step ${place.stepIndex + 1}${place.seen ? `. On screen: ${place.seen}` : ''}`,
+    })
+    res.json(viewOf(guide, place))
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) })
+  }
+})
+
+// POST /api/guides/:itemId/steps/:sectionId/:stepId/before — tick every step
+// before this one in its chapter ("I'm stuck" found the player further on).
+router.post('/:itemId/steps/:sectionId/:stepId/before', (req: Request, res: Response) => {
+  const r = setStepsBefore(String(req.params['itemId'] ?? ''), String(req.params['sectionId'] ?? ''), String(req.params['stepId'] ?? ''))
+  if (!r) { res.status(404).json({ error: 'No such guide, section, or step' }); return }
+  pushGuide(r.guide)
+  res.json({ ticked: r.ticked, guide: r.guide })
 })
 
 // GET /api/guides/image/:file — serve a cached wiki picture off the volume.
