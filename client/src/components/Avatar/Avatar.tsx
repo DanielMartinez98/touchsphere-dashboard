@@ -11,6 +11,8 @@ import { clientLog } from '../../utils/clientLog'
 import { Rig } from './rig'
 import { Props as HeldProps } from './props'
 import { Stage } from './stage'
+import { HouseScene, CLAUDE_RIM } from './houseScene'
+import type { HouseState } from '../../hooks/useHouseState'
 import { addMissingSprings, weighLongHair } from './springBones'
 import { hideOutlines, shrinkTextures, trimMorphTargets, type AvatarQuality } from './lightweight'
 import {
@@ -81,6 +83,8 @@ interface Props {
   quality?: AvatarQuality
   /** Once a second: the rate, and where a frame's script time went (ms). */
   onFps?: (fps: number, cost?: FrameCost) => void
+  /** What the house is up to (hooks/useHouseState.ts): drawn around her by houseScene.ts. */
+  house?: HouseState
 }
 
 // Rim-light colours reuse the sphere's state language so the two visuals feel
@@ -368,7 +372,7 @@ function eyeClosers(vrm: VRM): Set<string> {
  *  skirt, handing the frame to the GPU). What the GPU then does is not in it. */
 export interface FrameCost { script: number; pose: number; hair: number; draw: number }
 
-export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolume, modelUrl, animUrl, motions, zoom, offsetY, trackPointer = true, viewYaw = 0, cameraMoves = true, quality = 'full', onStatus, onFps }: Props) {
+export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolume, modelUrl, animUrl, motions, zoom, offsetY, trackPointer = true, viewYaw = 0, cameraMoves = true, quality = 'full', onStatus, onFps, house }: Props) {
   const mountRef       = useRef<HTMLDivElement>(null)
   const modeRef        = useRef(mode)
   const voiceListenRef = useRef(voiceListening)
@@ -397,6 +401,8 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
   useEffect(() => { offsetYRef.current     = offsetY        }, [offsetY])
   useEffect(() => { onStatusRef.current    = onStatus       }, [onStatus])
   useEffect(() => { onFpsRef.current       = onFps          }, [onFps])
+  const houseRef = useRef<HouseState | undefined>(house)
+  useEffect(() => { houseRef.current       = house          }, [house])
 
   useEffect(() => {
     const mount = mountRef.current
@@ -432,6 +438,9 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
     // The party lights a gesture may switch on (Gesture.lights), and how far up they are.
     const stage = new Stage(scene)
     let party = 0
+    // The house's state around her: rain, sparks, Claude's beat, a dim room.
+    const houseScene = new HouseScene(scene)
+    const houseRim = new THREE.Color()
     const partyRim = new THREE.Color()
     // The rim is a light from behind only for a model that is NOT toon-shaded.
     // MToon multiplies a light's colour into the SHADE colour as well as the
@@ -701,6 +710,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
         // Before anything is posed: the props measure her hands at rest.
         props = new HeldProps(loaded, loaded.scene)
         stage.measure(height, box.min.y)
+        houseScene.measure(height, box.min.y)
         rig = new Rig(loaded, height)
         animator.body = rig.metrics
         rig.apply(STANCE_IDLE)
@@ -1256,10 +1266,14 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       party += (partyWant - party) * k(partyWant > party ? 14 : 4)
       if (party < 0.003 && partyWant === 0) party = 0
       stage.update(party, time)
-      key.intensity = KEY_LEVEL * (1 - 0.5 * party)
-      ambient.intensity = AMBIENT_LEVEL * (1 - 0.35 * party)
-      const rimNow = party > 0 ? partyRim.setHSL(stage.hue, 0.9, 0.6).lerp(rimColor, 1 - party) : rimColor
-      const rimUp = rimLevel * (1 + 1.6 * party)
+      const hs = houseRef.current
+      const look = hs ? houseScene.update(hs, delta, listening || speaking) : null
+      const dim = look ? 1 - 0.6 * look.dim : 1
+      key.intensity = KEY_LEVEL * (1 - 0.5 * party) * dim
+      ambient.intensity = AMBIENT_LEVEL * (1 - 0.35 * party) * dim
+      let rimNow = party > 0 ? partyRim.setHSL(stage.hue, 0.9, 0.6).lerp(rimColor, 1 - party) : rimColor
+      if (look && look.claudeRim > 0.005 && party < 0.5) rimNow = houseRim.copy(rimNow).lerp(CLAUDE_RIM, look.claudeRim)
+      const rimUp = rimLevel * (1 + 1.6 * party) * (look ? 1 + 0.8 * look.claudeRim : 1) * dim
       if (toonRims.length) for (const c of toonRims) c.copy(rimNow).multiplyScalar(rimUp * TOON_RIM_LEVEL)
       else { rim.color.copy(rimNow); rim.intensity = RIM_BASE * rimUp }
 
@@ -1308,6 +1322,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       }
       props?.dispose()
       stage.dispose()
+      houseScene.dispose()
       if (vrm) {
         scene.remove(vrm.scene)
         VRMUtils.deepDispose(vrm.scene)

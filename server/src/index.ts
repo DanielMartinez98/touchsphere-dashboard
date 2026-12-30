@@ -33,6 +33,7 @@ import hostRouter from './routes/host'
 import deployRouter from './routes/deploy'
 import presenceRouter from './routes/presence'
 import nudgesRouter from './routes/nudges'
+import wrappedRouter from './routes/wrapped'
 import { startNudges } from './nudges'
 import { startDailyPicture } from './daily-picture'
 import dailyPictureRouter from './routes/daily-picture'
@@ -282,6 +283,8 @@ app.use('/api/deploy', deployRouter)
 // 30 s) and the screen and the assistant read from it.
 app.use('/api/presence', dataLimiter, presenceRouter)
 app.use('/api/nudges', dataLimiter, nudgesRouter)
+// The year in review: built from what the stores above already keep.
+app.use('/api/wrapped', dataLimiter, wrappedRouter)
 // Answered from memory and read by every screen at load: the looser budget.
 app.use('/api/daily-picture', tileLimiter, dailyPictureRouter)
 // The Agents corner. Hooks post an event per tool call from every Claude Code
