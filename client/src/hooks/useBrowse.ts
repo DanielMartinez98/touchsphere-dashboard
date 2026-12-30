@@ -13,6 +13,7 @@ import { useSyncExternalStore } from 'react'
 import { closeGuide, openGuide } from './useGuideOverlay'
 import { closeImage, openImage } from './useImageOverlay'
 import { closePlexPlayer, openPlexPlayer, requestPlexPanel } from './usePlex'
+import { closeWrapped, openWrapped } from './useWrapped'
 
 /** Mirrors DisplayPayload in server/src/routes/browse.ts. */
 export type BrowseTarget =
@@ -95,7 +96,16 @@ export function openBrowseFromPayload(raw: unknown): void {
     }
     return
   }
+  // The year in review: its own full-screen slides.
+  if (d['kind'] === 'wrapped') {
+    closeBrowse()
+    closePlexPlayer()
+    closeGuide()
+    openWrapped(typeof d['year'] === 'number' ? d['year'] : undefined)
+    return
+  }
   if (d['kind'] === 'close') {
+    closeWrapped()
     closeBrowse()
     closeGuide()
     closeImage()

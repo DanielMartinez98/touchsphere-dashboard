@@ -19,6 +19,9 @@
     "test:compare": "ts-node --transpile-only scripts/compare-test.ts",
     "test:model-choices": "ts-node --transpile-only scripts/model-choices-test.ts",
     "test:nudges": "ts-node --transpile-only scripts/nudges-test.ts",
+    "test:wrapped": "ts-node --transpile-only scripts/wrapped-test.ts",
+    "test:daily-picture": "ts-node --transpile-only scripts/daily-picture-test.ts",
+    "test:doorbell": "ts-node --transpile-only scripts/doorbell-test.ts",
     "test:checkup": "ts-node --transpile-only scripts/checkup-test.ts"
   },
   "keywords": [],

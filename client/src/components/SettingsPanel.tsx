@@ -1,3 +1,4 @@
+import { DailyPictureSettings } from './DailyPictureSettings'
 import { useState, useRef, useEffect, lazy, Suspense, type ReactNode } from 'react'
 import { FocusTimerCard } from './settings/FocusTimerCard'
 import { Check, X as XIcon, RotateCw, ClipboardCopy, MessageSquare, Trash2, Volume2, Download, Pin, ChevronDown, ChevronRight, Star, Plus, Eye, EyeOff, Pencil,
@@ -472,7 +473,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
   // the settings below it do.
   const TABS: TabDef[] = [
     { id: 'assistant', group: 'Assistant', label: 'Assistant', icon: MessageSquare, tint: '#0ea5e9', words: 'wake word name personality voice profile jarvis martin', about: 'Who answers: name, personality and voice together, and the wake word that calls them.' },
-    { id: 'checkins',  group: 'Assistant', label: 'Check-ins', icon: BellRing, tint: '#f97316', words: 'proactive speak first welcome back reminders nudge interrupt quiet hours snooze privacy', about: 'When the assistant may speak first: welcome back, meeting heads-ups, breaks. Quiet hours and privacy.' },
+    { id: 'checkins',  group: 'Assistant', label: 'Check-ins', icon: BellRing, tint: '#f97316', words: 'proactive speak first welcome back reminders nudge interrupt quiet hours snooze privacy doorbell door ring camera gate', about: 'When the assistant may speak first: welcome back, meeting heads-ups, breaks, the doorbell. Quiet hours and privacy.' },
     { id: 'vtuber',    group: 'Assistant', label: 'VTuber',    icon: Smile, tint: '#ec4899', words: 'avatar character live2d',         about: 'The animated character that can stand in for the orb, with a live preview.' },
     { id: 'memory',    group: 'Assistant', label: 'Memory',    icon: Brain, tint: '#8b5cf6', words: 'facts remember forget',         about: 'What the assistant knows about you. Correct, pin or forget anything here.' },
     { id: 'prompts',   group: 'Assistant', label: 'Prompts',   icon: ScrollText, tint: '#6366f1', words: 'instructions system prompt improver negative model llm',    about: 'Every instruction a model is given, and the text added to every picture prompt. All editable.' },
@@ -482,7 +483,7 @@ export function SettingsPanel({ hideButton = false }: { hideButton?: boolean } =
     { id: 'mail',      group: 'Corners', label: 'Mail',      icon: Mail, tint: '#ef4444', words: 'gmail email',            about: 'The Gmail accounts the Mail corner reads.' },
     { id: 'notion',    group: 'Corners', label: 'Notion',    icon: ListChecks, tint: '#10b981', words: 'tasks boards workspace',      about: 'Who you are, which workspaces and boards feed the Tasks corner, and what each board is for.' },
     { id: 'apps',      group: 'Corners', label: 'App Store', icon: BarChart3, tint: '#3b82f6', words: 'app store admob unity ads apple ads search ads meta facebook spend roi', about: 'The App Store, AdMob, Unity, Apple Ads and Meta Ads connections behind the Apps corner, and which apps it lists.' },
-    { id: 'drawing',   group: 'Corners', label: 'Drawing',   icon: Palette, tint: '#db2777', words: 'image pictures safety pose inpainting comfyui',         about: 'How the Draw corner and the drawing tools behave. What they tell each model is under Prompts.' },
+    { id: 'drawing',   group: 'Corners', label: 'Drawing',   icon: Palette, tint: '#db2777', words: 'image pictures safety pose inpainting comfyui picture of the day backdrop wallpaper',         about: 'How the Draw corner and the drawing tools behave. What they tell each model is under Prompts.' },
     { id: 'guides',    group: 'Corners', label: 'Guides',    icon: BookOpen, tint: '#a16207', words: 'game walkthrough',        about: 'What the game-guide researcher is doing right now, and every guide on disk.' },
     { id: 'system',    group: 'Machines', label: 'System',    icon: Cpu, tint: '#475569', words: 'temperature memory restart reload',             about: 'The machine the dashboard server runs on (temperature, memory, load), and restarting the app on every screen.' },
     // Only with AI_BOXES set: one box has nothing to choose between.
@@ -1606,7 +1607,7 @@ function clockTime(iso: string): string {
 function DrawingTab() {
   const {
     prompter, setPrompter, structure, setStructure, capabilities, safeTags, setSafeTags,
-    inpaintPatchOn, setInpaintPatchOn,
+    inpaintPatchOn, setInpaintPatchOn, styles,
   } = useImages()
   const [retryDraft, setRetryDraft] = useState<{ text: string; seeded: boolean }>({ text: '', seeded: false })
 
@@ -1694,6 +1695,8 @@ function DrawingTab() {
           onChange={on => { void setInpaintPatchOn(on) }}
         />
       </Section>
+
+      <DailyPictureSettings styles={styles} />
 
       <Section
         title="Retrying an edit that did nothing"

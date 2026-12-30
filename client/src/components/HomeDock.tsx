@@ -1,4 +1,5 @@
-import { Keyboard, Mic, MicOff, Settings } from 'lucide-react'
+import { Keyboard, Mic, MicOff, Settings, Sparkles } from 'lucide-react'
+import { inWrappedSeason, openWrapped, wrappedYear } from '../hooks/useWrapped'
 import { useMuted, toggleMuted } from '../hooks/useMuted'
 import { useRipple } from '../hooks/useRipple'
 
@@ -31,16 +32,24 @@ export function HomeDock() {
       <DockButton label="Type" aria="Type to the assistant" onClick={() => window.dispatchEvent(new CustomEvent(OPEN_TYPING))}>
         <Keyboard size={24} />
       </DockButton>
+      {/* The year in review, offered only around New Year: a fourth button all
+          year would be a permanent reminder of something that is not there yet. */}
+      {inWrappedSeason() && (
+        <DockButton label={String(wrappedYear())} aria={`Your ${wrappedYear()} Wrapped`} onClick={() => openWrapped()} accent>
+          <Sparkles size={24} />
+        </DockButton>
+      )}
     </div>
   )
 }
 
-function DockButton({ label, aria, onClick, pressed, danger, children }: {
+function DockButton({ label, aria, onClick, pressed, danger, accent, children }: {
   label: string
   aria?: string
   onClick: () => void
   pressed?: boolean
   danger?: boolean
+  accent?: boolean
   children: React.ReactNode
 }) {
   const { onPointerDown, rippleLayer } = useRipple()
@@ -52,7 +61,7 @@ function DockButton({ label, aria, onClick, pressed, danger, children }: {
       aria-label={aria ?? label}
       aria-pressed={pressed}
       className={`relative overflow-hidden w-[54px] sm:w-[60px] h-[58px] sm:h-[64px] rounded-[24px] flex flex-col items-center justify-center gap-0.5 active:scale-90 transition ${
-        danger ? 'bg-red-500/25 text-red-200 border border-red-400/60' : 'text-white/80 border border-transparent active:bg-white/10'}`}
+        danger ? 'bg-red-500/25 text-red-200 border border-red-400/60' : accent ? 'bg-gradient-to-br from-violet-500/40 to-pink-500/40 text-pink-100 border border-pink-300/40' : 'text-white/80 border border-transparent active:bg-white/10'}`}
     >
       {rippleLayer}
       {children}

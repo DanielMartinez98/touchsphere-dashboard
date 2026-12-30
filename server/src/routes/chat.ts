@@ -38,6 +38,8 @@ import { PLEX_TOOLS, runPlexTool } from './plex-tools'
 import { APP_STORE_TOOLS, runAppStoreTool } from './app-store-tools'
 import { CLAUDE_TOOLS, runClaudeTool } from './claude-tools'
 import { NUDGE_TOOLS, runNudgeTool } from './nudge-tools'
+import { WRAPPED_TOOLS, runWrappedTool } from './wrapped-tools'
+import { doorbellToolsNow, runDoorbellTool } from './doorbell-tools'
 import { CHECKUP_TOOLS, runCheckupTool } from './checkup-tools'
 import { nudgesForPrompt } from '../nudges'
 import { addMemory, formatForPrompt as formatMemoryForPrompt } from '../memory'
@@ -564,7 +566,7 @@ const TURN_CONTROL_TOOLS = [
 // a picture machine is configured — unlike TTS there is no fallback renderer, so
 // a model that can see the tool would promise a picture no configured box can
 // draw. Per request, because that machine can be picked in Settings after boot.
-const STATIC_TOOLS = [...DASHBOARD_TOOLS, ...BROWSE_TOOLS, ...GUIDE_VIEW_TOOLS, ...PLEX_TOOLS, ...APP_STORE_TOOLS, ...CLAUDE_TOOLS, ...NUDGE_TOOLS, ...CHECKUP_TOOLS, ...TURN_CONTROL_TOOLS, ...WEB_TOOLS]
+const STATIC_TOOLS = [...DASHBOARD_TOOLS, ...BROWSE_TOOLS, ...GUIDE_VIEW_TOOLS, ...PLEX_TOOLS, ...APP_STORE_TOOLS, ...CLAUDE_TOOLS, ...NUDGE_TOOLS, ...WRAPPED_TOOLS, ...doorbellToolsNow(), ...CHECKUP_TOOLS, ...TURN_CONTROL_TOOLS, ...WEB_TOOLS]
 function toolsNow(): (typeof STATIC_TOOLS[number] | typeof IMAGE_TOOLS[number])[] {
   return imagesEnabled() ? [...STATIC_TOOLS, ...IMAGE_TOOLS] : STATIC_TOOLS
 }
@@ -646,6 +648,8 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<str
   if (claude !== null) return claude
   const nudge = runNudgeTool(name, args)
   if (nudge !== null) return nudge
+  const door = runDoorbellTool(name, args)
+  if (door !== null) return door
   const checkup = await runCheckupTool(name, args)
   if (checkup !== null) return checkup
   const dashboard = await runDashboardTool(name, args)
@@ -1263,6 +1267,7 @@ router.post('/', async (req: Request, res: Response) => {
         const browsed = (await runGuideViewTool(name, args))
           ?? (await runImageTool(name, args))
           ?? (await runPlexTool(name, args))
+          ?? (await runWrappedTool(name, args))
           ?? (await runBrowseTool(name, args))
         if (browsed && GUIDE_VIEW_MUTATING.has(name) && !/^(There (is|are)|Which game|Every step|"|The guide)/.test(browsed.text)) {
           changed.add('guides')
