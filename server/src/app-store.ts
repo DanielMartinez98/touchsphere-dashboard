@@ -919,6 +919,12 @@ export interface AppPrefs {
   links: Record<string, string>
   /** What the user hopes the apps earn in a month, in the display currency. null = no goal set. */
   goal: number | null
+  /**
+   * What running the apps costs in a month besides advertising (the developer
+   * programme, servers, tools), in the display currency. The forecast takes it
+   * off what is left. null = not entered.
+   */
+  costs: number | null
 }
 
 const PREFS_FILE = 'app-store-prefs.json'
@@ -933,9 +939,10 @@ export function readPrefs(): AppPrefs {
         ? Object.fromEntries(Object.entries(raw.links).filter(([k, v]) => k.startsWith('ad:') && typeof v === 'string' && v && v !== k).slice(0, 500))
         : {},
       goal: typeof raw.goal === 'number' && Number.isFinite(raw.goal) && raw.goal > 0 ? Math.min(raw.goal, 1e9) : null,
+      costs: typeof raw.costs === 'number' && Number.isFinite(raw.costs) && raw.costs >= 0 ? Math.min(raw.costs, 1e9) : null,
     }
   } catch {
-    return { hidden: [], currency: 'USD', links: {}, goal: null }
+    return { hidden: [], currency: 'USD', links: {}, goal: null, costs: null }
   }
 }
 
@@ -988,6 +995,13 @@ export function setDisplayCurrency(currency: string): void {
 export function setMonthlyGoal(amount: number | null): void {
   if (amount !== null && (!Number.isFinite(amount) || amount < 0)) throw new Error('A goal is an amount of money, like 500.')
   writePrefs({ ...readPrefs(), goal: amount && amount > 0 ? Math.min(Math.round(amount * 100) / 100, 1e9) : null })
+  broadcast('app-store', { prefs: true })
+}
+
+/** The monthly running costs the forecast takes off; null takes them away (0 is a real answer: "none"). */
+export function setMonthlyCosts(amount: number | null): void {
+  if (amount !== null && (!Number.isFinite(amount) || amount < 0)) throw new Error('Costs are an amount of money a month, like 20.')
+  writePrefs({ ...readPrefs(), costs: amount === null ? null : Math.min(Math.round(amount * 100) / 100, 1e9) })
   broadcast('app-store', { prefs: true })
 }
 

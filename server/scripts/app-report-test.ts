@@ -60,6 +60,7 @@ function wobble(date: string, salt: number, mod: number): number {
   const x = (dayIndex(date) * 2654435761 + salt * 40503) >>> 0
   return (x >>> 7) % mod
 }
+function addDaysIso(date: string, n: number): string { return new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10) }
 function isoDaysAgo(n: number): string { return new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10) }
 function ptDaysAgo(n: number): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' })
@@ -993,6 +994,64 @@ async function main(): Promise<void> {
     const gback = await api<string>('GET', `/api/app-store/admob/oauth/callback?code=good-code&state=${gloc.searchParams.get('state')}`)
     const gv = (await api<AView>('GET', '/api/app-store')).data
     check('…and that callback connects Google Analytics, not AdMob', gback.status === 200 && /Google Analytics connected/.test(String(gback.data)) && gv.analytics.connected && gv.analytics.how === 'signin', String(gback.data).slice(0, 300))
+    }
+
+    console.log('\nThe forecast')
+    {
+      type B = { value: number; lo: number; hi: number }
+      type St = { label: string; from: string; to: string; days: number; revenue: B; net: B; spend: number; costs: number; actual?: number }
+      type Eco = { id: string; name: string; installsPerDay: number; playersPerDay: number | null; ltv: Record<string, number> | null; ads: { spend: number; installs: number; cpi: number | null; paybackDay: number | null } | null; maxCpi: { d90: number } | null; curve: number[] }
+      type F = {
+        asOf: string; horizon: number; ahead: { revenue: number; lo: number; hi: number }[]; runRate: { daily: number; monthly: number }
+        stretches: Record<'restOfMonth' | 'nextMonth' | 'next30' | 'next90' | 'next365', St>; months: St[]
+        accuracy: { checks: number; revenueError: number | null }; economics: Eco[]
+        advice: { id: string; tone: string; text: string; app?: string }[]; gaps: { id: string }[]; costs: number | null
+      }
+      const fc = (await api<F>('GET', '/api/app-store/forecast')).data
+      const st = fc.stretches
+      check('the forecast runs a year ahead, day by day, each day inside its own range',
+        fc.horizon === 365 && fc.ahead.length === 365 && fc.ahead.every(d => d.lo <= d.revenue && d.revenue <= d.hi), `${fc.ahead.length}`)
+      check('every stretch has a range around its figure, wider the further out it is',
+        (['nextMonth', 'next30', 'next90', 'next365'] as const).every(k => st[k].revenue.lo <= st[k].revenue.value && st[k].revenue.value <= st[k].revenue.hi)
+        && (st.next365.revenue.hi / st.next365.revenue.value) > (st.next30.revenue.hi / st.next30.revenue.value),
+        JSON.stringify([st.next30.revenue, st.next365.revenue]))
+      check('on a steady business the next 30 days land near today\'s pace', Math.abs(st.next30.revenue.value - fc.runRate.daily * 30) / (fc.runRate.daily * 30) < 0.15,
+        `${st.next30.revenue.value} vs ${fc.runRate.daily * 30}`)
+      check('the method is tested on weeks already gone, and was close', fc.accuracy.checks >= 1 && (fc.accuracy.revenueError ?? 99) < 15, JSON.stringify(fc.accuracy))
+      const monthFrom = `${fc.asOf.slice(0, 7)}-01`
+      const mtd = await report(`from=${monthFrom}&to=${fc.asOf}`)
+      check('this month counts what already happened and adds the rest',
+        st.restOfMonth.actual !== undefined && near(st.restOfMonth.actual, mtd.totals.proceeds + mtd.totals.adRevenue, 0.5) && st.restOfMonth.revenue.value >= st.restOfMonth.actual,
+        `${st.restOfMonth.actual} vs ${(mtd.totals.proceeds + mtd.totals.adRevenue).toFixed(2)}`)
+      check('twelve months follow, and what is left is earned minus ads minus costs',
+        fc.months.length === 12 && fc.months.every(m => near(m.net.value, m.revenue.value - m.spend - m.costs, 0.05)), `${fc.months.length}`)
+      check('the gaps say Google Play is not read and running costs are not entered',
+        fc.gaps.some(g => g.id === 'play') && fc.gaps.some(g => g.id === 'costs'), fc.gaps.map(g => g.id).join())
+
+      await api('POST', '/api/app-store/costs', { amount: 36.5 })
+      const withCosts = (await api<F>('GET', '/api/app-store/forecast')).data
+      check('running costs come off what is left (36.50 a month is 1.20 a day)',
+        withCosts.costs === 36.5 && near(withCosts.stretches.next30.costs, 36, 0.05) && near(st.next30.net.value - withCosts.stretches.next30.net.value, 36, 0.05)
+        && !withCosts.gaps.some(g => g.id === 'costs'), `${withCosts.stretches.next30.costs}`)
+      await api('POST', '/api/app-store/costs', { amount: null })
+
+      const zen = fc.economics.find(e => e.id === '1000000001')
+      check('a player\'s value grows with the days they play, from the retention curve',
+        !!zen?.ltv && zen.ltv['d7']! < zen.ltv['d30']! && zen.ltv['d30']! < zen.ltv['d365']! && zen.curve.length === 366, JSON.stringify(zen?.ltv))
+      check('players a day are more than new players a day (yesterday\'s players come back)',
+        !!zen && (zen.playersPerDay ?? 0) > zen.installsPerDay, `${zen?.playersPerDay} vs ${zen?.installsPerDay}`)
+      const r90 = await report(`from=${addDaysIso(fc.asOf, -89)}&to=${fc.asOf}&apps=1000000001`)
+      check('an ad install\'s cost is the last 90 days\' spend over the installs credited',
+        !!zen?.ads?.cpi && near(zen.ads.cpi, r90.totals.spend / r90.totals.paidInstalls, 0.01) && near(zen.maxCpi!.d90, zen.ltv!['d90']!, 0.0001),
+        `${zen?.ads?.cpi} vs ${(r90.totals.spend / r90.totals.paidInstalls).toFixed(2)}`)
+      const losing = fc.economics.filter(e => e.ads?.cpi && e.ltv && e.ads.cpi > e.ltv['d365']!)
+      check('an app whose installs cost more than a player earns in a year is told so',
+        losing.length > 0 && losing.every(e => fc.advice.some(a => a.app === e.id && a.tone === 'bad')), losing.map(e => e.name).join())
+      const one = (await api<F>('GET', '/api/app-store/forecast?apps=1000000002')).data
+      const r28 = await report(`from=${addDaysIso(fc.asOf, -27)}&to=${fc.asOf}&apps=1000000002`)
+      check('narrowed to one app, the forecast is that app\'s alone',
+        near(one.runRate.daily * 28, r28.totals.proceeds + r28.totals.adRevenue, 0.5) && one.economics.every(e => e.id === '1000000002'),
+        `${one.runRate.daily * 28} vs ${r28.totals.proceeds + r28.totals.adRevenue}`)
     }
 
     console.log('\nWhat is kept')

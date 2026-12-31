@@ -32,7 +32,7 @@
 // impressions over about three — so the footer says how far each source reads.
 
 import { useEffect, useMemo, useState } from 'react'
-import { BarChart3, ChevronLeft, ChevronRight, RotateCw, CalendarRange, SlidersHorizontal, Download, LayoutDashboard, LineChart as LineChartIcon } from 'lucide-react'
+import { BarChart3, ChevronLeft, ChevronRight, RotateCw, CalendarRange, SlidersHorizontal, Download, LayoutDashboard, LineChart as LineChartIcon, Telescope } from 'lucide-react'
 import {
   useAppReport, useAppSummary, type AppStoreActions, type AdSlice, type Group, type Measures, type Report, type ReportQuery,
 } from '../../../hooks/useAppStore'
@@ -40,6 +40,7 @@ import { keyboardMode } from '../../../hooks/useKeyboardMode'
 import { Chip, LineChart, SectionCard, ShareBar, Sheet, Spark, Tile, type ChartLine } from './parts'
 import { RangePicker } from './RangePicker'
 import { Summary } from './Summary'
+import { Forecast } from './Forecast'
 import { AppPage } from './AppPage'
 import { SpendTab } from './SpendTab'
 import {
@@ -453,7 +454,7 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
   const [split, setSplit] = useState<Split>('apps')
   const [tab, setTab] = useState<Tab>('apps')
   const [sheet, setSheet] = useState<'filter' | 'range' | null>(null)
-  const [screen, setScreen] = useState<'summary' | 'report'>('summary')
+  const [screen, setScreen] = useState<'summary' | 'report' | 'forecast'>('summary')
   /** The app whose own page is open over the summary. */
   const [appOpen, setAppOpen] = useState<string | null>(null)
 
@@ -600,7 +601,7 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 shrink-0 pr-14">
         <BarChart3 size={20} className="text-indigo-300 shrink-0 self-start mt-1.5" />
         <div className="min-w-0 mr-auto">
-          <h2 className="text-lg font-semibold text-white leading-tight truncate">{screen === 'report' ? 'Full report' : openApp ? openApp.name : 'How the apps did'}</h2>
+          <h2 className="text-lg font-semibold text-white leading-tight truncate">{screen === 'report' ? 'Full report' : screen === 'forecast' ? 'Where it is heading' : openApp ? openApp.name : 'How the apps did'}</h2>
           {/* How fresh the figures are, and the way to read them again: one
               line under the title rather than a second round button under the X. */}
           <button type="button" disabled={busy} onClick={() => { void store.sync() }}
@@ -610,11 +611,11 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
             {!busy && !failed && view.nextRunAt && <span className="hidden xl:inline shrink-0">· next in {inMinutes(view.nextRunAt)}</span>}
           </button>
         </div>
-        <div role="tablist" aria-label="Summary or full report" className="flex p-1 rounded-2xl bg-white/5 border border-hairline">
-          {([['summary', 'Summary', <LayoutDashboard key="s" size={15} />], ['report', 'Full report', <LineChartIcon key="r" size={15} />]] as const).map(([id, label, icon]) => (
+        <div role="tablist" aria-label="Summary, full report or forecast" className="flex p-1 rounded-2xl bg-white/5 border border-hairline">
+          {([['summary', 'Summary', <LayoutDashboard key="s" size={15} />], ['report', 'Full report', <LineChartIcon key="r" size={15} />], ['forecast', 'Forecast', <Telescope key="f" size={15} />]] as const).map(([id, label, icon]) => (
             <button key={id} type="button" role="tab" aria-selected={screen === id}
               onClick={() => { setScreen(id); if (id === 'summary') setAppOpen(null) }}
-              className={`h-11 px-4 rounded-xl text-[14px] font-semibold flex items-center gap-1.5 transition-colors ${
+              className={`h-11 px-3 sm:px-4 rounded-xl text-[14px] font-semibold whitespace-nowrap flex items-center gap-1.5 transition-colors ${
                 screen === id ? 'bg-indigo-500/25 text-white border border-indigo-400/40' : 'text-white/55 border border-transparent'}`}>
               {icon}{label}
             </button>
@@ -624,6 +625,12 @@ export default function AppStoreExpanded({ store }: { store: AppStoreActions }) 
 
       {(error || (screen === 'report' ? reportError : summaryError)) && (
         <p className="text-[13px] text-red-300 rounded-xl bg-red-500/10 border border-red-400/30 px-3 py-2">{error || (screen === 'report' ? reportError : summaryError)}</p>
+      )}
+
+      {screen === 'forecast' && (
+        <div className="flex-1 min-h-0 overflow-y-auto scroll-fade-y -mt-3 pt-6 pb-8">
+          <Forecast store={store} colors={colors} wide={wide} apps={view.apps.filter(a => !a.hidden).map(a => ({ id: a.id, name: a.name }))} />
+        </div>
       )}
 
       {screen === 'summary' && (

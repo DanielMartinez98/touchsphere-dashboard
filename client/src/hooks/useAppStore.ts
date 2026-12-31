@@ -306,6 +306,8 @@ export function useAppStore(active = true) {
   const setCurrency = useCallback((currency: string) => send('POST', '/api/app-store/currency', { currency }, 'save'), [send])
   /** What the apps should earn in a month, in the display currency; null takes the goal away. */
   const setGoal = useCallback((amount: number | null) => send('POST', '/api/app-store/goal', { amount }, 'save'), [send])
+  /** Running costs a month besides ads, for the forecast's "left over"; null takes them away. */
+  const setCosts = useCallback((amount: number | null) => send('POST', '/api/app-store/costs', { amount }, 'save'), [send])
   const saveUnity = useCallback((orgId: string, apiKey: string) => send('POST', '/api/app-store/unity', { orgId, apiKey }, 'ads'), [send])
   const forgetUnity = useCallback(() => send('DELETE', '/api/app-store/unity', undefined, 'ads'), [send])
   const saveGoogleApp = useCallback((clientId: string, clientSecret: string) => send('POST', '/api/app-store/admob/app', { clientId, clientSecret }, 'ads'), [send])
@@ -324,7 +326,7 @@ export function useAppStore(active = true) {
   const linkStream = useCallback((stream: string, app: string | null) => send('POST', '/api/app-store/analytics/link', { stream, app }, 'ads'), [send])
 
   return {
-    view, error, busy, save, forget, sync, setHidden, setLink, setCurrency, setGoal, saveUnity, forgetUnity, saveGoogleApp, forgetAdmob,
+    view, error, busy, save, forget, sync, setHidden, setLink, setCurrency, setGoal, setCosts, saveUnity, forgetUnity, saveGoogleApp, forgetAdmob,
     makeAppleKey, saveAppleAds, forgetAppleAds, saveMeta, forgetMeta, saveAnalytics, forgetAnalytics, linkStream,
   }
 }
@@ -394,6 +396,70 @@ export function useAppSummary(active: boolean) {
     return () => { cancelled = true; off() }
   }, [active])
   return state
+}
+
+/** Where the business is heading. See server/src/app-forecast.ts. */
+export interface ForecastBand { value: number; lo: number; hi: number }
+export interface ForecastStretch {
+  label: string; from: string; to: string; days: number
+  revenue: ForecastBand; proceeds: number; adRevenue: number; downloads: ForecastBand
+  spend: number; costs: number; net: ForecastBand; actual?: number
+}
+export interface ForecastEconomics {
+  id: string; name: string
+  installsPerDay: number; installsFrom: 'firebase' | 'apple'
+  playersPerDay: number | null
+  perPlayerDay: { total: number; ads: number; sales: number } | null
+  perInstall: number | null
+  retention: { source: 'firebase' | 'apple'; d1: number | null; d7: number | null; d30: number | null; fitted: boolean; players: number } | null
+  ltv: { d7: number; d30: number; d90: number; d180: number; d365: number } | null
+  playDays: number | null
+  ads: { spend: number; installs: number; cpi: number | null; paybackDay: number | null; roas30: number | null; roas365: number | null } | null
+  maxCpi: { d90: number; d180: number; d365: number } | null
+  adLoad: { perPlayerDay: number | null; ecpm: number | null } | null
+  confidence: 'good' | 'rough' | 'none'
+  curve: number[]
+}
+export interface AppForecast {
+  asOf: string; currency: string; approx: boolean; horizon: number
+  costs: number | null
+  goal: { amount: number; projected: number; chance: number } | null
+  history: { date: string; revenue: number; proceeds: number; adRevenue: number; downloads: number; spend: number }[]
+  ahead: { date: string; revenue: number; lo: number; hi: number; downloads: number; dlLo: number; dlHi: number; spend: number }[]
+  stretches: { restOfMonth: ForecastStretch; nextMonth: ForecastStretch; next30: ForecastStretch; next90: ForecastStretch; next365: ForecastStretch }
+  months: ForecastStretch[]
+  runRate: { daily: number; monthly: number; yearly: number }
+  trend: { revenuePerMonth: number | null; downloadsPerMonth: number | null; last28vsPrev: number | null }
+  weekday: number[]
+  accuracy: { checks: number; revenueError: number | null; downloadsError: number | null; detail: string }
+  method: string
+  apps: { id: string; name: string; last28: number; next30: ForecastBand; trendPerMonth: number | null; share: number }[]
+  economics: ForecastEconomics[]
+  advice: { id: string; tone: 'good' | 'warn' | 'bad'; text: string; app?: string }[]
+  gaps: { id: string; tone: 'bad' | 'warn' | 'info'; title: string; why: string; fix: string }[]
+}
+
+/** The forecast, asked while its screen is open and again whenever a read finishes. */
+export function useAppForecast(active: boolean, apps: string[]) {
+  const [state, setState] = useState<{ key: string; forecast: AppForecast | null; error: string | null }>({ key: '', forecast: null, error: null })
+  const key = apps.join(',')
+  useEffect(() => {
+    if (!active) return
+    let cancelled = false
+    const load = () => {
+      fetch(`/api/app-store/forecast${key ? `?apps=${encodeURIComponent(key)}` : ''}`, { cache: 'no-store' })
+        .then(async res => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          return await res.json() as AppForecast
+        })
+        .then(forecast => { if (!cancelled) setState({ key, forecast, error: null }) })
+        .catch(err => { if (!cancelled) setState(s => ({ ...s, error: err instanceof Error ? err.message : String(err) })) })
+    }
+    load()
+    const off = onServerEvent('app-store', load)
+    return () => { cancelled = true; off() }
+  }, [active, key])
+  return { forecast: state.forecast, stale: state.key !== key, error: state.error }
 }
 
 /** One app's page, asked while it is open and again whenever a read finishes. */

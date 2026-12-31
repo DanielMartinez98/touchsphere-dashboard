@@ -28,7 +28,7 @@ import { adsStatus, readAds } from './ads'
 import { listingBrief, listingNotes, type ListingBrief } from './app-listing'
 import { appleAdsStatus, readAppleAds } from './apple-ads'
 import { metaAdsStatus, readMetaAds } from './meta-ads'
-import { retentionBrief } from './retention'
+import { analyticsStatus, retentionBrief } from './retention'
 
 type RetentionBrief = NonNullable<ReturnType<typeof retentionBrief>>
 import { NETWORK_NAME, add, buildReport, daysBetween, tidy, zero, type Measures, type Report } from './app-report'
@@ -146,7 +146,7 @@ export function appSummary(): AppSummary {
   const adStore = readAds()
   const prefs = readPrefs()
   const asOf = latestDay()
-  const key = JSON.stringify([asOf, stats.lastRun?.at, adStore.lastRun, readAppleAds().lastRun, readMetaAds().lastRun, prefs, Object.keys(stats.salesDays).length])
+  const key = JSON.stringify([asOf, stats.lastRun?.at, adStore.lastRun, readAppleAds().lastRun, readMetaAds().lastRun, prefs, Object.keys(stats.salesDays).length, analyticsStatus().lastRun?.at ?? null])
   if (memo?.key === key) return memo.value
 
   const currency = prefs.currency

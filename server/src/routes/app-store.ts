@@ -1,9 +1,10 @@
 import { Router, type Request, type Response } from 'express'
 import crypto from 'crypto'
-import { clearAppStoreConfig, setAppHidden, setAppLink, setAppStoreConfig, setDisplayCurrency, setMonthlyGoal, syncNow } from '../app-store'
+import { clearAppStoreConfig, setAppHidden, setAppLink, setAppStoreConfig, setDisplayCurrency, setMonthlyCosts, setMonthlyGoal, syncNow } from '../app-store'
 import { appStoreView, buildReport, type Group } from '../app-report'
 import { appSummary, summaryGlance } from '../app-summary'
 import { appDetail } from '../app-listing'
+import { appForecast } from '../app-forecast'
 import {
   admobAuthUrl, completeAdmobSignIn, forgetAdmob, forgetUnity, setGoogleApp, setUnityConfig, syncAdsNow,
 } from '../ads'
@@ -75,6 +76,26 @@ router.get('/apps/:id/detail', (req: Request, res: Response) => {
   if (!d) { res.status(404).json({ error: 'No App Store app with that id.' }); return }
   res.setHeader('Cache-Control', 'no-store')
   res.json(d)
+})
+
+// GET /api/app-store/forecast?apps=a,b — where the business is heading: the
+// year ahead day by day with ranges, this and next month, a player's lifetime
+// value and payback per app, advice, and the information still missing.
+// See app-forecast.ts.
+router.get('/forecast', (req: Request, res: Response) => {
+  const apps = String(req.query['apps'] ?? '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 50)
+  res.setHeader('Cache-Control', 'no-store')
+  res.json(appForecast({ apps: apps.length ? apps : undefined }))
+})
+
+// POST /api/app-store/costs { amount } — running costs a month besides ads, in
+// the display currency; null takes them away, 0 means "none".
+router.post('/costs', (req: Request, res: Response) => {
+  const raw = (req.body as { amount?: unknown } | undefined)?.amount
+  try {
+    setMonthlyCosts(raw === null || raw === undefined || raw === '' ? null : Number(raw))
+  } catch (err) { fail(res, err); return }
+  res.json(view(req))
 })
 
 // POST /api/app-store/goal { amount } — what the apps should earn in a month,
