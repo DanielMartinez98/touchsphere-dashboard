@@ -14,7 +14,7 @@
 
 import {
   imagesEnabled, listImages, pendingJobs, selectedModel, startImage, styleEdits, stylePromptStyle,
-  segmentationCached, listWorkflowStyles, styleAnimates, styleNeeds, missingFiles,
+  segmentationCached, listWorkflowStyles, styleAnimates, styleNeeds, missingFiles, styleTextVideo, lastTextVideoStyle,
   type ImageJob, type StoredImage,
 } from '../image'
 import type { BrowseToolResult, DisplayPayload } from './browse'
@@ -225,6 +225,39 @@ export const IMAGE_TOOLS = [
           seconds: {
             type: 'number',
             description: 'How long the clip is, 1 to 20 seconds. Default 3. Past 3 seconds it is drawn as chained 3-second shots, each shot taking about 12 to 20 minutes. For a long clip, repeat the character\'s key looks (hair, eyes) in the prompt, since each shot only sees the last frame of the one before.',
+          },
+        },
+        required: ['prompt'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'make_video',
+      description:
+        'Make a short video WITH SOUND from words alone, no picture needed: "make a video of a cat ' +
+        'playing piano", "a clip of rain on a city street at night". For moving a picture that is ' +
+        'already in the gallery use animate_image instead. It takes several minutes and appears on ' +
+        'screen by itself, so say one short sentence and do NOT claim it is done.',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: {
+            type: 'string',
+            description:
+              'The whole shot, in English: who or what is in it, the one action step by step, the ' +
+              'setting, the look (for anime "2D anime, clean cel shading"), the camera, and a last ' +
+              'line starting "Audio:" with what is heard. Spoken words in double quotes.',
+          },
+          orientation: {
+            type: 'string',
+            enum: ['portrait', 'landscape', 'square'],
+            description: 'The shape of the video. Default landscape.',
+          },
+          seconds: {
+            type: 'number',
+            description: 'How long, 4 to 10 seconds (some models stop at 5). Default 5.',
           },
         },
         required: ['prompt'],
@@ -628,6 +661,46 @@ async function animate(prompt: string, about: string, seconds: number | undefine
   }
 }
 
+/** The model a spoken text-to-video uses: the one last picked in Draw's Video mode, else the first installed. */
+export async function textVideoStyle(): Promise<string> {
+  // H3 first: the strongest measured, and Kandinsky Pro may not fit a box with 28 GB of RAM.
+  const ids = listWorkflowStyles().map(w => w.id).filter(styleTextVideo)
+    .sort((a, b) => Number(b.startsWith('wf:minimax-h3')) - Number(a.startsWith('wf:minimax-h3')))
+  const order = lastTextVideoStyle() && ids.includes(lastTextVideoStyle()) ? [lastTextVideoStyle(), ...ids] : ids
+  for (const id of order) {
+    const missing = await missingFiles(styleNeeds(id)).catch(() => styleNeeds(id))
+    if (missing.length === 0) return id
+  }
+  return ''
+}
+
+async function makeVideo(prompt: string, orientation: string, seconds: number | undefined): Promise<BrowseToolResult> {
+  if (!imagesEnabled()) {
+    return noDisplay('Image generation is not configured on this server, so no video can be made. Say so in one sentence.')
+  }
+  if (!prompt.trim()) return noDisplay('make_video error: pass a `prompt` describing the video.')
+  const style = await textVideoStyle()
+  if (!style) return noDisplay('No video model that works from text is installed on the GPU box yet. Tell the user in one sentence.')
+  const size = SIZES[orientation] ?? SIZES['landscape']!
+  const ahead = pendingJobs().length
+  const job = startImage({
+    prompt: prompt.trim(), model: style, width: size.width, height: size.height,
+    seconds: typeof seconds === 'number' ? seconds : 5, improve: false,
+  })
+  if (job.status === 'failed') {
+    return noDisplay(`Could not start the video: ${job.error ?? 'the queue is full'}. Tell the user in one sentence.`)
+  }
+  console.log(`[chat:tool] make_video → ${job.id} ${style} (${job.seconds}s)`)
+  return {
+    text:
+      `Started a ${job.seconds}-second video with sound of "${job.prompt.slice(0, 80)}". A frame is on the ` +
+      `user's screen and the video will play in it by itself in a few minutes. ` +
+      (ahead > 0 ? `It is queued behind ${ahead} other job${ahead === 1 ? '' : 's'}. ` : '') +
+      'Say ONE short sentence that it is coming; do not say it is ready.',
+    display: { kind: 'image', jobId: job.id, prompt: job.prompt },
+  }
+}
+
 export async function runImageTool(
   name: string,
   args: Record<string, unknown>,
@@ -637,6 +710,7 @@ export async function runImageTool(
     case 'generate_image':  return generate(str('prompt'), str('orientation'))
     case 'redraw_image':    return redraw(str('prompt'), str('about'), str('strength'), str('region'))
     case 'plan_image_edit': return planEdit(str('request'), str('about'))
+    case 'make_video':      return makeVideo(str('prompt'), str('orientation'), typeof args['seconds'] === 'number' ? args['seconds'] as number : undefined)
     case 'animate_image':   return animate(str('prompt'), str('about'), typeof args['seconds'] === 'number' ? args['seconds'] as number : undefined)
     case 'find_image':      return findImageOnWeb(str('query'))
     case 'show_last_image': return showLast(str('about'))

@@ -16,6 +16,7 @@
     "test:llama": "ts-node --transpile-only scripts/llama-backend-test.ts",
     "test:deploy": "ts-node --transpile-only scripts/deploy-test.ts",
     "test:draw-styles": "ts-node --transpile-only scripts/draw-styles-test.ts",
+    "test:text-video": "ts-node --transpile-only scripts/text-video-test.ts",
     "test:compare": "ts-node --transpile-only scripts/compare-test.ts",
     "test:model-choices": "ts-node --transpile-only scripts/model-choices-test.ts",
     "test:nudges": "ts-node --transpile-only scripts/nudges-test.ts",

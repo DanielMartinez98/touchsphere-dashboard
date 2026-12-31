@@ -278,7 +278,7 @@ export function assistantParts(): Record<string, string> {
       "FROM one already drawn — that is the tool for \"make it night time\", \"same cat but blue\", " +
       "\"add a hat\"; pass the whole picture you want, not just the change, because it redraws from " +
       "the description. show_last_image puts an earlier one back up. animate_image turns a picture " +
-      "into a short anime clip (\"animate that\", \"make her wave\") — its prompt is the motion only, and it takes minutes."
+      "into a short anime clip (\"animate that\", \"make her wave\") — its prompt is the motion only, and it takes minutes. make_video makes a short clip with sound from words alone (\"make a video of…\"), no picture needed."
     : "")).trim(),
     // Same rule: only described when the media stack is configured.
     plex: ((PLEX_TOOLS.length > 0

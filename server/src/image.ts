@@ -365,6 +365,8 @@ const NEEDS_LOADER: Record<string, [node: string, input: string]> = {
   loras:            ['LoraLoaderModelOnly', 'lora_name'],
   upscale_models:   ['UpscaleModelLoader', 'model_name'],
   model_patches:    ['ModelPatchLoader', 'name'],
+  // Kandinsky 6's sound decoder (the T8 node pack's own loader).
+  audio_vae:        ['Kandinsky6AudioVAELoader', 'tod_vae'],
 }
 
 /**
@@ -1541,11 +1543,17 @@ export function startImage(req: ImageRequest): ImageJob {
   const onBest = selectedQuality() === 'best'
   const bestPixels = onBest ? (styleBest(style).pixels ?? 0) : 0
   const edits = styleEdits(style) || upscales || animates
-  const size0 = source
+  // A clip's short side: the saved one, else Kandinsky's trained 480p area,
+  // else the animators' 768.
+  const clipRes = p.videoRes > 0 ? p.videoRes : styleIsKandinsky(style) ? K6_DEFAULT_RES : 0
+  const size0 = animates && !source
+    // Text to video: the orientation's shape at the clip's area.
+    ? animateSize(asked.width, asked.height, clipRes, styleIsH3(style) ? 32 : 16)
+    : source
     ? upscales
       ? { width: source.width * 4, height: source.height * 4 }
       : animates
-      ? animateSize(source.width, source.height, p.videoRes, styleIsH3(style) ? 32 : 16)
+      ? animateSize(source.width, source.height, clipRes, styleIsH3(style) ? 32 : 16)
       : edits
       ? editSize(style, source.width, source.height)
       : sizeForMegapixels(source.width, source.height, p.megapixels > 0 ? p.megapixels : 1, p.multipleOf)
@@ -1726,7 +1734,7 @@ export function startImage(req: ImageRequest): ImageJob {
   // file, which ComfyUI rejects with a bare validation error twenty seconds
   // from now — so it is refused here, in a sentence, while the button is
   // still under the finger.
-  if (edits && !source) {
+  if (edits && !source && !(animates && styleTextVideo(style))) {
     job.status = 'failed'
     job.error = `${styleLabel(style)} ${upscales ? 'sharpens' : animates ? 'animates' : 'edits'} a picture rather than drawing one — pick one first`
     job.endedAt = Date.now()
@@ -1754,6 +1762,7 @@ export function startImage(req: ImageRequest): ImageJob {
     return job
   }
 
+  if (animates && !source) lastTextVideo = style
   pruneJobs()
   console.log(
     `[image] queued ${job.id} "${job.prompt.slice(0, 60)}" ${job.width}×${job.height} ` +
@@ -1861,12 +1870,17 @@ async function run(job: ImageJob): Promise<void> {
   } else if (styleAnimates(job.model) && job.improve) {
     // Animate: the first frame is SHOWN to the vision model with the motion
     // typed, and it writes the motion the way the animator follows best.
-    push(job, 'improving',
-      `Showing the first frame to ${animateModel()} so it can write your motion the way ` +
-      `${styleLabel(job.model)} follows best: one clear action, step by step, that fits what is in the picture.`)
+    const fromText = !job.source
+    push(job, 'improving', fromText
+      ? `Asking ${animateModel()} to write your idea out the way ${styleLabel(job.model)} follows best: ` +
+        'who is in the shot, one clear action step by step, the camera and the sound.'
+      : `Showing the first frame to ${animateModel()} so it can write your motion the way ` +
+        `${styleLabel(job.model)} follows best: one clear action, step by step, that fits what is in the picture.`)
     let bytes: Buffer | null = null
-    try { bytes = fs.readFileSync(path.join(imagesDir(), job.sourceFile)) } catch { bytes = null }
-    const better = bytes
+    if (!fromText) {
+      try { bytes = fs.readFileSync(path.join(imagesDir(), job.sourceFile)) } catch { bytes = null }
+    }
+    const better = bytes || fromText
       ? await composeAnimatePrompt(bytes, job.prompt, { label: styleLabel(job.model), guidance: stylePromptGuide(job.model) })
       : null
     job.improveMs += better?.ms ?? 0
@@ -1882,7 +1896,7 @@ async function run(job: ImageJob): Promise<void> {
       improveNote = ' Your motion was rewritten from the first frame first.'
       console.log(`[image] ${job.id} motion improved by ${better.model}: "${job.prompt.slice(0, 100)}"`)
     } else {
-      const why = better?.why || (bytes ? `${better?.model ?? visionModel()} handed back your words unchanged` : 'the picture could not be read from the gallery')
+      const why = better?.why || (bytes || fromText ? `${better?.model ?? visionModel()} handed back your words unchanged` : 'the picture could not be read from the gallery')
       job.improveState = 'failed'
       job.improveWhy = why
       improveNote = ` The motion was used exactly as you wrote it — ${why}.`
@@ -2672,8 +2686,9 @@ const MAX_SECONDS = Number(process.env['ANIMATE_MAX_SECONDS'] ?? 20)
  */
 function clampSeconds(n: unknown, style = ''): number {
   const v = typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : DEFAULT_SECONDS
-  const max = isH3Graph(style.startsWith(WORKFLOW_PREFIX) ? workflowGraph(style.slice(WORKFLOW_PREFIX.length)) : null)
-    ? H3_MAX_SECONDS : MAX_SECONDS
+  const graph = style.startsWith(WORKFLOW_PREFIX) ? workflowGraph(style.slice(WORKFLOW_PREFIX.length)) : null
+  if (isKandinskyGraph(graph)) return Math.max(K6_MIN_SECONDS, Math.min(K6_MAX_SECONDS, v))
+  const max = isH3Graph(graph) ? H3_MAX_SECONDS : MAX_SECONDS
   return Math.max(1, Math.min(max, v))
 }
 
@@ -2700,6 +2715,65 @@ function isH3Graph(graph: ComfyGraph | null): boolean {
 /** True for an animating style drawn with MiniMax H3. */
 export function styleIsH3(style: string): boolean {
   return styleAnimates(style) && isH3Graph(workflowGraph(style.slice(WORKFLOW_PREFIX.length)))
+}
+
+// ── Kandinsky 6.0 Video: one pass, clip WITH SOUND, from a picture or from text ─
+
+/** Kandinsky 6 is trained at 24 fps on 5 s clips (its checkpoints are the "5s" ones). */
+const K6_FPS = 24
+const K6_MIN_SECONDS = 2
+const K6_MAX_SECONDS = 5
+/**
+ * Kandinsky's published time for a 5 s clip at 864×480 (the T8 pack's
+ * VALIDATION.md, RTX 5090 Laptop, 24 GB): Pro distill 745 s from text and
+ * 945 s from a picture, Lite distill 163 s and 136 s.
+ */
+const K6_MINUTES: Record<'pro' | 'lite', number> = { pro: 14, lite: 3 }
+/** Its trained size, 864×480, as the short side of the 2:3 frame of the same area. */
+const K6_DEFAULT_RES = 528
+
+/** True for a Kandinsky 6 graph (the T8 node pack's sampler). */
+function isKandinskyGraph(graph: ComfyGraph | null): boolean {
+  return !!graph && Object.values(graph).some(n => n.class_type === 'Kandinsky6Sampler')
+}
+
+/** True for an animating style drawn with Kandinsky 6. */
+export function styleIsKandinsky(style: string): boolean {
+  return styleAnimates(style) && isKandinskyGraph(workflowGraph(style.slice(WORKFLOW_PREFIX.length)))
+}
+
+/** A clip drawn in one prompt with its sound (H3 or Kandinsky), not Wan's chain of shots. */
+function isOnePassGraph(graph: ComfyGraph | null): boolean {
+  return isH3Graph(graph) || isKandinskyGraph(graph)
+}
+
+/** Kandinsky's frame count: 4k + 1 at 24 fps (5 s → 121). */
+function k6Frames(sec: number): number {
+  return Math.max(1, Math.round(Math.max(K6_MIN_SECONDS, Math.min(K6_MAX_SECONDS, sec)) * K6_FPS / 4)) * 4 + 1
+}
+
+/**
+ * Kandinsky reads two captions, one for the picture and one for the sound,
+ * and wants spoken words between <S> and <E>. The prompt arrives as one text
+ * (typed, or written by the improver in H3's four-part shape), so the lines
+ * that start "Audio:" or "Sound:" become the audio caption and the rest the
+ * video caption, and a quoted line after "says" is wrapped the way it reads it.
+ */
+export function splitKandinskyPrompt(prompt: string): { video: string; audio: string } {
+  // The improver hands its answer back on one line, so "Audio:" is found
+  // wherever it starts, not only at the start of a line.
+  const flat = prompt.replace(/\s+/g, ' ').trim()
+  const at = flat.search(/(^|[\s.])(audio|sounds?)\s*:/i)
+  let video = at < 0 ? flat : flat.slice(0, at + (/^[\s.]/.test(flat.slice(at)) ? 1 : 0))
+  let audio = at < 0 ? '' : flat.slice(at).replace(/^[\s.]*(audio|sounds?)\s*:\s*/i, '')
+  // Labels H3's four-part shape uses; Kandinsky reads plain sentences.
+  video = video.replace(/\b(scene|video)\s*:\s*/gi, '').trim()
+  audio = audio.trim()
+  if (!/<S>/.test(video)) {
+    video = video.replace(/\b(says?|said|shouts?|whispers?|asks?|replies|calls? out)([^"“<]{0,40})["“]([^"”]{1,200})["”]/gi,
+      (_m, verb: string, mid: string, words: string) => `${verb}${mid}<S>${words}<E>`)
+  }
+  return { video, audio }
 }
 
 /**
@@ -2757,6 +2831,19 @@ export function animDefaults(style: string): AnimSettings {
       shotSeconds: H3_MAX_SECONDS,
     }
   }
+  const k6 = nodes.find(n => n.class_type === 'Kandinsky6Sampler')
+  if (k6) {
+    return {
+      steps:       num(k6.inputs['steps'], 10),
+      highSteps:   0,
+      cfg:         num(k6.inputs['cfg'], 1),
+      shift:       0,
+      sampler:     typeof k6.inputs['sampler_name'] === 'string' ? String(k6.inputs['sampler_name']) : 'euler',
+      scheduler:   typeof k6.inputs['scheduler'] === 'string' ? String(k6.inputs['scheduler']) : 'simple',
+      res:         K6_DEFAULT_RES,
+      shotSeconds: K6_MAX_SECONDS,
+    }
+  }
   const steps = num(high?.inputs['steps'], 8)
   return {
     steps,
@@ -2800,6 +2887,15 @@ function applyAnimSettings(graph: ComfyGraph, a: AnimSettings): void {
     if (node.class_type === 'BasicScheduler') { node.inputs['steps'] = a.steps; node.inputs['scheduler'] = a.scheduler }
     if (node.class_type === 'KSamplerSelect') node.inputs['sampler_name'] = a.sampler
     if (node.class_type === 'ModelSamplingSD3') node.inputs['shift'] = a.shift
+    // Kandinsky: one sampler of its own. Its distilled checkpoints (PiFlow)
+    // refuse any cfg but 1, which is what Auto leaves.
+    if (node.class_type === 'Kandinsky6Sampler') {
+      node.inputs['steps'] = a.steps
+      node.inputs['cfg'] = a.cfg
+      node.inputs['sampler_name'] = a.sampler
+      node.inputs['scheduler'] = a.scheduler
+      continue
+    }
     if (node.class_type !== 'KSamplerAdvanced') continue
     node.inputs['steps'] = a.steps
     node.inputs['cfg'] = a.cfg
@@ -2826,7 +2922,10 @@ function animCost(job: ImageJob): number {
 
 /** "about 10 minutes per 5 seconds", scaled by animCost and said for this shot. */
 function animEtaText(job: ImageJob, seconds: number): string {
-  const min = styleIsH3(job.model)
+  const k6 = styleIsKandinsky(job.model)
+    ? K6_MINUTES[job.model.includes('lite') ? 'lite' : 'pro'] * ((job.anim?.steps ?? 10) / 10) * (job.width * job.height) / (864 * 480) * seconds / 5
+    : 0
+  const min = k6 > 0 ? Math.max(1, Math.round(k6)) : styleIsH3(job.model)
     ? Math.max(1, Math.round(H3_FIXED_MINUTES + H3_MINUTES_PER_STEP * (job.anim?.steps ?? 20) * (job.width * job.height) / (768 * 1120) * Math.max(H3_MIN_SECONDS, seconds) / 5))
     : Math.max(1, Math.round(10 * animCost(job) * seconds / 5))
   return `about ${min} minute${min === 1 ? '' : 's'} for this ${Math.round(seconds * 10) / 10}-second shot`
@@ -2924,12 +3023,13 @@ async function carryOver(refs: OutputRef[], ext: RegExp, name: string): Promise<
  * against 594 s split in two, with identical output.
  */
 async function renderClip(job: ImageJob, base: ComfyGraph): Promise<OutputRef[]> {
-  if (isH3Graph(base)) {
+  if (isOnePassGraph(base)) {
     // One prompt draws the whole clip with its sound; /free around it because
-    // H3's 21 GB transformer and 16 GB encoder fill the box's RAM on their own.
+    // H3's 21 GB transformer and 16 GB encoder fill the box's RAM on their own
+    // (Kandinsky Pro's 35 GB transformer more than does).
     const sec = job.seconds ?? DEFAULT_SECONDS
     await freeComfy()
-    push(job, 'animating', `Animating with sound at ${job.width}×${job.height}${job.anim ? `, ${job.anim.steps} steps` : ''}: ${animEtaText(job, sec)}.`)
+    push(job, 'animating', `${job.source ? 'Animating' : 'Making the video'} with sound at ${job.width}×${job.height}${job.anim ? `, ${job.anim.steps} steps` : ''}: ${animEtaText(job, sec)}.`)
     const out = await runPass(job, base, 'clip')
     await freeComfy()
     return out
@@ -3105,6 +3205,8 @@ function h3Style(variant: H3Variant) {
     label: H3_LABEL[variant],
     graph: minimaxH3Graph(variant),
     animates: true,
+    // H3's own text-to-video template is this graph with no first frame.
+    textVideo: true,
     ignoresQuality: true,
     promptStyle: 'prose' as const,
     promptGuide: H3_GUIDE,
@@ -3123,6 +3225,134 @@ function h3Style(variant: H3Variant) {
       ...(variant === 'turbo' ? [`loras/${H3_TURBO_LORA}`] : []),
     ],
   }
+}
+
+const K6_GUIDE =
+  'This makes a clip WITH SOUND with Kandinsky 6.0 Video. Write it in English as one short ' +
+  'paragraph: who or what is in the shot, the action as concrete steps in order, the setting and ' +
+  'light, the look (for anime: "2D anime, clean cel shading"), and the camera (static, slow push-in, ' +
+  'pan). Spoken words go between <S> and <E>, e.g. she says <S>Want to stay a little longer?<E>. ' +
+  'Then a last line starting "Audio:" that names what is heard: the voice (female, calm, English), ' +
+  'loud close sounds, and the music if any. When it starts from a picture, do not describe what ' +
+  'the picture already shows. Clips are at most 5 seconds: one action, not a story.'
+
+type K6Variant = 'pro' | 'lite'
+
+const K6_UNET: Record<K6Variant, string> = {
+  pro:  'k6_pro_distill_int8_convrot.safetensors',
+  lite: 'k6_lite_distill_int8_convrot.safetensors',
+}
+const K6_TEXT_ENCODER = 'qwen_2.5_vl_7b_fp8_scaled.safetensors'
+
+function kandinskyStyle(variant: K6Variant) {
+  return {
+    label: variant === 'pro' ? 'Kandinsky 6 Pro (sound)' : 'Kandinsky 6 Lite (sound)',
+    graph: kandinsky6Graph(variant),
+    animates: true,
+    textVideo: true,
+    ignoresQuality: true,
+    promptStyle: 'prose' as const,
+    promptGuide: K6_GUIDE,
+    // Sampled at cfg 1 (PiFlow), so it is encoded and never used; written for
+    // anyone who raises cfg on a base checkpoint. Not the card's "cartoon":
+    // half of what gets animated here is anime.
+    negative: 'Static, worst quality, low quality, deformed, blurry, text, watermark',
+    // t8star/Kandinsky-Comfy (the int8 ConvRot transformers, and mirrors of
+    // the rest); Comfy-Org/Qwen-Image_ComfyUI (the fp8 Qwen2.5-VL 7B encoder);
+    // Comfy-Org/HunyuanVideo_repackaged (CLIP-L, the VAE); MMAudio's v1-44
+    // and NVIDIA's BigVGAN for the sound. Kandinsky's own weights are MIT, but
+    // the sound decoder is CC BY-NC 4.0 (non-commercial) and the HunyuanVideo
+    // VAE is under Tencent's community licence with its territory limits.
+    // Needs the T8 node pack (T8mars/Comfyui-Kandinsky-T8) in custom_nodes.
+    needs: [
+      `diffusion_models/${K6_UNET[variant]}`,
+      `text_encoders/${K6_TEXT_ENCODER}`,
+      'text_encoders/clip_l.safetensors',
+      'vae/hunyuan_video_vae_bf16.safetensors',
+      'audio_vae/v1-44.pth',
+      'nodes/Kandinsky6Sampler',
+    ],
+  }
+}
+
+/**
+ * Kandinsky 6.0 Video (Kandinsky Lab, Pro 29B / Lite 3B, the distilled 5 s
+ * checkpoints), picture or text to video WITH SOUND, transcribed from the T8
+ * node pack's own "K6 INT8 PiFlow Image to Video+Audio" API workflow (v0.1.4).
+ * The picture is scaled to the clip's size, encoded, and handed to the
+ * sampler as a clean reference tail, which is removed again before decoding.
+ * PiFlow: 10 steps at cfg 1, euler/simple, denoise 1; the audio decoder's
+ * scaling factor 0.417 is the distilled models' (0.5302 is the base's).
+ * Measured by the pack's author on a 24 GB card with 64 GB of RAM: Pro 745 s
+ * from text and 945 s from a picture for 5 s at 864×480, its VRAM held at
+ * 18-20 GB by ComfyUI's dynamic offload; Lite 136-163 s.
+ *
+ * With no picture, `textOnlyClip()` takes the reference branch out and the
+ * graph is the pack's Text to Video+Audio workflow exactly.
+ */
+function kandinsky6Graph(variant: K6Variant): ComfyGraph {
+  return {
+    '1':  { class_type: 'UNETLoader', inputs: { unet_name: K6_UNET[variant], weight_dtype: 'default' } },
+    '2':  { class_type: 'DualCLIPLoader', inputs: { clip_name1: K6_TEXT_ENCODER, clip_name2: 'clip_l.safetensors', type: 'kandinsky5', device: 'default' } },
+    '3':  { class_type: 'VAELoader', inputs: { vae_name: 'hunyuan_video_vae_bf16.safetensors' } },
+    '4':  { class_type: 'Kandinsky6AudioVAELoader', inputs: {
+      tod_vae: 'v1-44.pth', bigvgan_dir: 'bigvgan_vocoder', mode: '44k', scaling_factor: 0.417, model_variant: 'pretrain / distill',
+    } },
+    '5':  { class_type: 'Kandinsky6TextEncode', inputs: { clip: ['2', 0], video_caption: '', audio_caption: '' } },
+    '6':  { class_type: 'Kandinsky6TextEncode', inputs: { clip: ['2', 0], video_caption: '', audio_caption: '' } },
+    '7':  { class_type: 'Kandinsky6EmptyLatent', inputs: { width: 528, height: 784, length: 121, fps: K6_FPS, batch_size: 1 } },
+    '8':  { class_type: 'LoadImage', inputs: { image: '' } },
+    '9':  { class_type: 'ImageScale', inputs: { image: ['8', 0], upscale_method: 'bilinear', width: 528, height: 784, crop: 'center' } },
+    '10': { class_type: 'VAEEncode', inputs: { pixels: ['9', 0], vae: ['3', 0] } },
+    '11': { class_type: 'Kandinsky6ImageToVideoAudio', inputs: {
+      positive: ['5', 0], negative: ['6', 0], empty_latent: ['7', 0], reference_latent: ['10', 0],
+    } },
+    '12': { class_type: 'Kandinsky6Sampler', inputs: {
+      model: ['1', 0], seed: 0, steps: 10, cfg: 1, sampler_name: 'euler', scheduler: 'simple',
+      positive: ['11', 0], negative: ['11', 1], latent_image: ['11', 2], denoise: 1,
+    } },
+    '13': { class_type: 'Kandinsky6RemoveReferenceLatent', inputs: { joint_latent: ['12', 0] } },
+    '14': { class_type: 'VAEDecode', inputs: { samples: ['13', 0], vae: ['3', 0] } },
+    '15': { class_type: 'Kandinsky6AudioVAEDecode', inputs: { audio_vae: ['4', 0], joint_latent: ['13', 0] } },
+    '16': { class_type: 'CreateVideo', inputs: { images: ['14', 0], fps: K6_FPS, audio: ['15', 0] } },
+    '17': { class_type: 'SaveVideo', inputs: { video: ['16', 0], filename_prefix: 'touchsphere/clip', format: 'mp4', codec: 'h264' } },
+    '18': { class_type: 'ImageFromBatch', inputs: { image: ['14', 0], batch_index: 0, length: 1 } },
+    '19': { class_type: 'SaveImage', inputs: { images: ['18', 0], filename_prefix: 'touchsphere/clip-poster' } },
+  }
+}
+
+/**
+ * A one-pass clip graph with its first frame taken out: text to video. H3's
+ * own text-to-video template is its image-to-video node with the frame input
+ * left empty; Kandinsky's skips the reference branch and samples straight
+ * from the two captions and the empty latent.
+ */
+export function textOnlyClip(graph: ComfyGraph): ComfyGraph {
+  const g: ComfyGraph = structuredClone(graph)
+  const ids = (c: string) => Object.keys(g).filter(id => g[id]!.class_type === c)
+  for (const id of ids('MiniMaxH3ImageToVideo')) delete g[id]!.inputs['first_frame']
+  const i2v = ids('Kandinsky6ImageToVideoAudio')[0]
+  if (i2v) {
+    const ref = g[i2v]!.inputs
+    for (const id of ids('Kandinsky6Sampler')) {
+      g[id]!.inputs['positive'] = ref['positive']!
+      g[id]!.inputs['negative'] = ref['negative']!
+      g[id]!.inputs['latent_image'] = ref['empty_latent']!
+    }
+    for (const rm of ids('Kandinsky6RemoveReferenceLatent')) {
+      const from = g[rm]!.inputs['joint_latent']
+      for (const node of Object.values(g)) {
+        for (const [k, v] of Object.entries(node.inputs)) {
+          if (Array.isArray(v) && v[0] === rm) node.inputs[k] = from!
+        }
+      }
+      delete g[rm]
+    }
+    delete g[i2v]
+    for (const c of ['VAEEncode', 'ImageScale']) for (const id of ids(c)) delete g[id]
+  }
+  for (const id of ids('LoadImage')) delete g[id]
+  return g
 }
 
 /**
@@ -4397,6 +4627,12 @@ const BUILTIN_WORKFLOWS: Record<string, {
    */
   animates?: boolean
   /**
+   * An animating style that can also make a clip from TEXT alone, with no
+   * first frame (`textOnlyClip()`): MiniMax H3 and Kandinsky 6. The Draw
+   * panel's Video mode lists exactly these.
+   */
+  textVideo?: boolean
+  /**
    * A ControlNet-LLLite inpainting patch trained for this model, by filename
    * under ComfyUI/models/model_patches. Spliced onto the model for a masked
    * edit when the file is on the box (run() checks ModelPatchLoader's list);
@@ -4654,6 +4890,8 @@ const BUILTIN_WORKFLOWS: Record<string, {
   'minimax-h3-turbo': h3Style('turbo'),
   'minimax-h3-fast': h3Style('fast'),
   'minimax-h3-dasiwa': h3Style('dasiwa'),
+  'kandinsky6-pro': kandinskyStyle('pro'),
+  'kandinsky6-lite': kandinskyStyle('lite'),
   'ultrasharp-v2': {
     label: 'UltraSharp V2 (sharpen ×4)',
     graph: upscaleGraph('4x-UltraSharpV2.safetensors'),
@@ -5341,6 +5579,16 @@ export function animatorStyleId(): string {
   return id ? WORKFLOW_PREFIX + id : ''
 }
 
+/** The video model last asked for from text, so a spoken make_video uses the same one. In memory only. */
+let lastTextVideo = ''
+export function lastTextVideoStyle(): string { return lastTextVideo }
+
+/** True for an animating style that can make a clip from text alone: see `textVideo`. */
+export function styleTextVideo(style: string): boolean {
+  if (!style.startsWith(WORKFLOW_PREFIX)) return false
+  return BUILTIN_WORKFLOWS[style.slice(WORKFLOW_PREFIX.length)]?.textVideo === true
+}
+
 /** True for a style that turns a picture into a short clip: see `animates`. */
 export function styleAnimates(style: string): boolean {
   if (!style.startsWith(WORKFLOW_PREFIX)) return false
@@ -5611,7 +5859,7 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   // A `wf:` style brings its own whole graph (Anima, or one the user dropped in);
   // anything else is a checkpoint name patched into the default txt2img graph.
   const isWorkflow = job.model.startsWith(WORKFLOW_PREFIX)
-  const graph = isWorkflow
+  let graph = isWorkflow
     ? workflowGraph(job.model.slice(WORKFLOW_PREFIX.length))
     : baseGraph()
   if (!graph) throw new Error(`the "${job.model}" style is not installed on this server`)
@@ -5620,14 +5868,63 @@ function buildGraph(job: ImageJob, sourceName = '', maskName = ''): ComfyGraph {
   // size, length and seed go to the nodes that own them. Patched here and
   // returned, because nothing below (prefix/booster joins aside) applies.
   if (styleAnimates(job.model)) {
-    if (!sourceName) throw new Error('animating needs a picture to start from')
+    // Text to video: the same graph with the first frame taken out.
+    if (!sourceName) {
+      if (!styleTextVideo(job.model)) throw new Error('animating needs a picture to start from')
+      graph = textOnlyClip(graph)
+    }
     const loadId = findNode(graph, ['LoadImage'])
+    const k6 = findNode(graph, ['Kandinsky6Sampler'])
+    if (k6) {
+      // Kandinsky: two captions (picture and sound) on the positive encode,
+      // the size and length on its empty latent and on the picture's scale.
+      if (sourceName) {
+        if (!loadId) throw new Error("this animating style's workflow has no LoadImage node")
+        graph[loadId]!.inputs['image'] = sourceName
+      }
+      const text = splitKandinskyPrompt(joinPrefix(job.prefix, joinPrompt(job.prompt || 'gentle natural motion', job.optimizations)))
+      const sampler = graph[k6]!.inputs
+      // Through the reference node (output 0 its positive, 1 its negative) to
+      // the encode: Kandinsky's encoder says video_caption, not text.
+      const encodeOf = (start: unknown): string | null => {
+        let link = start
+        for (let hop = 0; hop < 6 && Array.isArray(link) && typeof link[0] === 'string'; hop++) {
+          const node = graph![link[0]]
+          if (!node) return null
+          if (node.class_type === 'Kandinsky6TextEncode') return link[0]
+          link = link[1] === 1 && 'negative' in node.inputs ? node.inputs['negative'] : node.inputs['positive']
+        }
+        return null
+      }
+      const posId = encodeOf(sampler['positive'])
+      const negId = encodeOf(sampler['negative'])
+      for (const node of Object.values(graph)) {
+        if (node.class_type === 'Kandinsky6EmptyLatent' || node.class_type === 'ImageScale') {
+          node.inputs['width'] = job.width
+          node.inputs['height'] = job.height
+        }
+        if (node.class_type === 'Kandinsky6EmptyLatent') node.inputs['length'] = k6Frames(job.seconds ?? K6_MAX_SECONDS)
+      }
+      if (posId) {
+        graph[posId]!.inputs['video_caption'] = text.video || 'gentle natural motion'
+        graph[posId]!.inputs['audio_caption'] = text.audio
+      }
+      if (negId && negId !== posId) {
+        graph[negId]!.inputs['video_caption'] = joinPrefix(job.negativePrefix, job.negative)
+        graph[negId]!.inputs['audio_caption'] = ''
+      }
+      sampler['seed'] = job.seed
+      if (job.anim) applyAnimSettings(graph, job.anim)
+      return graph
+    }
     const h3 = findNode(graph, ['MiniMaxH3ImageToVideo'])
     if (h3) {
       // H3: the prompt lives in its own node (it encodes the text with the
       // first frame), the seed in RandomNoise, the length in frames at 24 fps.
-      if (!loadId) throw new Error("this animating style's workflow has no LoadImage node")
-      graph[loadId]!.inputs['image'] = sourceName
+      if (sourceName) {
+        if (!loadId) throw new Error("this animating style's workflow has no LoadImage node")
+        graph[loadId]!.inputs['image'] = sourceName
+      }
       const n = graph[h3]!.inputs
       n['width'] = job.width
       n['height'] = job.height

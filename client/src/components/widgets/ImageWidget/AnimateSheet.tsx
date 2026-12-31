@@ -11,31 +11,27 @@
 import { useState } from 'react'
 import { Clapperboard, Loader2, Wand2, X } from 'lucide-react'
 import { TouchInput } from '../../TouchInput'
-import { animateImage } from '../../../hooks/useImages'
-import { animMinutes, effectiveAnim, isH3, useAnimParams } from '../../../hooks/useAnimParams'
+import { animateImage, makeVideo, VIDEO_SHAPES, type VideoShape } from '../../../hooks/useImages'
+import { animMinutes, animatorLabel, clipLengths, effectiveAnim, isH3, isKandinsky, isOnePass, snapLength, useAnimParams } from '../../../hooks/useAnimParams'
 import AnimateSettings from './AnimateSettings'
 import { Choices, StepHead, SwitchRow } from './parts'
 
 // Motions the model does well: gestures and expressions, never big moves.
 const IDEAS = ['waves at the camera', 'smiles and blinks', 'hair moves in the wind', 'looks to the side']
-const LENGTHS = [3, 5, 10, 15, 20]
-// MiniMax H3 draws 4 to 10 s in one pass (its floor is 4 s; 10 s is what fits on the 4090).
-const H3_LENGTHS = [4, 5, 8, 10]
-
-function animatorLabel(id: string): string {
-  if (id === 'wf:anisora-v3.2') return 'AniSora'
-  if (id === 'wf:minimax-h3') return 'MiniMax H3'
-  if (id === 'wf:minimax-h3-turbo') return 'H3 Turbo'
-  if (id === 'wf:minimax-h3-fast') return 'FastH3'
-  if (id === 'wf:minimax-h3-dasiwa') return 'DaSiWa'
-  return id.replace(/^wf:/, '')
-}
-
+// Starters for a video from words: one shot, one action, something to hear.
+const VIDEO_IDEAS = [
+  'a ginger cat plays a tiny piano on a stage, the crowd claps',
+  'rain on a neon city street at night, a girl with an umbrella walks past',
+  'waves roll onto a beach at sunset, seagulls call',
+  'an anime girl turns to the camera and says "good morning!"',
+]
 export default function AnimateSheet({ open, sourceId, animators, onClose, onStarted }: {
   open: boolean
+  /** The first frame, a gallery id. '' makes the video from words alone (only offered with a text-to-video model). */
   sourceId: string
   animators: string[]
-  onClose: () => void
+  /** Absent where the sheet is a page of its own (Draw's Video tab). */
+  onClose?: () => void
   /** The clip's job is queued. */
   onStarted: (jobId: string, motion: string) => void
 }) {
@@ -44,6 +40,11 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
   const animator = animators.includes(picked) ? picked : (animators[0] ?? '')
   const [motion, setMotion] = useState('')
   const [seconds, setSeconds] = useState(3)
+  const fromText = !sourceId
+  const [shape, setShapeState] = useState<VideoShape>(() => {
+    try { const v = localStorage.getItem('video.shape'); return v && v in VIDEO_SHAPES ? v as VideoShape : 'landscape' } catch { return 'landscape' }
+  })
+  const setShape = (v: VideoShape) => { setShapeState(v); try { localStorage.setItem('video.shape', v) } catch { /* per-device nicety only */ } }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   // On unless turned off on this device, because the motion that works best is
@@ -55,19 +56,24 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
   if (!open || !animator) return null
 
   const h3 = isH3(animator)
-  const lengths = h3 ? H3_LENGTHS : LENGTHS
+  const k6 = isKandinsky(animator)
+  const sound = isOnePass(animator)
+  const lengths = clipLengths(animator)
   // A length the other model offered snaps to the nearest this one has.
-  const secs = lengths.includes(seconds) ? seconds : lengths.reduce((a, b) => (Math.abs(b - seconds) < Math.abs(a - seconds) ? b : a))
+  const secs = snapLength(animator, seconds)
   const e = effectiveAnim(anim.p, anim.d)
   const minutes = animMinutes(e, secs, animator)
-  const heavy = e.cfg > 1 || e.res > 768 || e.steps > (h3 ? 20 : 12)
+  const heavy = e.cfg > 1 || e.res > (k6 ? 528 : 768) || e.steps > (h3 ? 20 : k6 ? 10 : 12)
 
   const go = async () => {
     if (busy) return
     setBusy(true)
     setError('')
     try {
-      const id = await animateImage(sourceId, motion, animator, secs, improve)
+      if (fromText && !motion.trim()) throw new Error('Say what the video should show first.')
+      const id = fromText
+        ? await makeVideo(motion, animator, secs, shape, improve)
+        : await animateImage(sourceId, motion, animator, secs, improve)
       const said = motion.trim() || 'gentle natural motion'
       setMotion('')
       onStarted(id, said)
@@ -80,28 +86,32 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
     <div className="min-h-0 flex-1 flex flex-col" data-keyboard-keep>
       <div className="flex items-center gap-2 px-4 pb-2 shrink-0">
         <Clapperboard size={18} className="text-pink-300" />
-        <h3 className="flex-1 text-[17px] font-semibold text-white">Animate this picture</h3>
-        <button type="button" onClick={onClose} aria-label="Close Animate"
-          className="w-11 h-11 rounded-full bg-white/10 flex items-center justify-center text-white/70 active:scale-90">
-          <X size={18} />
-        </button>
+        <h3 className="flex-1 text-[17px] font-semibold text-white">{fromText ? 'Make a video from words' : 'Animate this picture'}</h3>
+        {onClose && (
+          <button type="button" onClick={onClose} aria-label="Close Animate"
+            className="w-11 h-11 rounded-full bg-white/10 flex items-center justify-center text-white/70 active:scale-90">
+            <X size={18} />
+          </button>
+        )}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-3 flex flex-col gap-4">
         <div className="flex flex-col gap-2">
-          <StepHead n={1}>What should move?</StepHead>
+          <StepHead n={1}>{fromText ? 'What should the video show?' : 'What should move?'}</StepHead>
           <TouchInput
             value={motion}
             onChange={setMotion}
             multiline
             rows={2}
-            placeholder={improve ? 'she waves' : 'she raises her right hand and waves it several times, smiling. Static camera.'}
-            ariaLabel="What should move"
+            placeholder={fromText
+              ? (improve ? 'a fox runs through snow' : 'A red fox runs across a snowy field toward the camera, kicking up snow. Low tracking shot. Audio: crunching snow, wind.')
+              : (improve ? 'she waves' : 'she raises her right hand and waves it several times, smiling. Static camera.')}
+            ariaLabel={fromText ? 'What should the video show' : 'What should move'}
             className="w-full px-4 py-3 rounded-2xl bg-white/10 border border-hairline text-white text-[15px] leading-relaxed placeholder:text-white/40"
           />
           {motion.trim() === '' && (
             <div className="flex gap-2 overflow-x-auto no-scrollbar -mx-4 px-4">
-              {IDEAS.map(i => (
+              {(fromText ? VIDEO_IDEAS : IDEAS).map(i => (
                 <button key={i} type="button" onClick={() => setMotion(i)}
                   className="shrink-0 h-11 px-3.5 rounded-xl bg-white/5 text-[14px] text-white/70 whitespace-nowrap active:bg-white/15">
                   {i}
@@ -110,7 +120,11 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
             </div>
           )}
           <span className="text-[13px] text-white/55 leading-snug">
-            {h3
+            {fromText
+              ? 'Describe one shot: who or what, the one thing that happens, where, and what is heard. Spoken words go in quotes.'
+              : k6
+              ? 'It makes the sound too: end with "Audio:" and what should be heard, and put spoken words in quotes.'
+              : h3
               ? 'Bigger moves and camera moves work, and it makes the sound too: say what should be heard.'
               : 'Gestures and expressions work best. Jumping, walking and camera moves come out weak.'}
           </span>
@@ -121,6 +135,14 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
           <Choices label="Clip length" value={secs} onChange={setSeconds}
             options={lengths.map(n => ({ id: n, label: `${n} s` }))} />
         </div>
+
+        {fromText && (
+          <div className="flex flex-col gap-2">
+            <StepHead>Shape</StepHead>
+            <Choices label="Video shape" value={shape} onChange={setShape}
+              options={(Object.keys(VIDEO_SHAPES) as VideoShape[]).map(id => ({ id, label: VIDEO_SHAPES[id].label }))} />
+          </div>
+        )}
 
         {animators.length > 1 && (
           <div className="flex flex-col gap-2">
@@ -140,12 +162,12 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
             icon={<Wand2 size={15} className={improve ? 'text-pink-300' : 'text-white/45'} />}
             title="Improve my prompt"
             hint={improve
-              ? 'Type it simply. It looks at the picture and writes the motion out step by step.'
+              ? (fromText ? 'Type it simply. It writes the shot out in full, sound included.' : 'Type it simply. It looks at the picture and writes the motion out step by step.')
               : 'Your words are used exactly as typed.'}
           />
         </div>
 
-        <AnimateSettings anim={anim} h3={h3} />
+        <AnimateSettings anim={anim} h3={sound} k6={k6} />
       </div>
 
       <div className="shrink-0 px-4 pt-2 pb-4 flex flex-col gap-2">
@@ -159,10 +181,10 @@ export default function AnimateSheet({ open, sourceId, animators, onClose, onSta
         >
           <span className="flex items-center gap-2 text-base font-semibold">
             {busy ? <Loader2 size={20} className="animate-spin" /> : <Clapperboard size={20} />}
-            {busy ? 'Adding it…' : 'Animate it'}
+            {busy ? 'Adding it…' : fromText ? 'Make the video' : 'Animate it'}
           </span>
           <span className={`text-[13px] mt-0.5 ${heavy ? 'text-amber-300' : 'text-white/65'}`}>
-            {secs} seconds, {h3 ? 'with sound' : 'no sound'} · takes about {minutes} min
+            {secs} seconds, {sound ? 'with sound' : 'no sound'} · takes about {minutes} min
           </span>
         </button>
       </div>
