@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import type { HouseState } from '../../hooks/useHouseState'
-import { haloTexture, heartbeat, spriteTexture } from '../houseFx'
+import { haloTexture, spriteTexture } from '../houseFx'
 
 // ── The house's state, around her ────────────────────────────────────────────
 //
@@ -9,8 +9,8 @@ import { haloTexture, heartbeat, spriteTexture } from '../houseFx'
 //
 //   rain    streaks fall past her, in front and behind
 //   record  gold sparks drift up from around her and fade
-//   claude  an orange ring of light beats behind her shoulders, and her rim
-//           light flushes orange on each beat
+//   claude  a steady orange ring of light behind her shoulders, and her rim
+//           light turns orange (no beat: a pulsing wall reads as nagging)
 //   unwell  the room dims slowly: key and fill come down and a soft dark
 //           veil comes over her and the room
 //
@@ -25,7 +25,7 @@ const GOLD = new THREE.Color(1.0, 0.78, 0.25)
 export const CLAUDE_RIM = new THREE.Color(0xff7a45)
 
 export interface HouseLook {
-  /** 0..1: how far the room is dimmed (an unwell server). Multiply the lights by (1 - 0.6 * dim). */
+  /** 0..1: how far the room is dimmed (an unwell server). Multiply the lights by (1 - 0.35 * dim). */
   dim: number
   /** 0..1: how much of the rim should be Claude's orange right now. */
   claudeRim: number
@@ -165,7 +165,7 @@ export class HouseScene {
     this.sparkMax[i] = this.sparkLife[i] = 1.4 + Math.random() * 1.2
   }
 
-  /** Once a frame. `voiceOn` hides Claude's beat: a conversation is happening now. */
+  /** Once a frame. `voiceOn` hides Claude's ring: a conversation is happening now. */
   update(house: HouseState, dt: number, voiceOn: boolean): HouseLook {
     dt = Math.min(dt, 0.1)
     this.clock += dt
@@ -183,7 +183,7 @@ export class HouseScene {
     // Rain.
     this.rain.visible = this.rainLevel > 0.01
     if (this.rain.visible) {
-      this.rainMat.opacity = this.rainLevel
+      this.rainMat.opacity = 0.6 * this.rainLevel
       const H = this.height, F = this.floorY, bottom = F - H * 0.2, top = F + H * 1.4
       for (let i = 0; i < RAIN_COUNT; i++) {
         let y = this.rainPos[i * 3 + 1] - this.rainSpeed[i] * dt
@@ -217,21 +217,18 @@ export class HouseScene {
     }
 
     // Claude.
-    const beat = heartbeat(this.clock) * this.claudeLevel
+    // Steady, not beating: a pulse on the wall reads as nagging (Daniel,
+    // 2026-12-31). The ring eases in once and then holds.
     this.halo.visible = this.claudeLevel > 0.01
-    if (this.halo.visible) {
-      this.haloMat.opacity = this.claudeLevel * (0.25 + 0.75 * heartbeat(this.clock))
-      const s = 1 + 0.08 * beat
-      this.halo.scale.set(s, s, 1)
-    }
+    if (this.halo.visible) this.haloMat.opacity = 0.35 * this.claudeLevel
 
     // The dim room.
     this.shade.visible = this.dimLevel > 0.01
-    if (this.shade.visible) this.shadeMat.opacity = 0.5 * this.dimLevel
+    if (this.shade.visible) this.shadeMat.opacity = 0.3 * this.dimLevel
 
     g.visible = this.rain.visible || this.sparks.visible || this.halo.visible || this.shade.visible
     this.look.dim = this.dimLevel
-    this.look.claudeRim = this.claudeLevel * (0.4 + 0.6 * heartbeat(this.clock))
+    this.look.claudeRim = 0.4 * this.claudeLevel
     return this.look
   }
 
