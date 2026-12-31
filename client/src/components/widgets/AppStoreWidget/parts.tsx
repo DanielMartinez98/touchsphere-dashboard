@@ -57,6 +57,10 @@ export interface ChartLine {
   color:  string
   /** One value per point. null = no figure for it, drawn as a gap. */
   values: (number | null)[]
+  /** Drawn dashed: a projection rather than a record. */
+  dashed?: boolean
+  /** A likely range around the line, drawn as a faint band, per point (null = none there). */
+  band?:  { lo: (number | null)[]; hi: (number | null)[] }
 }
 
 /** Round a maximum up to a number an axis can be labelled with: 1, 2, 2.5, 5 × a power of ten. */
@@ -108,7 +112,7 @@ export function LineChart({ points, lines, format, total, unit, marks }: {
   const padL = 6, padR = 10, padT = 12, padB = 6
   const plotW = Math.max(1, width - padL - padR)
   const plotH = height - padT - padB
-  const max = niceCeil(Math.max(0, ...lines.flatMap(l => l.values.map(v => v ?? 0))))
+  const max = niceCeil(Math.max(0, ...lines.flatMap(l => [...l.values, ...(l.band?.hi ?? [])].map(v => v ?? 0))))
   const x = (i: number) => padL + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW)
   const y = (v: number) => padT + plotH - (v / max) * plotH
   const empty = lines.length === 0 || lines.every(l => l.values.every(v => v === null))
@@ -173,8 +177,17 @@ export function LineChart({ points, lines, format, total, unit, marks }: {
           {lines.length === 1 && n > 1 && (
             <path d={`${path(lines[0]!.values.map(v => v ?? 0))}L${x(n - 1).toFixed(1)} ${y(0)}L${x(0).toFixed(1)} ${y(0)}Z`} fill={lines[0]!.color} opacity={0.1} />
           )}
+          {lines.map(l => {
+            if (!l.band) return null
+            const idx = l.band.hi.map((v, i) => (v === null || l.band!.lo[i] === null ? -1 : i)).filter(i => i >= 0)
+            if (idx.length < 2) return null
+            const top = idx.map((i, k) => `${k ? 'L' : 'M'}${x(i).toFixed(1)} ${y(l.band!.hi[i]!).toFixed(1)}`).join('')
+            const bottom = [...idx].reverse().map(i => `L${x(i).toFixed(1)} ${y(l.band!.lo[i]!).toFixed(1)}`).join('')
+            return <path key={`${l.key}-band`} d={`${top}${bottom}Z`} fill={l.color} opacity={live && live !== l.key ? 0.05 : 0.16} />
+          })}
           {lines.map(l => (
             <path key={l.key} d={path(l.values)} fill="none" stroke={l.color} strokeWidth={live === l.key ? 3 : 2}
+              strokeDasharray={l.dashed ? '5 5' : undefined}
               strokeLinejoin="round" strokeLinecap="round" opacity={live && live !== l.key ? 0.22 : 1} />
           ))}
           {[0.5, 1].map(f => (
@@ -199,12 +212,14 @@ export function LineChart({ points, lines, format, total, unit, marks }: {
       </div>
 
       {lines.length > 0 && (
-        <div className="grid gap-1.5 mt-2" style={{ gridTemplateColumns: width < 440 ? '1fr' : 'repeat(auto-fill, minmax(200px, 1fr))' }}>
+        <div className="grid gap-1.5 mt-2" style={{ gridTemplateColumns: width < 440 ? '1fr' : 'repeat(auto-fill, minmax(230px, 1fr))' }}>
           {lines.map(l => {
             const v = l.values[at]
             const body = (
               <>
-                <span className="w-4 h-[3px] rounded-full shrink-0" style={{ background: l.color }} />
+                <span className="w-4 h-[3px] rounded-full shrink-0" style={l.dashed
+                  ? { backgroundImage: `linear-gradient(90deg, ${l.color} 55%, transparent 55%)`, backgroundSize: '6px 3px' }
+                  : { background: l.color }} />
                 <span className="flex-1 min-w-0 truncate text-[13px] text-white/75">{l.label}</span>
                 <span className="text-[14px] font-semibold text-white tabular-nums shrink-0">{v === null || v === undefined ? '—' : format(v)}</span>
               </>

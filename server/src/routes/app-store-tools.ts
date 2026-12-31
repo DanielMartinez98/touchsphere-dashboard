@@ -11,6 +11,7 @@ import { adsConfigured } from '../ads'
 import { appleAdsConfigured } from '../apple-ads'
 import { metaAdsConfigured } from '../meta-ads'
 import { buildReport, type Measures, type Report } from '../app-report'
+import { appForecast } from '../app-forecast'
 import { appSummary } from '../app-summary'
 import { appDetail } from '../app-listing'
 import { retentionFor } from '../retention'
@@ -26,7 +27,7 @@ export const APP_STORE_TOOLS = [
         'one app or all, one country or all. Use for "how is Sudoku doing", "how many downloads did my apps get this week", ' +
         '"what did my apps earn last month", "how are the ads doing", "which countries download it most", ' +
         '"how did it do in Mexico", and with about="changes" for "what changed", "why did it drop", "anything I should know about my apps", ' +
-        '"am I on track this month", with about="spend" for "are my ads paying off", "what did I spend on Apple Ads or Meta", "what is my ROI", "what does an install cost", and with about="reviews" for "what are people saying about Sudoku", "what is its rating", "any new reviews", "is the update approved yet", "how many people uninstall it", and with about="retention" for "do people keep playing Sudoku", "what is its day 1 retention", "how many come back after a week". The numbers run a day behind (Apple publishes each day the next morning), so "today" means yesterday.',
+        '"am I on track this month", with about="spend" for "are my ads paying off", "what did I spend on Apple Ads or Meta", "what is my ROI", "what does an install cost", and with about="reviews" for "what are people saying about Sudoku", "what is its rating", "any new reviews", "is the update approved yet", "how many people uninstall it", and with about="retention" for "do people keep playing Sudoku", "what is its day 1 retention", "how many come back after a week", and with about="forecast" for "how much will I make next month", "what will this year bring", "is it growing", "what is a player worth", "how much can I pay for an install", "when does an ad install pay back", "what should I improve". The numbers run a day behind (Apple publishes each day the next morning), so "today" means yesterday.',
       parameters: {
         type: 'object',
         properties: {
@@ -39,7 +40,7 @@ export const APP_STORE_TOOLS = [
           to:      { type: 'string', description: 'Last day as YYYY-MM-DD.' },
           country: { type: 'string', description: 'A country name or two-letter code if they asked about one country; empty for all.' },
           about:   {
-            type: 'string', enum: ['overview', 'changes', 'ads', 'spend', 'countries', 'reviews', 'retention'],
+            type: 'string', enum: ['overview', 'changes', 'ads', 'spend', 'countries', 'reviews', 'retention', 'forecast'],
             description: 'overview (the default): the figures. changes: what moved this week and why, anything that stopped reporting, and the month\'s pace. ads: what the ads inside the apps earned, by network. spend: what Apple Ads and Meta campaigns cost against what the apps earned (profit, ROI, cost per install, by campaign). countries: the top countries. reviews: the star rating, the newest reviews, which version is live and where the next one stands with App Review, and installs against uninstalls. retention: how many players came back 1, 7 and 30 days after installing, from Firebase or the App Store.',
           },
         },
@@ -105,6 +106,30 @@ function describe(name: string, t: Measures, prev: Measures | null, before: stri
   if (t.sessions !== null) parts.push(`${n(t.sessions)} sessions`)
   if (t.crashes) parts.push(`${n(t.crashes)} crashes`)
   return `${name}: ${parts.join(', ')}.`
+}
+
+/** Where the business is heading and what a player is worth, as sentences the model can read out. */
+function forecast(wanted: string): string {
+  const all = appForecast()
+  const pick = wanted ? all.apps.find(a => a.name.toLowerCase().includes(wanted)) : undefined
+  const f = pick ? appForecast({ apps: [pick.id] }) : all
+  const cash = (v: number) => `${v.toFixed(v >= 100 ? 0 : 2)} ${f.currency}`
+  const range = (b: { value: number; lo: number; hi: number }) => `about ${cash(b.value)} (likely ${cash(b.lo)} to ${cash(b.hi)})`
+  const st = f.stretches
+  const lines = [
+    `${pick ? `${pick.name}, forecast` : 'Forecast for all the apps'}, from data up to ${f.asOf}. These are projections, not promises.`,
+    `${st.restOfMonth.label} should end at ${range(st.restOfMonth.revenue)}. ${st.nextMonth.label}: ${range(st.nextMonth.revenue)}, after ad spend and costs ${cash(st.nextMonth.net.value)}.`,
+    `Next 90 days ${range(st.next90.revenue)}; next 12 months ${range(st.next365.revenue)}, ${cash(st.next365.net.value)} left after ads and costs.`,
+    `Trend: ${f.trend.revenuePerMonth === null ? 'not enough history' : `${f.trend.revenuePerMonth >= 0 ? 'up' : 'down'} about ${Math.abs(f.trend.revenuePerMonth)}% a month`}. ${f.accuracy.detail}`,
+  ]
+  for (const e of f.economics.filter(x => x.ltv).slice(0, 3)) {
+    lines.push(`${e.name}: about ${Math.round(e.installsPerDay)} new players and ${e.playersPerDay ?? '?'} players a day; a player is worth ${cash(e.ltv!.d30)} by day 30 and ${cash(e.ltv!.d365)} in a year.`
+      + (e.ads?.cpi ? ` An ad install costs ${cash(e.ads.cpi)}, ${e.ads.paybackDay !== null ? `paying back in about ${e.ads.paybackDay} days` : 'and does not pay back within a year'}; to pay back in 90 days it must cost under ${cash(e.maxCpi!.d90)}.` : ''))
+  }
+  if (f.advice.length) lines.push(`Suggestions:\n${f.advice.slice(0, 4).map(a => `- ${a.text}`).join('\n')}`)
+  const missing = f.gaps.filter(g => g.tone !== 'info')
+  if (missing.length) lines.push(`Missing information: ${missing.map(g => g.title).join('; ')}.`)
+  return lines.join('\n')
 }
 
 /** What moved and where the month is heading, as sentences the model can read out. */
@@ -204,6 +229,7 @@ export function runAppStoreTool(name: string, args: Record<string, unknown>): st
   const str = (k: string) => (typeof args[k] === 'string' ? (args[k] as string).trim() : '')
   const about = str('about')
   if (about === 'changes') return changes()
+  if (about === 'forecast') return forecast(str('app').toLowerCase())
 
   const wanted = str('app').toLowerCase()
   const period: Period = PERIODS.includes(str('period') as Period) ? (str('period') as Period) : 'week'
