@@ -212,7 +212,7 @@ export function LineChart({ points, lines, format, total, unit, marks }: {
       </div>
 
       {lines.length > 0 && (
-        <div className="grid gap-1.5 mt-2" style={{ gridTemplateColumns: width < 440 ? '1fr' : 'repeat(auto-fill, minmax(200px, 1fr))' }}>
+        <div className="grid gap-1.5 mt-2" style={{ gridTemplateColumns: width < 440 ? '1fr' : 'repeat(auto-fill, minmax(230px, 1fr))' }}>
           {lines.map(l => {
             const v = l.values[at]
             const body = (

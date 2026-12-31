@@ -40,7 +40,7 @@
 // one where enough players are behind each day and a power-law fit beyond
 // day 30, the shape mobile games' retention follows.
 
-import { addDays, readPrefs, readStats } from './app-store'
+import { addDays, readPrefs, readStats, type ForecastOverrides } from './app-store'
 import { adsStatus } from './ads'
 import { appleAdsStatus } from './apple-ads'
 import { metaAdsStatus } from './meta-ads'
@@ -104,6 +104,24 @@ export interface Economics {
 export interface Advice { id: string; tone: 'good' | 'warn' | 'bad'; text: string; app?: string }
 export interface Gap { id: string; tone: 'bad' | 'warn' | 'info'; title: string; why: string; fix: string }
 
+/** A month already gone, for the bars: what was earned, spent and downloaded, in all and per app. */
+export interface PastMonth {
+  label: string; from: string; to: string
+  revenue: number; proceeds: number; adRevenue: number; downloads: number; spend: number; costs: number
+  apps: Record<string, number>
+}
+
+/** The same forecast with the user's own values in place of the measured ones. */
+export interface OwnForecast {
+  ahead:     ForecastDay[]
+  stretches: Forecast['stretches']
+  months:    Stretch[]
+  trend:     { revenuePerMonth: number | null; downloadsPerMonth: number | null }
+  economics: Economics[]
+  /** The measured value of each field the user can set, so the form can show "now: …". */
+  measured:  ForecastOverrides
+}
+
 export interface Forecast {
   asOf:      string
   currency:  string
@@ -121,10 +139,18 @@ export interface Forecast {
   weekday:   number[]
   accuracy:  { checks: number; revenueError: number | null; downloadsError: number | null; detail: string }
   method:    string
-  apps:      { id: string; name: string; last28: number; next30: Band; trendPerMonth: number | null; share: number }[]
+  apps:      { id: string; name: string; last28: number; next30: Band; trendPerMonth: number | null; share: number; months: number[] }[]
   economics: Economics[]
   advice:    Advice[]
   gaps:      Gap[]
+  /** Up to six whole months before this one, as they happened. */
+  past:      PastMonth[]
+  /** Which scope the user's values were read for ('' = all apps), the values, and the forecast with them. */
+  scope:     string
+  overrides: ForecastOverrides | null
+  own:       OwnForecast | null
+  /** What the form starts from when nothing is overridden. */
+  measured:  ForecastOverrides
 }
 
 // ── The model ────────────────────────────────────────────────────────────────
@@ -287,6 +313,7 @@ const sumTo = (curve: number[], n: number) => curve.slice(0, n + 1).reduce((a, b
 function economicsFor(
   app: { id: string; name: string },
   daily: Measures[], dates: string[], last90: { spend: number; paidInstalls: number },
+  ov: ForecastOverrides | null = null,
 ): Economics {
   const n = dates.length
   const tail = (k: number) => daily.slice(Math.max(0, n - k))
@@ -316,16 +343,30 @@ function economicsFor(
   const installs28 = recent.reduce((a, d) => a + (installs.get(d) ?? 0), 0)
   const installsPerDay = installs28 / Math.max(1, recent.length)
 
-  const shape = ret ? retentionCurve(ret.curve) : null
+  // The user's day 1 / 7 / 30 take the place of the measured ones (as if
+  // thousands of players stood behind them), the rest of the curve stays.
+  const ovPoints = ov ? ([[1, ov.d1], [7, ov.d7], [30, ov.d30]] as const).filter(([, v]) => typeof v === 'number') : []
+  const points = ret?.curve.filter(p => !ovPoints.some(([d]) => d === p.day)) ?? []
+  const shape = ovPoints.length || ret
+    ? retentionCurve([...points, ...ovPoints.map(([day, v]) => ({ day, rate: (v as number) / 100, of: 10000 }))])
+      ?? (ret ? retentionCurve(ret.curve) : null)
+    : null
+  // Players a day are counted with the MEASURED curve, so "if more came back"
+  // means each player plays more days at today's value, not today's earnings
+  // spread thinner over players who were never there.
+  const measuredShape = ovPoints.length && ret ? retentionCurve(ret.curve) ?? shape : shape
   const at = (day: number) => ret?.curve.find(p => p.day === day)?.rate ?? null
-  const retention = ret ? { source: ret.source, d1: at(1), d7: at(7), d30: at(30), fitted: !!shape?.fitted, players: ret.users } : null
+  const mine = (d: 1 | 7 | 30) => { const v = ov?.[`d${d}`]; return typeof v === 'number' ? v / 100 : at(d) }
+  const retention = ret || ovPoints.length
+    ? { source: ret?.source ?? 'firebase', d1: mine(1), d7: mine(7), d30: mine(30), fitted: !!shape?.fitted, players: ret?.users ?? 0 }
+    : null
 
   let playersPerDay: number | null = null
   let perPlayerDay: Economics['perPlayerDay'] = null
   let ltv: Economics['ltv'] = null
   let curve: number[] = []
   let playDays: number | null = null
-  if (shape && revenue28 > 0) {
+  if (shape && (revenue28 > 0 || typeof ov?.perPlayerDay === 'number')) {
     // Before the install history begins, the earliest four weeks' rate stands in
     // (back to the app's first sale, when the ledger knows it).
     const known = dates.filter(d => (installs.get(d) ?? 0) > 0)
@@ -338,13 +379,14 @@ function economicsFor(
       for (let k = 0; k <= LTV_DAYS; k++) {
         const day = addDays(d, -k)
         const inst = installs.has(day) ? installs.get(day)! : day < first && day >= born ? early : 0
-        players += inst * shape.curve[k]!
+        players += inst * measuredShape!.curve[k]!
       }
     }
     playersPerDay = players / Math.max(1, recent.length)
     if (playersPerDay > 0) {
-      const per = revenue28 / players
-      perPlayerDay = { total: per, ads: ads28 / players, sales: sales28 / players }
+      const per = typeof ov?.perPlayerDay === 'number' ? ov.perPlayerDay : revenue28 / players
+      const adShare = revenue28 > 0 ? ads28 / revenue28 : 0
+      perPlayerDay = { total: per, ads: per * adShare, sales: per * (1 - adShare) }
       curve = shape.curve.map(r => Math.round(r * per * 1e5) / 1e5)
       ltv = { d7: per * sumTo(shape.curve, 7), d30: per * sumTo(shape.curve, 30), d90: per * sumTo(shape.curve, 90), d180: per * sumTo(shape.curve, 180), d365: per * sumTo(shape.curve, 365) }
       playDays = sumTo(shape.curve, 365)
@@ -353,8 +395,8 @@ function economicsFor(
 
   const perInstall = installs28 > 0 ? revenue28 / installs28 : null
   let adsBlock: Economics['ads'] = null
-  if (last90.spend > 0) {
-    const cpi = last90.paidInstalls > 0 ? last90.spend / last90.paidInstalls : null
+  if (last90.spend > 0 || typeof ov?.cpi === 'number') {
+    const cpi = typeof ov?.cpi === 'number' && ov.cpi > 0 ? ov.cpi : last90.paidInstalls > 0 ? last90.spend / last90.paidInstalls : null
     let paybackDay: number | null = null
     if (cpi !== null && curve.length) {
       let acc = 0
@@ -439,31 +481,43 @@ export function appForecast(opts: { apps?: string[] } = {}): Forecast {
   const spend14 = spend.slice(-14).reduce((a, b) => a + b, 0) / 14
   const costsDay = (prefs.costs ?? 0) * 12 / 365
 
-  const ahead: ForecastDay[] = fRev.slice(0, 365).map((v, i) => {
-    const k = i + 1
-    const s = Math.sqrt(mRev.sigmaDay ** 2 + btRev.sigma ** 2 * k / 28)
-    const sd = Math.sqrt(mDl.sigmaDay ** 2 + btDl.sigma ** 2 * k / 28)
-    return {
-      date: addDays(asOf, k), revenue: round(v), lo: round(v * Math.exp(-Z80 * s)), hi: round(v * Math.exp(Z80 * s)),
-      downloads: Math.round(fDl[i]! * 10) / 10, dlLo: Math.round(fDl[i]! * Math.exp(-Z80 * sd) * 10) / 10, dlHi: Math.round(fDl[i]! * Math.exp(Z80 * sd) * 10) / 10,
-      spend: round(spend14),
-    }
-  })
+  // The user's own values for this view: one app's when one app is picked, else all apps'.
+  const scope = opts.apps?.length === 1 ? opts.apps[0]! : ''
+  const ov = prefs.forecast[scope] ?? null
 
-  const stretch = (label: string, a: string, b: string, actual?: { revenue: number; downloads: number; spend: number; proceeds: number; adRevenue: number; days: number }): Stretch => {
+  /** One way the year could go, day by day: what the stretches and months add up. */
+  interface Series { rev: number[]; pro: number[]; ads: number[]; dl: number[]; spendDay: number; costsDay: number }
+  const base: Series = { rev: fRev, pro: fPro, ads: fAds, dl: fDl, spendDay: spend14, costsDay }
+
+  const toDays = (S: Series): ForecastDay[] =>
+    S.rev.slice(0, 365).map((v, i) => {
+      const k = i + 1
+      const s = Math.sqrt(mRev.sigmaDay ** 2 + btRev.sigma ** 2 * k / 28)
+      const sd = Math.sqrt(mDl.sigmaDay ** 2 + btDl.sigma ** 2 * k / 28)
+      return {
+        date: addDays(asOf, k), revenue: round(v), lo: round(v * Math.exp(-Z80 * s)), hi: round(v * Math.exp(Z80 * s)),
+        downloads: Math.round(S.dl[i]! * 10) / 10, dlLo: Math.round(S.dl[i]! * Math.exp(-Z80 * sd) * 10) / 10, dlHi: Math.round(S.dl[i]! * Math.exp(Z80 * sd) * 10) / 10,
+        spend: round(S.spendDay),
+      }
+    })
+  const ahead = toDays(base)
+
+  type Actual = { revenue: number; downloads: number; spend: number; proceeds: number; adRevenue: number; days: number }
+  const stretchOf = (S: Series) => (label: string, a: string, b: string, actual?: Actual): Stretch => {
     const i0 = Math.max(0, daysBetween(asOf, a) - 1), i1 = Math.min(horizon - 1, daysBetween(asOf, b) - 1)
     let rev = 0, pro = 0, ads = 0, dl = 0, sp = 0
     for (let i = i0; i <= i1; i++) {
-      rev += fRev[i]!; dl += fDl[i]!; sp += spend14
-      const share = parts[i]! > 0 ? fRev[i]! / parts[i]! : 0
-      pro += fPro[i]! * share; ads += fAds[i]! * share
+      rev += S.rev[i]!; dl += S.dl[i]!; sp += S.spendDay
+      const whole = S.pro[i]! + S.ads[i]!
+      const share = whole > 0 ? S.rev[i]! / whole : 0
+      pro += S.pro[i]! * share; ads += S.ads[i]! * share
     }
     const days = i1 - i0 + 1
     const rb = band(rev, btRev.sigma, mRev.sigmaDay, days, i0)
     const db = band(dl, btDl.sigma, mDl.sigmaDay, days, i0)
     const add = actual ?? { revenue: 0, downloads: 0, spend: 0, proceeds: 0, adRevenue: 0, days: 0 }
     const totalDays = days + add.days
-    const costs = costsDay * totalDays
+    const costs = S.costsDay * totalDays
     const revenueBand = { value: round(rb.value + add.revenue), lo: round(rb.lo + add.revenue), hi: round(rb.hi + add.revenue) }
     const spent = sp + add.spend
     return {
@@ -486,16 +540,30 @@ export function appForecast(opts: { apps?: string[] } = {}): Forecast {
     adRevenue: soFar.reduce((a, s) => a + s.adRevenue, 0), days: soFar.length,
   } : undefined
   const thisEnd = monthEnd(addDays(asOf, 1))
-  const restOfMonth = stretch(monthName(addDays(asOf, 1)), addDays(asOf, 1), thisEnd, actual)
   const nextStart = addDays(thisEnd, 1)
-  const nextMonth = stretch(monthName(nextStart), nextStart, monthEnd(nextStart))
-  const months: Stretch[] = []
-  for (let s = nextStart, k = 0; k < 12 && daysBetween(asOf, s) <= horizon; k++) {
-    const e = monthEnd(s)
-    if (daysBetween(asOf, e) > horizon) break
-    months.push(stretch(monthName(s), s, e))
-    s = addDays(e, 1)
+  const calendarOf = (S: Series) => {
+    const st = stretchOf(S)
+    const months: Stretch[] = []
+    for (let s = nextStart, k = 0; k < 12 && daysBetween(asOf, s) <= horizon; k++) {
+      const e = monthEnd(s)
+      if (daysBetween(asOf, e) > horizon) break
+      months.push(st(monthName(s), s, e))
+      s = addDays(e, 1)
+    }
+    return {
+      stretches: {
+        restOfMonth: st(monthName(addDays(asOf, 1)), addDays(asOf, 1), thisEnd, actual),
+        nextMonth: st(monthName(nextStart), nextStart, monthEnd(nextStart)),
+        next30: st('Next 30 days', addDays(asOf, 1), addDays(asOf, 30)),
+        next90: st('Next 90 days', addDays(asOf, 1), addDays(asOf, 90)),
+        next365: st('Next 12 months', addDays(asOf, 1), addDays(asOf, 365)),
+      },
+      months,
+    }
   }
+  const cal = calendarOf(base)
+  const { restOfMonth } = cal.stretches
+  const months = cal.months
 
   const last28 = Y.slice(-28).reduce((a, b) => a + b, 0)
   const prev28 = Y.length >= 56 ? Y.slice(-56, -28).reduce((a, b) => a + b, 0) : 0
@@ -510,6 +578,8 @@ export function appForecast(opts: { apps?: string[] } = {}): Forecast {
   // Per app.
   const appRows: Forecast['apps'] = []
   const economics: Economics[] = []
+  const ownEconomics: Economics[] = []
+  const appMonthly = new Map<string, number[]>()
   const last90From = Math.max(0, dates.length - 90)
   for (const a of r.byApp) {
     // byApp is the report's app picker and ignores the filter; here it is the answer.
@@ -520,16 +590,95 @@ export function appForecast(opts: { apps?: string[] } = {}): Forecast {
     if (begin < 0) continue
     const m = fit(y.slice(begin), dates.slice(begin))
     const bt = backtest(y.slice(begin), dates.slice(begin))
-    const next = project(m, asOf, 30).reduce((s, v) => s + v, 0)
+    const path = project(m, asOf, horizon)
+    const next = path.slice(0, 30).reduce((s, v) => s + v, 0)
+    appMonthly.set(a.id, months.map(mo => {
+      let t = 0
+      for (let i = Math.max(0, daysBetween(asOf, mo.from) - 1); i <= Math.min(horizon - 1, daysBetween(asOf, mo.to) - 1); i++) t += path[i]!
+      return t
+    }))
     const l28 = y.slice(-28).reduce((s, v) => s + v, 0)
-    appRows.push({ id: a.id, name: a.name, last28: round(l28), next30: band(next, bt.sigma, m.sigmaDay, 30), trendPerMonth: perMonth(m), share: last28 > 0 ? Math.round((l28 / last28) * 1000) / 1000 : 0 })
+    appRows.push({ id: a.id, name: a.name, last28: round(l28), next30: band(next, bt.sigma, m.sigmaDay, 30), trendPerMonth: perMonth(m), share: last28 > 0 ? Math.round((l28 / last28) * 1000) / 1000 : 0, months: [] })
     const l90 = daily.slice(last90From).reduce((acc, d) => {
       acc.spend += d.spend; acc.paidInstalls += d.paidInstalls; return acc
     }, { spend: 0, paidInstalls: 0 })
     const e = economicsFor({ id: a.id, name: a.name }, daily, dates, l90)
-    if (e.installsPerDay > 0 || e.ads) economics.push(e)
+    if (e.installsPerDay > 0 || e.ads) {
+      economics.push(e)
+      if (ov) ownEconomics.push(economicsFor({ id: a.id, name: a.name }, daily, dates, l90, ov))
+    }
   }
   appRows.sort((x, y) => y.next30.value - x.next30.value)
+  // Each app's months, scaled so they add up to the whole's (each app is fitted on its own).
+  months.forEach((mo, k) => {
+    const sum = appRows.reduce((t, a) => t + (appMonthly.get(a.id)?.[k] ?? 0), 0)
+    const f = sum > 0 ? mo.revenue.value / sum : 0
+    for (const a of appRows) a.months.push(round((appMonthly.get(a.id)?.[k] ?? 0) * f))
+  })
+  ownEconomics.sort((x, y) => economics.findIndex(e => e.id === x.id) - economics.findIndex(e => e.id === y.id))
+
+  // The months already gone, for the bars: whole months only, the last six.
+  const past: PastMonth[] = []
+  for (let mo = `${dates[0]!.slice(0, 7)}-01`; mo < monthStart; mo = addDays(monthEnd(mo), 1)) {
+    if (mo < dates[0]!) continue
+    const end = monthEnd(mo)
+    const i0 = dates.indexOf(mo), i1 = dates.indexOf(end)
+    if (i0 < 0 || i1 < 0) continue
+    const slice = r.series.slice(i0, i1 + 1)
+    const sum = (f: (m: Measures) => number) => round(slice.reduce((t, x) => t + f(x), 0))
+    const apps: Record<string, number> = {}
+    for (const a of r.byApp) {
+      if (opts.apps && !opts.apps.includes(a.id)) continue
+      const v = a.series.slice(i0, i1 + 1).reduce((t, x) => t + x.proceeds + x.adRevenue, 0)
+      if (v > 0) apps[a.id] = round(v)
+    }
+    past.push({
+      label: monthName(mo), from: mo, to: end,
+      revenue: sum(x => x.proceeds + x.adRevenue), proceeds: sum(x => x.proceeds), adRevenue: sum(x => x.adRevenue),
+      downloads: Math.round(slice.reduce((t, x) => t + x.downloads, 0)), spend: sum(x => x.spend), costs: round(costsDay * slice.length),
+      apps,
+    })
+  }
+  const pastMonths = past.filter(p => p.revenue > 0 || p.downloads > 0).slice(-6)
+
+  // What the form starts from: the measured values, the app with most players standing in for "all".
+  const lead = [...economics].sort((x, y) => y.installsPerDay - x.installsPerDay)[0]
+  const measured: ForecastOverrides = {
+    earnDay: round(mRev.level), growth: perMonth(mRev), dlDay: Math.round(mDl.level * 10) / 10, dlGrowth: perMonth(mDl),
+    spendDay: round(spend14), costs: prefs.costs,
+    d1: lead?.retention?.d1 != null ? Math.round(lead.retention.d1 * 1000) / 10 : null,
+    d7: lead?.retention?.d7 != null ? Math.round(lead.retention.d7 * 1000) / 10 : null,
+    d30: lead?.retention?.d30 != null ? Math.round(lead.retention.d30 * 1000) / 10 : null,
+    perPlayerDay: lead?.perPlayerDay?.total ?? null,
+    cpi: lead?.ads?.cpi ?? null,
+  }
+
+  // The same year with the user's values: their starting level and steady
+  // monthly growth where they gave one, the measured model where they did not.
+  let own: OwnForecast | null = null
+  if (ov) {
+    const path = (m: Model, measuredPath: number[], level?: number | null, growth?: number | null) =>
+      level == null && growth == null ? measuredPath : measuredPath.map((_, i) => {
+        const k = i + 1
+        const trend = growth != null ? Math.pow(1 + growth / 100, k / 30.44) : grown(m, k)
+        return (level ?? m.level) * trend * m.weekday[dow(addDays(asOf, k))]!
+      })
+    const rev = path(mRev, fRev, ov.earnDay, ov.growth)
+    const ratio = rev.map((v, i) => (fRev[i]! > 0 ? v / fRev[i]! : 0))
+    // A level typed for an app with no measured split: call it all sales.
+    const pro = fPro.map((v, i) => (fRev[i]! > 0 ? v * ratio[i]! : rev[i]!))
+    const ads = fAds.map((v, i) => (fRev[i]! > 0 ? v * ratio[i]! : 0))
+    const S: Series = {
+      rev, pro, ads, dl: path(mDl, fDl, ov.dlDay, ov.dlGrowth),
+      spendDay: ov.spendDay ?? spend14, costsDay: ov.costs != null ? ov.costs * 12 / 365 : costsDay,
+    }
+    const c = calendarOf(S)
+    own = {
+      ahead: toDays(S), stretches: c.stretches, months: c.months,
+      trend: { revenuePerMonth: ov.growth ?? perMonth(mRev), downloadsPerMonth: ov.dlGrowth ?? perMonth(mDl) },
+      economics: ownEconomics, measured,
+    }
+  }
   economics.sort((x, y) => (y.ltv?.d365 ?? -1) * y.installsPerDay - (x.ltv?.d365 ?? -1) * x.installsPerDay)
 
   const checks = Math.max(btRev.checks, btDl.checks)
@@ -546,12 +695,7 @@ export function appForecast(opts: { apps?: string[] } = {}): Forecast {
     goal,
     history: r.series.slice(-120).map(s => ({ date: s.key, revenue: round(s.proceeds + s.adRevenue), proceeds: round(s.proceeds), adRevenue: round(s.adRevenue), downloads: s.downloads, spend: round(s.spend) })),
     ahead,
-    stretches: {
-      restOfMonth, nextMonth,
-      next30: stretch('Next 30 days', addDays(asOf, 1), addDays(asOf, 30)),
-      next90: stretch('Next 90 days', addDays(asOf, 1), addDays(asOf, 90)),
-      next365: stretch('Next 12 months', addDays(asOf, 1), addDays(asOf, 365)),
-    },
+    stretches: cal.stretches,
     months,
     runRate: { daily: round(last28 / 28), monthly: round(last28 / 28 * 30.44), yearly: round(last28 / 28 * 365) },
     trend: { revenuePerMonth: perMonth(mRev), downloadsPerMonth: perMonth(mDl), last28vsPrev: prev28 > 0 ? Math.round(((last28 - prev28) / prev28) * 100) : null },
@@ -562,6 +706,8 @@ export function appForecast(opts: { apps?: string[] } = {}): Forecast {
     economics,
     advice: [],
     gaps: [],
+    past: pastMonths,
+    scope, overrides: ov, own, measured,
   }
   value.advice = adviceFor(value)
   value.gaps = gapsFor(value, r, D.length)

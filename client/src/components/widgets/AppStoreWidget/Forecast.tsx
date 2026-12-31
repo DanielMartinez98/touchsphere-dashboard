@@ -16,14 +16,23 @@
 //   missing         what information is not there, what it costs, how to add it
 
 import { useMemo, useState } from 'react'
-import { AlertTriangle, CircleCheck, Info, Lightbulb, Minus, Plus, TrendingDown, TrendingUp, Wallet, XCircle } from 'lucide-react'
-import { useAppForecast, type AppForecast, type AppStoreActions, type ForecastEconomics, type ForecastStretch } from '../../../hooks/useAppStore'
+import { AlertTriangle, CircleCheck, Info, Lightbulb, Minus, Plus, RotateCcw, SlidersHorizontal, TrendingDown, TrendingUp, Wallet, XCircle } from 'lucide-react'
+import {
+  saveForecastOverrides, useAppForecast,
+  type AppForecast, type AppStoreActions, type ForecastEconomics, type ForecastOverrides, type ForecastPastMonth, type ForecastStretch,
+} from '../../../hooks/useAppStore'
 import { TouchInput } from '../../TouchInput'
-import { Chip, LineChart, SectionCard, Sheet, type ChartLine, type ChartMark } from './parts'
-import { OTHER_COLOR, SALES_COLOR, compact, money, shortDay } from './format'
+import { Chip, LineChart, SectionCard, Sheet, type ChartLine, type ChartMark, type ChartPoint } from './parts'
+import { BarChart, type BarSeries } from './BarChart'
+import { ADS_COLOR, OTHER_COLOR, SALES_COLOR, compact, money, shortDay } from './format'
 
 type Metric = 'revenue' | 'downloads' | 'net'
+type Kind = 'line' | 'bars' | 'stack' | 'source' | 'total' | 'flow'
+type View = 'real' | 'own' | 'both'
 const FORECAST_COLOR = '#a5b4fc'
+/** The user's own values wear one colour everywhere: chart lines, bars, the "yours" figures. */
+const OWN_COLOR = '#f472b6'
+const SPENT_COLOR = '#f97316'
 
 const pct = (v: number | null | undefined, digits = 0) => (v === null || v === undefined ? '—' : `${(v * 100).toFixed(digits)}%`)
 
@@ -35,7 +44,7 @@ function TrendWord({ v, what = 'a month' }: { v: number | null; what?: string })
     : <span className="text-red-300 inline-flex items-center gap-1"><TrendingDown size={14} /> down {Math.abs(v)}% {what}</span>
 }
 
-function StretchCard({ s, cash, wide }: { s: ForecastStretch; cash: (v: number) => string; wide?: boolean }) {
+function StretchCard({ s, own, cash, wide }: { s: ForecastStretch; own?: ForecastStretch | null; cash: (v: number) => string; wide?: boolean }) {
   return (
     <div className={`rounded-2xl bg-white/5 border border-white/8 px-3.5 py-3 min-w-0 flex flex-col ${wide ? 'col-span-2 sm:col-span-1' : ''}`}>
       <div className="text-[13px] text-white/55 leading-tight truncate">{s.label}</div>
@@ -47,7 +56,120 @@ function StretchCard({ s, cash, wide }: { s: ForecastStretch; cash: (v: number) 
         <span className="text-white/45"> left{s.spend > 0 || s.costs > 0 ? ' after ads' : ''}{s.costs > 0 ? ' and costs' : ''}</span>
       </div>
       <div className="text-[12px] text-white/40 tabular-nums">{compact(s.downloads.value)} downloads</div>
+      {own && (
+        <div className="mt-2 pt-2 border-t border-white/8 text-[13px] leading-snug tabular-nums">
+          <span className="font-semibold" style={{ color: OWN_COLOR }}>{cash(own.revenue.value)}</span>
+          <span className="text-white/45"> with your values · </span>
+          <span className={own.net.value >= 0 ? 'text-emerald-300' : 'text-red-300'}>{cash(own.net.value)}</span>
+          <span className="text-white/45"> left</span>
+        </div>
+      )}
     </div>
+  )
+}
+
+// ── Your own values ──────────────────────────────────────────────────────────
+
+const FIELDS: { key: keyof ForecastOverrides; label: string; unit: 'cash' | 'pct' | 'count'; hint: string; group: string }[] = [
+  { key: 'earnDay', label: 'Earnings a day to start from', unit: 'cash', hint: 'sales and ads together', group: 'Where it starts and how it grows' },
+  { key: 'growth', label: 'Earnings growth a month', unit: 'pct', hint: 'held all year; −10 for a fall', group: 'Where it starts and how it grows' },
+  { key: 'dlDay', label: 'Downloads a day to start from', unit: 'count', hint: '', group: 'Where it starts and how it grows' },
+  { key: 'dlGrowth', label: 'Downloads growth a month', unit: 'pct', hint: '', group: 'Where it starts and how it grows' },
+  { key: 'spendDay', label: 'Ad spend a day', unit: 'cash', hint: 'from tomorrow on', group: 'Spending' },
+  { key: 'costs', label: 'Running costs a month', unit: 'cash', hint: 'developer programme, servers, tools', group: 'Spending' },
+  { key: 'd1', label: 'Back on day 1', unit: 'pct', hint: 'share of new players', group: 'What a player is worth' },
+  { key: 'd7', label: 'Back on day 7', unit: 'pct', hint: '', group: 'What a player is worth' },
+  { key: 'd30', label: 'Back on day 30', unit: 'pct', hint: '', group: 'What a player is worth' },
+  { key: 'perPlayerDay', label: 'Earned per player a day', unit: 'cash', hint: 'ads and sales per day played', group: 'What a player is worth' },
+  { key: 'cpi', label: 'Cost per install', unit: 'cash', hint: 'what an ad install costs', group: 'What a player is worth' },
+]
+
+function OwnValues({ f, scopeName, cash }: { f: AppForecast; scopeName: string; cash: (v: number) => string }) {
+  const start = () => Object.fromEntries(FIELDS.map(x => [x.key, f.overrides?.[x.key] != null ? String(f.overrides[x.key]) : ''])) as Record<keyof ForecastOverrides, string>
+  const [text, setText] = useState(start)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const shown = (k: keyof ForecastOverrides, v: number | null | undefined) => {
+    if (v === null || v === undefined) return k === 'costs' ? 'not entered' : 'not measured'
+    const x = FIELDS.find(fl => fl.key === k)!
+    return x.unit === 'cash' ? cash(v) : x.unit === 'pct' ? `${v}%` : compact(v)
+  }
+  const values = (): ForecastOverrides | null => {
+    const out: ForecastOverrides = {}
+    for (const x of FIELDS) {
+      const raw = text[x.key].trim()
+      if (!raw) continue
+      const v = Number(raw.replace(/[^0-9.-]/g, ''))
+      if (Number.isFinite(v)) out[x.key] = v
+    }
+    return Object.keys(out).length ? out : null
+  }
+  const dirty = JSON.stringify(values()) !== JSON.stringify(f.overrides ?? null)
+  const save = async (v: ForecastOverrides | null) => {
+    setBusy(true); setErr(null)
+    const e = await saveForecastOverrides(f.scope, v)
+    setBusy(false); setErr(e)
+    if (v === null && !e) setText(Object.fromEntries(FIELDS.map(x => [x.key, ''])) as Record<keyof ForecastOverrides, string>)
+  }
+  const groups = [...new Set(FIELDS.map(x => x.group))]
+  const own = f.own
+  return (
+    <SectionCard title="Your own values"
+      note={<>Type what you expect instead of what the figures say; leave a box empty to keep the measured value (shown under it). For {scopeName}.
+        The forecast from your real numbers always stays; yours is drawn beside it in <span style={{ color: OWN_COLOR }}>pink</span>.</>}
+      action={<SlidersHorizontal size={18} className="text-white/40 shrink-0" />}>
+      <div data-keyboard-keep className="space-y-4">
+        {groups.map(g => (
+          <div key={g}>
+            <div className="text-[13px] font-semibold text-white/70 mb-1.5">{g}</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {FIELDS.filter(x => x.group === g).map(x => (
+                <label key={x.key} className="min-w-0 rounded-xl bg-white/[0.04] border border-white/8 px-3 py-2 block">
+                  <span className="text-[13px] text-white/70 block truncate">{x.label}{x.unit === 'pct' ? ' (%)' : x.unit === 'cash' ? ` (${f.currency})` : ''}</span>
+                  <TouchInput value={text[x.key]} onChange={v => setText(t => ({ ...t, [x.key]: v }))} numeric ariaLabel={x.label}
+                    placeholder={f.measured[x.key] != null ? String(f.measured[x.key]) : 'not measured'}
+                    className={`w-full h-11 mt-1 rounded-lg bg-white/[0.07] border px-3 text-[16px] text-white tabular-nums ${text[x.key].trim() ? 'border-pink-400/60' : 'border-white/15'}`} />
+                  <span className="text-[11px] text-white/40 block mt-1 truncate">now {shown(x.key, f.measured[x.key])}{x.hint ? ` · ${x.hint}` : ''}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        ))}
+        <div className="flex gap-2 flex-wrap">
+          <button type="button" disabled={busy || !dirty} onClick={() => void save(values())}
+            className="flex-1 min-w-[180px] h-12 rounded-xl text-white text-[15px] font-semibold disabled:opacity-40 active:scale-[0.98]" style={{ background: '#db2777' }}>
+            {values() ? 'Use my values' : 'Nothing typed yet'}
+          </button>
+          {f.overrides && (
+            <button type="button" disabled={busy} onClick={() => void save(null)}
+              className="h-12 px-4 rounded-xl bg-white/10 text-white/85 text-[14px] font-semibold flex items-center gap-2 active:scale-[0.98]">
+              <RotateCcw size={16} /> Only my real numbers
+            </button>
+          )}
+        </div>
+        {err && <p className="text-[13px] text-red-300">{err}</p>}
+        {own && (
+          <div className="rounded-xl border border-pink-400/25 bg-pink-500/10 px-3.5 py-2.5 text-[14px] leading-snug text-white space-y-1">
+            <div>
+              Next 12 months: <b style={{ color: OWN_COLOR }}>{cash(own.stretches.next365.revenue.value)}</b> with your values,
+              {' '}<b>{cash(f.stretches.next365.revenue.value)}</b> from your real numbers
+              {' '}({own.stretches.next365.revenue.value >= f.stretches.next365.revenue.value ? '+' : ''}{cash(own.stretches.next365.revenue.value - f.stretches.next365.revenue.value)}).
+              {' '}Left after ads and costs: {cash(own.stretches.next365.net.value)} against {cash(f.stretches.next365.net.value)}.
+            </div>
+            {own.economics.filter(e => e.ltv).map(e => {
+              const real = f.economics.find(x => x.id === e.id)
+              return (
+                <div key={e.id} className="text-[13px] text-white/80">
+                  {e.name}: a player worth {cash(e.ltv!.d365)} in a year{real?.ltv ? ` (now ${cash(real.ltv.d365)})` : ''}
+                  {e.ads?.cpi != null && <>, an install at {cash(e.ads.cpi)} {e.ads.paybackDay !== null ? `pays back in ~${e.ads.paybackDay} days` : 'does not pay back within a year'}</>}
+                  {real?.ads?.paybackDay != null && e.ads?.cpi != null ? ` (now ${real.ads.paybackDay})` : ''}.
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </SectionCard>
   )
 }
 
@@ -304,58 +426,145 @@ export function Forecast({ store, colors, apps, wide }: {
 }) {
   const [pick, setPick] = useState('')
   const [metric, setMetric] = useState<Metric>('revenue')
-  const [span, setSpan] = useState(90)
+  const [kind, setKind] = useState<Kind>('bars')
+  const [span, setSpan] = useState(180)
+  const [viewPick, setView] = useState<View>('both')
   const [costsOpen, setCostsOpen] = useState(false)
   const { forecast: f, stale, error } = useAppForecast(true, pick ? [pick] : [])
 
   if (!f) return <p className="text-white/45 text-[15px] rounded-2xl bg-white/5 border border-white/8 p-4">{error ? `The forecast could not be loaded: ${error}` : 'Working it out…'}</p>
   const cash = (v: number) => money(v, f.currency)
+  const own = f.own
+  // Without own values there is only one forecast to show.
+  const view: View = own ? viewPick : 'real'
+  const showReal = view !== 'own', showOwn = !!own && view !== 'real'
   const st = f.stretches
+  const ost = showOwn ? own!.stretches : null
   const costsDay = (f.costs ?? 0) * 12 / 365
+  const pickName = pick ? apps.find(a => a.id === pick)?.name ?? '' : ''
+  const color = pick ? colors.get(pick) ?? SALES_COLOR : SALES_COLOR
+  const fmt = metric === 'downloads' ? compact : cash
+  const canStack = !pick && f.apps.length > 1
+  const kindNow: Kind = kind === 'stack' && !canStack ? 'source' : kind
 
-  // The chart: the last 90 days as they happened, then the days ahead.
-  const hist = f.history.slice(-90)
-  const ahead = f.ahead.slice(0, span)
-  const pts = [...hist.map(h => h.date), ...ahead.map(a => a.date)]
-  const points = pts.map(d => ({ key: d, label: shortDay(d), long: d > f.asOf ? `${shortDay(d)} (forecast)` : shortDay(d) }))
-  const actualOf = (h: AppForecast['history'][number]) => metric === 'revenue' ? h.revenue : metric === 'downloads' ? h.downloads : h.revenue - h.spend - costsDay
-  const aheadOf = (a: AppForecast['ahead'][number], k: 'mid' | 'lo' | 'hi') => {
-    if (metric === 'downloads') return k === 'mid' ? a.downloads : k === 'lo' ? a.dlLo : a.dlHi
-    const v = k === 'mid' ? a.revenue : k === 'lo' ? a.lo : a.hi
-    return metric === 'revenue' ? v : v - a.spend - costsDay
-  }
+  // ── The chart, in the chosen shape ──
   // Weekly averages read better than daily wiggles over a year.
   const smooth = (vals: (number | null)[]) => vals.map((v, i) => {
     if (v === null) return null
     const w = vals.slice(Math.max(0, i - 3), i + 4).filter((x): x is number => x !== null)
     return w.reduce((a, b) => a + b, 0) / w.length
   })
-  const blankH = hist.map(() => null), blankA = ahead.map(() => null)
-  const histLine = smooth(hist.map(actualOf))
-  const lastActual = histLine.length ? histLine[histLine.length - 1]! : null
-  const color = pick ? colors.get(pick) ?? SALES_COLOR : SALES_COLOR
-  const lines: ChartLine[] = [
-    { key: 'actual', label: 'What happened (weekly average)', color, values: [...histLine, ...blankA] },
-    {
-      key: 'ahead', label: 'Forecast', color: FORECAST_COLOR, dashed: true,
-      values: [...blankH.slice(1), lastActual, ...smooth(ahead.map(a => aheadOf(a, 'mid')))],
-      band: { lo: [...blankH, ...smooth(ahead.map(a => aheadOf(a, 'lo')))], hi: [...blankH, ...smooth(ahead.map(a => aheadOf(a, 'hi')))] },
-    },
-  ]
-  if (metric === 'net' && hist.some(h => h.spend > 0)) {
-    lines.push({ key: 'spend', label: 'Spent on ads', color: '#f97316', values: [...hist.map(h => h.spend), ...ahead.map(a => a.spend)] })
+  type DayRow = AppForecast['ahead'][number]
+  const aheadOf = (a: DayRow, k: 'mid' | 'lo' | 'hi', cDay: number) => {
+    if (metric === 'downloads') return k === 'mid' ? a.downloads : k === 'lo' ? a.dlLo : a.dlHi
+    const v = k === 'mid' ? a.revenue : k === 'lo' ? a.lo : a.hi
+    return metric === 'revenue' ? v : v - a.spend - cDay
   }
-  const marks: ChartMark[] = [{ key: f.asOf, label: 'today', color: 'rgba(255,255,255,0.6)' }]
-  const fmt = metric === 'downloads' ? compact : cash
-  const pickName = pick ? apps.find(a => a.id === pick)?.name ?? '' : ''
+  const ownCostsDay = own?.stretches.next30 ? own.stretches.next30.costs / 30 : costsDay
+  let chartBody: React.ReactNode
+  let chartNote: string
+
+  if (kindNow === 'line' || kindNow === 'total') {
+    const hist = kindNow === 'line' ? f.history.slice(-90) : []
+    const ahead = f.ahead.slice(0, span)
+    const ownAhead = own?.ahead.slice(0, span) ?? []
+    const pts = [...hist.map(h => h.date), ...ahead.map(a => a.date)]
+    const points: ChartPoint[] = pts.map(d => ({ key: d, label: shortDay(d), long: d > f.asOf ? `${shortDay(d)} (forecast)` : shortDay(d) }))
+    const lines: ChartLine[] = []
+    if (kindNow === 'line') {
+      const actualOf = (h: AppForecast['history'][number]) => metric === 'revenue' ? h.revenue : metric === 'downloads' ? h.downloads : h.revenue - h.spend - costsDay
+      const histLine = smooth(hist.map(actualOf))
+      const lastActual = histLine.length ? histLine[histLine.length - 1]! : null
+      const blankH = hist.map(() => null), blankA = ahead.map(() => null)
+      lines.push({ key: 'actual', label: 'Happened (week avg)', color, values: [...histLine, ...blankA] })
+      if (showReal) lines.push({
+        key: 'ahead', label: 'Real numbers', color: FORECAST_COLOR, dashed: true,
+        values: [...blankH.slice(1), lastActual, ...smooth(ahead.map(a => aheadOf(a, 'mid', costsDay)))],
+        band: { lo: [...blankH, ...smooth(ahead.map(a => aheadOf(a, 'lo', costsDay)))], hi: [...blankH, ...smooth(ahead.map(a => aheadOf(a, 'hi', costsDay)))] },
+      })
+      if (showOwn) lines.push({
+        key: 'own', label: 'With your values', color: OWN_COLOR, dashed: true,
+        values: [...blankH.slice(1), lastActual, ...smooth(ownAhead.map(a => aheadOf(a, 'mid', ownCostsDay)))],
+        ...(view === 'own' ? { band: { lo: [...blankH, ...smooth(ownAhead.map(a => aheadOf(a, 'lo', ownCostsDay)))], hi: [...blankH, ...smooth(ownAhead.map(a => aheadOf(a, 'hi', ownCostsDay)))] } } : {}),
+      })
+      chartNote = 'Solid: what happened. Dashed: the forecast, inside the range 8 out of 10 outcomes should land in.'
+    } else {
+      const run = (rows: DayRow[], k: 'mid' | 'lo' | 'hi', cDay: number) => { let t = 0; return rows.map(a => (t += aheadOf(a, k, cDay))) }
+      if (showReal) lines.push({ key: 'ahead', label: 'Real numbers', color: FORECAST_COLOR, values: run(ahead, 'mid', costsDay), band: { lo: run(ahead, 'lo', costsDay), hi: run(ahead, 'hi', costsDay) } })
+      if (showOwn) lines.push({ key: 'own', label: 'With your values', color: OWN_COLOR, values: run(ownAhead, 'mid', ownCostsDay) })
+      chartNote = 'Everything added up from tomorrow: where the total stands on each day ahead.'
+    }
+    const marks: ChartMark[] = kindNow === 'line' ? [{ key: f.asOf, label: 'today', color: 'rgba(255,255,255,0.6)' }] : []
+    chartBody = <LineChart points={points} lines={lines} format={fmt} unit="day" marks={marks} />
+  } else {
+    // Month charts: up to six months gone, this month (so far plus the rest), then the months ahead.
+    const ahead = Math.round(span / 30)
+    const realM = [st.restOfMonth, ...f.months].slice(0, ahead + 1)
+    const ownM = own ? [own.stretches.restOfMonth, ...own.months].slice(0, ahead + 1) : []
+    const past = f.past
+    const short = (from: string) => new Date(`${from}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' })
+    const points: ChartPoint[] = [
+      ...past.map(p => ({ key: p.from, label: short(p.from), long: p.label })),
+      ...realM.map((m, i) => ({ key: m.from, label: short(m.from), long: `${m.label}${i === 0 ? ' (so far + forecast)' : ' (forecast)'}` })),
+    ]
+    const blankP = past.map(() => null)
+    const pastVal = (p: ForecastPastMonth) => metric === 'revenue' ? p.revenue : metric === 'downloads' ? p.downloads : p.revenue - p.spend - p.costs
+    const band = (m: ForecastStretch) => metric === 'revenue' ? m.revenue : metric === 'downloads' ? m.downloads : m.net
+    const mainM = view === 'own' ? ownM : realM
+    let series: BarSeries[]
+    let stacked = false
+    if (kindNow === 'bars') {
+      series = [{ key: 'real', label: view === 'own' ? 'Happened' : 'Real numbers', color: view === 'own' ? color : FORECAST_COLOR,
+        values: [...past.map(pastVal), ...(view === 'own' ? realM.map(() => null) : realM.map(m => band(m).value))],
+        lo: [...blankP, ...(view === 'own' ? [] : realM.map(m => band(m).lo))], hi: [...blankP, ...(view === 'own' ? [] : realM.map(m => band(m).hi))] }]
+      if (showOwn) series.push({ key: 'own', label: 'With your values', color: OWN_COLOR, values: [...blankP, ...ownM.map(m => band(m).value)],
+        ...(view === 'own' ? { lo: [...blankP, ...ownM.map(m => band(m).lo)], hi: [...blankP, ...ownM.map(m => band(m).hi)] } : {}) })
+      chartNote = 'A bar a month. Months ahead are lighter, with a line for the likely range.'
+    } else if (kindNow === 'stack') {
+      stacked = true
+      const ranked = [...f.apps].sort((a, b) => b.last28 - a.last28)
+      const top = ranked.slice(0, 7), rest = ranked.slice(7)
+      series = top.map(a => ({ key: a.id, label: a.name, color: colors.get(a.id) ?? OTHER_COLOR,
+        values: [...past.map(p => p.apps[a.id] ?? 0), ...realM.map((_, i) => i === 0 ? null : a.months[i - 1] ?? 0)] }))
+      if (rest.length) series.push({ key: 'rest', label: `${rest.length} other apps`, color: OTHER_COLOR,
+        values: [...past.map(p => rest.reduce((t, a) => t + (p.apps[a.id] ?? 0), 0)), ...realM.map((_, i) => i === 0 ? null : rest.reduce((t, a) => t + (a.months[i - 1] ?? 0), 0))] })
+      chartNote = 'Earnings a month, each app a colour. This month is left out (part of it has not happened yet); the months ahead are from your real numbers.'
+    } else if (kindNow === 'source') {
+      stacked = true
+      series = [
+        { key: 'sales', label: 'Sales + in-app', color: SALES_COLOR, values: [...past.map(p => p.proceeds), ...mainM.map(m => m.proceeds)] },
+        { key: 'ads', label: 'Ads', color: ADS_COLOR, values: [...past.map(p => p.adRevenue), ...mainM.map(m => m.adRevenue)] },
+      ]
+      chartNote = `Earnings a month split into what players pay and what ads pay${view === 'own' ? ', with your values' : ''}.`
+    } else {
+      series = [
+        { key: 'earned', label: 'Earned', color: ADS_COLOR, values: [...past.map(p => p.revenue), ...mainM.map(m => m.revenue.value)] },
+        { key: 'spent', label: 'Ads + costs', color: SPENT_COLOR, values: [...past.map(p => p.spend + p.costs), ...mainM.map(m => m.spend + m.costs)] },
+        { key: 'left', label: view === 'own' ? 'Left (yours)' : 'Left', color: '#e5e7eb', line: true, values: [...past.map(p => p.revenue - p.spend - p.costs), ...mainM.map(m => m.net.value)] },
+      ]
+      if (view === 'both' && own) series.push({ key: 'ownLeft', label: 'Left (yours)', color: OWN_COLOR, line: true, values: [...blankP, ...ownM.map(m => m.net.value)] })
+      chartNote = 'What comes in against what goes out, each month, and what is left.'
+    }
+    const fmtM = kindNow === 'bars' ? fmt : cash
+    chartBody = <BarChart points={points} series={series} stacked={stacked} format={fmtM} divider={past.length} />
+  }
+
+  const KINDS: [Kind, string][] = [['bars', 'Monthly bars'], ['line', 'Daily line'], ['total', 'Running total'], ...(canStack ? [['stack', 'By app'] as [Kind, string]] : []), ['source', 'Sales vs ads'], ['flow', 'In vs out']]
+  const usesMetric = kindNow === 'bars' || kindNow === 'line' || kindNow === 'total'
 
   const headline = (
     <section className="rounded-2xl bg-gradient-to-br from-indigo-500/15 to-white/[0.03] border border-indigo-400/20 p-4 space-y-1.5">
-      <div className="text-[13px] text-white/55">{pickName || 'All apps'} · next 30 days</div>
+      <div className="text-[13px] text-white/55">{pickName || 'All apps'} · next 30 days, from your real numbers</div>
       <div className="flex items-baseline gap-3 flex-wrap">
         <span className="text-[32px] font-semibold font-display text-white tabular-nums leading-none">{cash(st.next30.revenue.value)}</span>
         <span className="text-[14px] text-white/55 tabular-nums">likely {cash(st.next30.revenue.lo)} – {cash(st.next30.revenue.hi)}</span>
       </div>
+      {own && (
+        <div className="flex items-baseline gap-2 flex-wrap text-[15px]">
+          <span className="font-semibold tabular-nums" style={{ color: OWN_COLOR }}>{cash(own.stretches.next30.revenue.value)}</span>
+          <span className="text-white/60">with your values ({own.stretches.next30.revenue.value >= st.next30.revenue.value ? '+' : ''}{cash(own.stretches.next30.revenue.value - st.next30.revenue.value)})</span>
+        </div>
+      )}
       <div className="text-[14px] flex flex-wrap gap-x-3 gap-y-1">
         <span className="text-white/70">Earnings <TrendWord v={f.trend.revenuePerMonth} /></span>
         <span className="text-white/70">Downloads <TrendWord v={f.trend.downloadsPerMonth} /></span>
@@ -370,25 +579,39 @@ export function Forecast({ store, colors, apps, wide }: {
     </section>
   )
 
+  const viewSwitch = own && (
+    <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }} role="group" aria-label="Which forecast">
+      <Chip tone="plain" on={view === 'real'} onClick={() => setView('real')}>Real numbers</Chip>
+      <Chip tone="plain" on={view === 'own'} onClick={() => setView('own')}>Your values</Chip>
+      <Chip tone="plain" on={view === 'both'} onClick={() => setView('both')}>Both</Chip>
+    </div>
+  )
+
   const figures = (
     <div className="grid grid-cols-2 xl:grid-cols-4 gap-2">
-      <StretchCard s={st.restOfMonth} cash={cash} />
-      <StretchCard s={st.nextMonth} cash={cash} />
-      <StretchCard s={st.next90} cash={cash} />
-      <StretchCard s={st.next365} cash={cash} />
+      <StretchCard s={st.restOfMonth} own={ost?.restOfMonth} cash={cash} />
+      <StretchCard s={st.nextMonth} own={ost?.nextMonth} cash={cash} />
+      <StretchCard s={st.next90} own={ost?.next90} cash={cash} />
+      <StretchCard s={st.next365} own={ost?.next365} cash={cash} />
     </div>
   )
 
   const chart = (
-    <SectionCard title="Behind and ahead" note="The solid line is what happened; the dashed one is the forecast, inside the range 8 out of 10 outcomes should land in.">
-      <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
-        {([['revenue', 'Earnings'], ['downloads', 'Downloads'], ['net', 'Left after ads']] as const).map(([id, label]) => (
-          <Chip key={id} tone="plain" on={metric === id} onClick={() => setMetric(id)}>{label}</Chip>
-        ))}
-        <span className="w-px bg-white/10 mx-1 shrink-0" />
-        {[90, 180, 365].map(d => <Chip key={d} tone="plain" on={span === d} onClick={() => setSpan(d)}>{d === 365 ? '12 months' : `${d / 30} months`}</Chip>)}
+    <SectionCard title="Behind and ahead" note={chartNote}>
+      <div className="space-y-2">
+        <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }} role="group" aria-label="Chart type">
+          {KINDS.map(([id, label]) => <Chip key={id} on={kindNow === id} onClick={() => setKind(id)}>{label}</Chip>)}
+        </div>
+        <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
+          {usesMetric && ([['revenue', 'Earnings'], ['downloads', 'Downloads'], ['net', 'Left after ads']] as const).map(([id, label]) => (
+            <Chip key={id} tone="plain" on={metric === id} onClick={() => setMetric(id)}>{label}</Chip>
+          ))}
+          {usesMetric && <span className="w-px bg-white/10 mx-1 shrink-0" />}
+          {[90, 180, 365].map(d => <Chip key={d} tone="plain" on={span === d} onClick={() => setSpan(d)}>{d === 365 ? '12 months' : `${d / 30} months`}</Chip>)}
+        </div>
+        {viewSwitch}
       </div>
-      <LineChart points={points} lines={lines} format={fmt} unit="day" marks={marks} />
+      {chartBody}
     </SectionCard>
   )
 
@@ -401,10 +624,14 @@ export function Forecast({ store, colors, apps, wide }: {
             <tr className="text-white/45 text-left">
               <th className="py-1 font-medium">Month</th><th className="font-medium text-right">Earned</th><th className="font-medium text-right hidden sm:table-cell">Likely</th>
               <th className="font-medium text-right">Ads</th><th className="font-medium text-right">Left</th><th className="font-medium text-right hidden sm:table-cell">Downloads</th>
+              {own && <th className="font-medium text-right" style={{ color: OWN_COLOR }}>Yours</th>}
+              {own && <th className="font-medium text-right hidden sm:table-cell" style={{ color: OWN_COLOR }}>Yours left</th>}
             </tr>
           </thead>
           <tbody>
-            {[st.restOfMonth, ...f.months].map(m => (
+            {[st.restOfMonth, ...f.months].map((m, i) => {
+              const o = own ? (i === 0 ? own.stretches.restOfMonth : own.months[i - 1]) : null
+              return (
               <tr key={m.from} className="border-t border-white/5">
                 <td className="py-1.5 text-white/80 whitespace-nowrap">{m.label.replace(/ \d{4}$/, '')}{m.actual !== undefined ? ' (so far + rest)' : ''}</td>
                 <td className="text-right text-white">{cash(m.revenue.value)}</td>
@@ -412,8 +639,11 @@ export function Forecast({ store, colors, apps, wide }: {
                 <td className="text-right text-white/60">{m.spend ? cash(m.spend) : '—'}</td>
                 <td className={`text-right font-semibold ${m.net.value >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{cash(m.net.value)}</td>
                 <td className="text-right text-white/60 hidden sm:table-cell">{compact(m.downloads.value)}</td>
+                {own && <td className="text-right font-semibold" style={{ color: OWN_COLOR }}>{o ? cash(o.revenue.value) : '—'}</td>}
+                {own && <td className={`text-right hidden sm:table-cell ${o && o.net.value < 0 ? 'text-red-300' : 'text-white/75'}`}>{o ? cash(o.net.value) : '—'}</td>}
               </tr>
-            ))}
+              )
+            })}
           </tbody>
         </table>
       </div>
@@ -479,6 +709,9 @@ export function Forecast({ store, colors, apps, wide }: {
     </SectionCard>
   )
 
+  // A new scope or a save from another screen starts the form again from what is saved.
+  const ownValues = <OwnValues key={`${f.scope}|${JSON.stringify(f.overrides)}`} f={f} scopeName={pickName || 'all apps together (every app gets the same player values)'} cash={cash} />
+
   const method = <p className="text-[12px] text-white/35 leading-snug px-1">How it is worked out: {f.method} Figures up to {shortDay(f.asOf)}.</p>
 
   return (
@@ -492,10 +725,10 @@ export function Forecast({ store, colors, apps, wide }: {
       {wide ? (
         <div className="grid grid-cols-[minmax(0,1fr)_420px] xl:grid-cols-[minmax(0,1fr)_480px] gap-4 items-start">
           <div className="space-y-3 min-w-0">{headline}{figures}{chart}{monthsTable}<Planner key={pick} f={f} cash={cash} colors={colors} /></div>
-          <div className="space-y-3 min-w-0">{advice}{byApp}{economics}{gaps}{method}</div>
+          <div className="space-y-3 min-w-0">{ownValues}{advice}{byApp}{economics}{gaps}{method}</div>
         </div>
       ) : (
-        <>{headline}{figures}{advice}{chart}{byApp}{monthsTable}{economics}<Planner key={pick} f={f} cash={cash} colors={colors} />{gaps}{method}</>
+        <>{headline}{figures}{chart}{ownValues}{advice}{byApp}{monthsTable}{economics}<Planner key={pick} f={f} cash={cash} colors={colors} />{gaps}{method}</>
       )}
       {costsOpen && <CostsSheet f={f} store={store} onClose={() => setCostsOpen(false)} />}
     </div>

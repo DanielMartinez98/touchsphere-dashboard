@@ -925,6 +925,51 @@ export interface AppPrefs {
    * off what is left. null = not entered.
    */
   costs: number | null
+  /**
+   * The user's own assumptions for the forecast, beside the ones read from the
+   * figures: '' for all apps together, else an app id. A field left out (or
+   * null) keeps the measured value.
+   */
+  forecast: Record<string, ForecastOverrides>
+}
+
+/** What the user expects instead of what the figures say. Percentages are plain numbers (12 = 12%). */
+export interface ForecastOverrides {
+  /** Earnings a day to start from (display currency). */
+  earnDay?:      number | null
+  /** Earnings growth a month, in %, held for the whole year (not damped). */
+  growth?:       number | null
+  dlDay?:        number | null
+  dlGrowth?:     number | null
+  /** Ad spend a day from now on. */
+  spendDay?:     number | null
+  /** Running costs a month, in place of the saved ones. */
+  costs?:        number | null
+  /** Share of players back on day 1, 7 and 30, in %. */
+  d1?:           number | null
+  d7?:           number | null
+  d30?:          number | null
+  /** What a player earns for each day they play. */
+  perPlayerDay?: number | null
+  /** What an install costs on ads. */
+  cpi?:          number | null
+}
+
+export const OVERRIDE_KEYS = ['earnDay', 'growth', 'dlDay', 'dlGrowth', 'spendDay', 'costs', 'd1', 'd7', 'd30', 'perPlayerDay', 'cpi'] as const
+
+/** Keep only finite numbers inside sane bounds; an empty set is no override. */
+export function cleanOverrides(raw: unknown): ForecastOverrides | null {
+  if (!raw || typeof raw !== 'object') return null
+  const out: ForecastOverrides = {}
+  for (const k of OVERRIDE_KEYS) {
+    const v = (raw as Record<string, unknown>)[k]
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue
+    const growthLike = k === 'growth' || k === 'dlGrowth'
+    const pctLike = k === 'd1' || k === 'd7' || k === 'd30'
+    if (growthLike ? v < -95 || v > 500 : pctLike ? v < 0 || v > 100 : v < 0 || v > 1e9) continue
+    out[k] = Math.round(v * 10000) / 10000
+  }
+  return Object.keys(out).length ? out : null
 }
 
 const PREFS_FILE = 'app-store-prefs.json'
@@ -940,9 +985,13 @@ export function readPrefs(): AppPrefs {
         : {},
       goal: typeof raw.goal === 'number' && Number.isFinite(raw.goal) && raw.goal > 0 ? Math.min(raw.goal, 1e9) : null,
       costs: typeof raw.costs === 'number' && Number.isFinite(raw.costs) && raw.costs >= 0 ? Math.min(raw.costs, 1e9) : null,
+      forecast: raw.forecast && typeof raw.forecast === 'object'
+        ? Object.fromEntries(Object.entries(raw.forecast).slice(0, 200)
+          .map(([k, v]) => [k, cleanOverrides(v)] as const).filter((e): e is [string, ForecastOverrides] => e[1] !== null))
+        : {},
     }
   } catch {
-    return { hidden: [], currency: 'USD', links: {}, goal: null, costs: null }
+    return { hidden: [], currency: 'USD', links: {}, goal: null, costs: null, forecast: {} }
   }
 }
 
@@ -1003,6 +1052,18 @@ export function setMonthlyCosts(amount: number | null): void {
   if (amount !== null && (!Number.isFinite(amount) || amount < 0)) throw new Error('Costs are an amount of money a month, like 20.')
   writePrefs({ ...readPrefs(), costs: amount === null ? null : Math.min(Math.round(amount * 100) / 100, 1e9) })
   broadcast('app-store', { prefs: true })
+}
+
+/** Save the user's own forecast assumptions for one scope ('' = all apps); null or {} puts the measured ones back. */
+export function setForecastOverrides(scope: string, values: unknown): ForecastOverrides | null {
+  const key = String(scope ?? '').slice(0, 200)
+  const clean = cleanOverrides(values)
+  const p = readPrefs()
+  const forecast = { ...p.forecast }
+  if (clean) forecast[key] = clean; else delete forecast[key]
+  writePrefs({ ...p, forecast })
+  broadcast('app-store', { prefs: true })
+  return clean
 }
 
 // ── For the report ───────────────────────────────────────────────────────────

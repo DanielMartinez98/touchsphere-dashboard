@@ -420,12 +420,32 @@ export interface ForecastEconomics {
   confidence: 'good' | 'rough' | 'none'
   curve: number[]
 }
+/** The user's own forecast values. Percentages are plain numbers (12 = 12%); null or absent = measured. */
+export interface ForecastOverrides {
+  earnDay?: number | null; growth?: number | null; dlDay?: number | null; dlGrowth?: number | null
+  spendDay?: number | null; costs?: number | null
+  d1?: number | null; d7?: number | null; d30?: number | null; perPlayerDay?: number | null; cpi?: number | null
+}
+export type ForecastDayRow = { date: string; revenue: number; lo: number; hi: number; downloads: number; dlLo: number; dlHi: number; spend: number }
+export interface OwnForecast {
+  ahead: ForecastDayRow[]
+  stretches: AppForecast['stretches']
+  months: ForecastStretch[]
+  trend: { revenuePerMonth: number | null; downloadsPerMonth: number | null }
+  economics: ForecastEconomics[]
+  measured: ForecastOverrides
+}
+export interface ForecastPastMonth {
+  label: string; from: string; to: string
+  revenue: number; proceeds: number; adRevenue: number; downloads: number; spend: number; costs: number
+  apps: Record<string, number>
+}
 export interface AppForecast {
   asOf: string; currency: string; approx: boolean; horizon: number
   costs: number | null
   goal: { amount: number; projected: number; chance: number } | null
   history: { date: string; revenue: number; proceeds: number; adRevenue: number; downloads: number; spend: number }[]
-  ahead: { date: string; revenue: number; lo: number; hi: number; downloads: number; dlLo: number; dlHi: number; spend: number }[]
+  ahead: ForecastDayRow[]
   stretches: { restOfMonth: ForecastStretch; nextMonth: ForecastStretch; next30: ForecastStretch; next90: ForecastStretch; next365: ForecastStretch }
   months: ForecastStretch[]
   runRate: { daily: number; monthly: number; yearly: number }
@@ -433,10 +453,28 @@ export interface AppForecast {
   weekday: number[]
   accuracy: { checks: number; revenueError: number | null; downloadsError: number | null; detail: string }
   method: string
-  apps: { id: string; name: string; last28: number; next30: ForecastBand; trendPerMonth: number | null; share: number }[]
+  apps: { id: string; name: string; last28: number; next30: ForecastBand; trendPerMonth: number | null; share: number; months: number[] }[]
   economics: ForecastEconomics[]
   advice: { id: string; tone: 'good' | 'warn' | 'bad'; text: string; app?: string }[]
   gaps: { id: string; tone: 'bad' | 'warn' | 'info'; title: string; why: string; fix: string }[]
+  past: ForecastPastMonth[]
+  scope: string
+  overrides: ForecastOverrides | null
+  own: OwnForecast | null
+  measured: ForecastOverrides
+}
+
+/** Save the user's own values for one scope ('' = all apps); null puts the measured ones back. The forecast reloads on the broadcast. */
+export async function saveForecastOverrides(scope: string, values: ForecastOverrides | null): Promise<string | null> {
+  try {
+    const res = await fetch('/api/app-store/forecast/overrides', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, values }),
+    })
+    if (!res.ok) return `Not saved (HTTP ${res.status}).`
+    return null
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err)
+  }
 }
 
 /** The forecast, asked while its screen is open and again whenever a read finishes. */

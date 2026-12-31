@@ -1052,6 +1052,39 @@ async function main(): Promise<void> {
       check('narrowed to one app, the forecast is that app\'s alone',
         near(one.runRate.daily * 28, r28.totals.proceeds + r28.totals.adRevenue, 0.5) && one.economics.every(e => e.id === '1000000002'),
         `${one.runRate.daily * 28} vs ${r28.totals.proceeds + r28.totals.adRevenue}`)
+
+      type Own = { stretches: Record<string, St>; months: St[]; ahead: { revenue: number; spend: number }[]; trend: { revenuePerMonth: number | null }; economics: Eco[] }
+      type F2 = F & { scope: string; overrides: Record<string, number> | null; own: Own | null; measured: Record<string, number | null>; past: { label: string; revenue: number; apps: Record<string, number> }[]; apps: { id: string; months: number[] }[] }
+      const f2 = fc as F2
+      check('the form starts from the measured values, and nothing is overridden yet',
+        f2.own === null && f2.overrides === null && f2.measured['earnDay'] !== null && near(f2.measured['spendDay']!, (fc as unknown as { ahead: { spend: number }[] }).ahead[0]!.spend, 0.01),
+        JSON.stringify(f2.measured))
+      check('months already gone are there for the bars, each with its apps',
+        f2.past.length >= 3 && f2.past.every(p => p.revenue > 0 && near(Object.values(p.apps).reduce((a, b) => a + b, 0), p.revenue, 0.5)), JSON.stringify(f2.past.map(p => [p.revenue, Object.values(p.apps).reduce((a, b) => a + b, 0)])))
+      check('each app has its twelve months, and together they make the whole',
+        f2.apps.every(a => a.months.length === 12) && fc.months.every((m, k) => near(f2.apps.reduce((t, a) => t + a.months[k]!, 0), m.revenue.value, 0.1)), '')
+      const set = (await api<F2>('POST', '/api/app-store/forecast/overrides', { scope: '', values: { earnDay: 200, growth: 10, spendDay: 5, costs: 30 } })).data
+      const ownSt = set.own?.stretches
+      check('own values make a second forecast and leave the measured one alone',
+        !!set.own && set.overrides?.['earnDay'] === 200 && near(set.stretches.next30.revenue.value, st.next30.revenue.value, 0.01)
+        && set.own.ahead.every(d => d.spend === 5) && set.own.trend.revenuePerMonth === 10, JSON.stringify(set.overrides))
+      check('200 a day growing 10% a month comes to about 6,300 in the next 30 days',
+        !!ownSt && ownSt['next30']!.revenue.value > 6000 && ownSt['next30']!.revenue.value < 6600, `${ownSt?.['next30']?.revenue.value}`)
+      check('…and the twelfth month is about 10% a month above the first',
+        !!set.own && near(set.own.months[11]!.revenue.value / set.own.months[0]!.revenue.value / (set.own.months[11]!.days / set.own.months[0]!.days), Math.pow(1.1, 11), 0.12),
+        `${set.own?.months[11]?.revenue.value} / ${set.own?.months[0]?.revenue.value}`)
+      check('own running costs come off what is left (30 a month)', !!ownSt && near(ownSt['next30']!.costs, 30 * 12 / 365 * 30, 0.05), `${ownSt?.['next30']?.costs}`)
+      const eco = (await api<F2>('POST', '/api/app-store/forecast/overrides', { scope: '1000000001', values: { d1: 50, d7: 30, d30: 15, cpi: 0.5 } })).data
+      const ownZen = eco.own?.economics.find(e => e.id === '1000000001')
+      const realZen = eco.economics.find(e => e.id === '1000000001')
+      check('better retention and a cheaper install make a player worth more and pay back sooner',
+        eco.scope === '1000000001' && !!ownZen?.ltv && !!realZen?.ltv && ownZen.ltv['d365']! > realZen.ltv['d365']! && ownZen.ads?.cpi === 0.5
+        && (ownZen.ads?.paybackDay ?? 999) <= (realZen.ads?.paybackDay ?? 999), JSON.stringify([ownZen?.ltv, ownZen?.ads]))
+      const allStill = (await api<F2>('GET', '/api/app-store/forecast')).data
+      check('one app\'s values do not touch all apps\' (each scope is its own)', allStill.overrides?.['earnDay'] === 200 && !('d1' in (allStill.overrides ?? {})), JSON.stringify(allStill.overrides))
+      const bad = (await api<F2>('POST', '/api/app-store/forecast/overrides', { scope: '', values: { growth: 9999, d1: 140, earnDay: -3, spendDay: 'x' } })).data
+      check('nonsense is refused field by field, and an empty set puts the measured values back', bad.overrides === null && bad.own === null, JSON.stringify(bad.overrides))
+      await api('POST', '/api/app-store/forecast/overrides', { scope: '1000000001', values: null })
     }
 
     console.log('\nWhat is kept')

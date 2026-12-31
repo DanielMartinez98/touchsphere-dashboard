@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from 'express'
 import crypto from 'crypto'
-import { clearAppStoreConfig, setAppHidden, setAppLink, setAppStoreConfig, setDisplayCurrency, setMonthlyCosts, setMonthlyGoal, syncNow } from '../app-store'
+import { clearAppStoreConfig, setAppHidden, setAppLink, setAppStoreConfig, setDisplayCurrency, setForecastOverrides, setMonthlyCosts, setMonthlyGoal, syncNow } from '../app-store'
 import { appStoreView, buildReport, type Group } from '../app-report'
 import { appSummary, summaryGlance } from '../app-summary'
 import { appDetail } from '../app-listing'
@@ -86,6 +86,21 @@ router.get('/forecast', (req: Request, res: Response) => {
   const apps = String(req.query['apps'] ?? '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 50)
   res.setHeader('Cache-Control', 'no-store')
   res.json(appForecast({ apps: apps.length ? apps : undefined }))
+})
+
+// POST /api/app-store/forecast/overrides { scope, values } — the user's own
+// assumptions for the forecast ('' = all apps, else an app id): earnings and
+// downloads a day to start from, growth a month, ad spend a day, running
+// costs, day 1/7/30 retention, earnings per player-day, cost per install.
+// null or {} puts the measured values back. Answers with the forecast for that scope.
+router.post('/forecast/overrides', (req: Request, res: Response) => {
+  const body = (req.body ?? {}) as { scope?: unknown; values?: unknown }
+  const scope = typeof body.scope === 'string' ? body.scope : ''
+  try {
+    setForecastOverrides(scope, body.values ?? null)
+  } catch (err) { fail(res, err); return }
+  res.setHeader('Cache-Control', 'no-store')
+  res.json(appForecast({ apps: scope ? [scope] : undefined }))
 })
 
 // POST /api/app-store/costs { amount } — running costs a month besides ads, in
