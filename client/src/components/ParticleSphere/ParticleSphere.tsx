@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
 import type { AppMode } from '../../hooks/useAppMode'
 import type { HouseState } from '../../hooks/useHouseState'
-import { haloTexture, heartbeat, spriteTexture } from '../houseFx'
+import { haloTexture, spriteTexture } from '../houseFx'
 
 const PARTICLE_COUNT = 3000
 const SPHERE_RADIUS = 120
@@ -196,9 +196,9 @@ export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, vo
       sparkMax[i] = sparkLife[i] = 1.4 + Math.random() * 1.4
     }
 
-    // ── Claude halo: one soft orange disc behind the sphere that beats. The
+    // ── Claude halo: one soft, steady orange disc behind the sphere. The
     // particles' blue vertex colours cannot be tinted orange (the tint is a
-    // multiplier), so the beat needs light of its own. One quad, one draw.
+    // multiplier), so the orange needs light of its own. One quad, one draw.
     const haloTex = haloTexture()
     const haloMat = new THREE.SpriteMaterial({ map: haloTex, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending })
     const halo = new THREE.Sprite(haloMat)
@@ -264,12 +264,11 @@ export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, vo
 
       // Scale: mic volume drives pulse when listening; gentle wave when speaking; idle otherwise
       const voiceOn = listening || speaking
-      const beat = voiceOn ? 0 : heartbeat(clock.elapsedTime) * claudeLevel
       const targetScale = listening
         ? 1.0 + vol * 0.45
         : speaking
           ? 1.0 + Math.sin(time * 8) * 0.06
-          : 1.0 + Math.sin(time * 2.5) * 0.012 + beat * 0.035
+          : 1.0 + Math.sin(time * 2.5) * 0.012
       scaleVec.set(targetScale, targetScale, targetScale)
       points.scale.lerp(scaleVec, 0.14)
       torus.scale.lerp(scaleVec, 0.14)
@@ -286,28 +285,29 @@ export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, vo
       tintGoal.copy(tintTarget)
       torusGoal.copy(torusTarget)
       if (!voiceOn) {
-        // Claude waiting: the ring turns orange and the whole sphere flushes
-        // orange on each beat. Voice wins: a conversation is happening now.
-        tintGoal.lerp(CLAUDE_TINT, claudeLevel * (0.35 + 0.6 * beat))
+        // Claude waiting: the ring turns orange and the sphere takes a steady
+        // orange cast. No beat: a pulsing screen reads as nagging (2026-12-31).
+        // Voice wins: a conversation is happening now.
+        tintGoal.lerp(CLAUDE_TINT, claudeLevel * 0.25)
         torusGoal.lerp(CLAUDE_TORUS, claudeLevel)
         tintGoal.lerp(UNWELL_TINT, dimLevel * 0.6)
       }
       material.color.lerp(tintGoal,  0.08)
       torusMat.color.lerp(torusGoal, 0.08)
-      material.opacity = 1 - 0.55 * dimLevel
-      torusMat.opacity = (0.18 + 0.45 * beat) * (1 - 0.5 * dimLevel)
+      material.opacity = 1 - 0.35 * dimLevel
+      torusMat.opacity = (0.18 + 0.3 * claudeLevel) * (1 - 0.5 * dimLevel)
 
       halo.visible = claudeLevel > 0.01 && !voiceOn
       if (halo.visible) {
-        haloMat.opacity = claudeLevel * (0.25 + 0.75 * beat)
-        const k = SPHERE_RADIUS * (2.9 + 0.2 * beat) * points.scale.x
+        haloMat.opacity = 0.3 * claudeLevel
+        const k = SPHERE_RADIUS * 2.95 * points.scale.x
         halo.scale.set(k, k, 1)
       }
 
       // Rain
       rain.visible = rainLevel > 0.01
       if (rain.visible) {
-        rainMat.opacity = 0.95 * rainLevel
+        rainMat.opacity = 0.6 * rainLevel
         for (let i = 0; i < RAIN_COUNT; i++) {
           let y = rainPos[i * 3 + 1] - rainSpeed[i] * dt
           if (y < RAIN_BOTTOM) {
@@ -320,7 +320,7 @@ export default function ParticleSphere({ mode, voiceListening, voiceSpeaking, vo
       }
 
       // Sparks: spawn while a record stands, let the live ones finish after.
-      sparkDebt += dt * 55 * recordLevel
+      sparkDebt += dt * 30 * recordLevel
       sparksAlive = 0
       for (let i = 0; i < SPARK_COUNT; i++) {
         if (sparkLife[i] <= 0) {

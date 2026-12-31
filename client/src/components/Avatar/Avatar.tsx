@@ -1268,7 +1268,7 @@ export default function Avatar({ mode, voiceListening, voiceSpeaking, voiceVolum
       stage.update(party, time)
       const hs = houseRef.current
       const look = hs ? houseScene.update(hs, delta, listening || speaking) : null
-      const dim = look ? 1 - 0.6 * look.dim : 1
+      const dim = look ? 1 - 0.35 * look.dim : 1
       key.intensity = KEY_LEVEL * (1 - 0.5 * party) * dim
       ambient.intensity = AMBIENT_LEVEL * (1 - 0.35 * party) * dim
       let rimNow = party > 0 ? partyRim.setHSL(stage.hue, 0.9, 0.6).lerp(rimColor, 1 - party) : rimColor

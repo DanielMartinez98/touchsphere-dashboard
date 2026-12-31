@@ -3,13 +3,6 @@ import * as THREE from 'three'
 // Pieces the particle sphere and the 3D avatar share for showing the house's
 // state (hooks/useHouseState.ts). See ParticleSphere.tsx and Avatar/houseScene.ts.
 
-/** A heartbeat in 0..1: two quick beats, then a rest, every 1.6 s. */
-export function heartbeat(t: number): number {
-  const p = (t % 1.6) / 1.6
-  const beat = (c: number, w: number) => Math.max(0, 1 - Math.abs(p - c) / w)
-  return Math.max(beat(0.08, 0.08), beat(0.3, 0.09) * 0.7)
-}
-
 /** A soft white sprite: a radial dot, or a thin vertical streak for rain. Tint it with the material's colour. */
 export function spriteTexture(kind: 'dot' | 'streak'): THREE.CanvasTexture {
   const c = document.createElement('canvas')
