@@ -23,7 +23,7 @@ const LABEL = 'text-[14px] text-white/80 font-semibold flex items-center gap-2'
 const SIZES = [480, 576, 640, 720, 768, 896, 1024]
 const SHOTS = [2, 3, 4, 5]
 
-export default function AnimateSettings({ anim, h3 = false }: { anim: AnimParams; h3?: boolean }) {
+export default function AnimateSettings({ anim, h3 = false, k6 = false }: { anim: AnimParams; h3?: boolean; k6?: boolean }) {
   const { p, d, samplers, schedulers, save } = anim
   const [open, setOpen] = useState(false)
   const e = effectiveAnim(p, d)
@@ -123,7 +123,9 @@ export default function AnimateSettings({ anim, h3 = false }: { anim: AnimParams
             <div className={LABEL}>Steps <span className="ml-auto text-[13px] font-normal text-white/45">2–{LIMITS.steps.max}</span></div>
             <NumberField value={p.steps} onChange={v => void save({ steps: v })}
               min={2} max={LIMITS.steps.max} step={1} auto={`Auto (${d.steps})`} ariaLabel="Steps" />
-            <div className="text-[13px] text-white/55">{h3
+            <div className="text-[13px] text-white/55">{k6
+              ? 'Time grows with steps. Kandinsky\'s distilled model is tuned for 10.'
+              : h3
               ? 'Time grows with steps. H3 is tuned for 20; the Turbo model for 8.'
               : 'Time grows with steps. 12 measured 42% slower than 8 for no visible gain.'}</div>
           </div>

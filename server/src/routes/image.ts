@@ -69,7 +69,7 @@ import {
   styleNegativePrefixFor,
   supersededCheckpoints,
   WORKFLOW_PREFIX,
-  clearImages, styleUpscales, styleAnimates, animDefaults, samplerChoices,
+  clearImages, styleUpscales, styleAnimates, styleTextVideo, styleIsKandinsky, styleIsH3, animDefaults, samplerChoices,
 } from '../image'
 import { cancelPlan, createPlan, getPlan, runPlan } from '../image-plan'
 import { addStyles, createBoard, deleteBoard, estimateBoard, getBoard, listBoards, pick, renameBoard, resumeBoard, setRevealed, stopBoard } from '../image-compare'
@@ -205,6 +205,8 @@ router.get('/models', async (_req: Request, res: Response) => {
         // Animates a picture into a clip: also not a way to draw, offered as
         // "Animate" on a finished picture in the viewer.
         ...(styleAnimates(w.id) ? { animates: true } : {}),
+        ...(styleTextVideo(w.id) ? { textVideo: true } : {}),
+        ...(styleIsKandinsky(w.id) ? { family: 'kandinsky' } : styleIsH3(w.id) ? { family: 'h3' } : {}),
       })),
     ]
     // What the GPU box can do to PART of a picture. Asked of ComfyUI itself, so
@@ -619,7 +621,7 @@ router.post('/generate', (req: Request, res: Response) => {
   // Same reasoning as the queue-full check above: startImage() refuses this
   // too, but the panel wants a status it can print under the button.
   const style = typeof body?.['model'] === 'string' && body['model'] ? body['model'] : selectedModel()
-  if ((styleEdits(style) || styleUpscales(style) || styleAnimates(style)) && !source) {
+  if ((styleEdits(style) || styleUpscales(style) || (styleAnimates(style) && !styleTextVideo(style))) && !source) {
     res.status(400).json({
       error: 'This style changes an existing picture rather than drawing one — tap "Change this" ' +
              'on a picture first, or pick a different style.',

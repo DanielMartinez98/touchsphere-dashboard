@@ -39,6 +39,43 @@ export function isH3(style: string): boolean {
   return style.startsWith('wf:minimax-h3')
 }
 
+/** True for a Kandinsky 6 animator (one pass, with sound, 2 to 5 s at 24 fps). */
+export function isKandinsky(style: string): boolean {
+  return style.startsWith('wf:kandinsky6')
+}
+
+/** One pass with sound: no motion-step switch or shift. */
+export function isOnePass(style: string): boolean {
+  return isH3(style) || isKandinsky(style)
+}
+
+/** The lengths a model offers, in seconds. */
+export function clipLengths(style: string): number[] {
+  if (isKandinsky(style)) return [2, 3, 4, 5]
+  if (isH3(style)) return [4, 5, 8, 10]
+  return [3, 5, 10, 15, 20]
+}
+
+/** A length another model offered, snapped to the nearest this one has. */
+export function snapLength(style: string, seconds: number): number {
+  const l = clipLengths(style)
+  return l.includes(seconds) ? seconds : l.reduce((a, b) => (Math.abs(b - seconds) < Math.abs(a - seconds) ? b : a))
+}
+
+export function animatorLabel(id: string): string {
+  if (id === 'wf:anisora-v3.2') return 'AniSora'
+  if (id === 'wf:minimax-h3') return 'MiniMax H3'
+  if (id === 'wf:minimax-h3-turbo') return 'H3 Turbo'
+  if (id === 'wf:minimax-h3-fast') return 'FastH3'
+  if (id === 'wf:minimax-h3-dasiwa') return 'DaSiWa'
+  if (id === 'wf:kandinsky6-pro') return 'Kandinsky 6 Pro'
+  if (id === 'wf:kandinsky6-lite') return 'Kandinsky 6 Lite'
+  return id.replace(/^wf:/, '')
+}
+
+/** Kandinsky's measured minutes per 5 s at 864×480 and 10 steps. Mirrors the server. */
+const K6_MINUTES = { pro: 14, lite: 3 }
+
 /** H3's measured time: 2.5 min of loading plus 0.39 min a step for 5 s at 768×1120. Mirrors the server. */
 const H3_FIXED_MINUTES = 2.5
 const H3_MINUTES_PER_STEP = 0.39
@@ -46,6 +83,10 @@ const H3_MINUTES_PER_STEP = 0.39
 /** Minutes for a clip, from the measured 10 min per 5 s at the defaults. Mirrors animCost(). */
 export function animMinutes(e: ReturnType<typeof effectiveAnim>, seconds: number, style = ''): number {
   const pixels = (e.res * e.res * 1.5) / (768 * 1152)
+  if (isKandinsky(style)) {
+    const k = K6_MINUTES[style.includes('lite') ? 'lite' : 'pro']
+    return Math.max(1, Math.round(k * (e.steps / 10) * (e.res * e.res * 1.5) / (864 * 480) * seconds / 5))
+  }
   if (isH3(style)) return Math.max(1, Math.round(H3_FIXED_MINUTES + H3_MINUTES_PER_STEP * e.steps * (pixels * 1152 / 1120) * Math.max(4, seconds) / 5))
   return Math.max(1, Math.round(10 * (e.steps / 8) * pixels * (e.cfg > 1 ? 2 : 1) * seconds / 5))
 }

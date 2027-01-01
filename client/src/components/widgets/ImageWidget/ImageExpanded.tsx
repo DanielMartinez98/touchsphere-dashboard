@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Sparkles, Trash2, AlertTriangle, Check, Gauge, X, Clock, Brush,
   Wand2, ImagePlus, Loader2, LayoutGrid, Camera, History, ChevronDown, ChevronRight, Lightbulb,
-  Lasso, ListChecks, Columns3,
+  Lasso, ListChecks, Columns3, Clapperboard,
 } from 'lucide-react'
 import { TouchInput } from '../../TouchInput'
 import { openImage } from '../../../hooks/useImageOverlay'
@@ -28,6 +28,7 @@ import { cancelPlan, planEdit, runPlan, usePlan } from '../../../hooks/useEditPl
 import AdvancedPanel from './AdvancedPanel'
 import MaskEditor from './MaskEditor'
 import CompareView from './CompareView'
+import VideoTab from './VideoTab'
 import { EditSourceCard, EditStrengthCard } from './EditCards'
 import { PlanCard } from './PlanCard'
 import { StepHead } from './parts'
@@ -474,10 +475,10 @@ export default function ImageExpanded({
   // thumbnail was the loudest thing in the grid and the easiest mis-tap on it.
   const [selecting, setSelecting] = useState(false)
   // Draw or Compare, remembered per device like the other panel state.
-  const [tab, setTabState] = useState<'draw' | 'compare'>(() => {
-    try { return localStorage.getItem('image.tab') === 'compare' ? 'compare' : 'draw' } catch { return 'draw' }
+  const [tab, setTabState] = useState<'draw' | 'video' | 'compare'>(() => {
+    try { const t = localStorage.getItem('image.tab'); return t === 'compare' || t === 'video' ? t : 'draw' } catch { return 'draw' }
   })
-  const setTab = (t: 'draw' | 'compare') => { setTabState(t); try { localStorage.setItem('image.tab', t) } catch { /* fine */ } }
+  const setTab = (t: 'draw' | 'video' | 'compare') => { setTabState(t); try { localStorage.setItem('image.tab', t) } catch { /* fine */ } }
   // Pictures drawn for a comparison live on their board, not in this grid.
   const gallery = images.filter(img => !img.compare)
   // "Clear all" asks twice; the second tap has a few seconds to arrive.
@@ -583,9 +584,9 @@ export default function ImageExpanded({
           to pick winners from. */}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 shrink-0 pr-14">
         <Sparkles size={20} className="text-pink-300" />
-        <h2 className="text-lg font-semibold text-white mr-auto">{tab === 'compare' ? 'Compare' : source ? 'Change a picture' : 'Draw a picture'}</h2>
+        <h2 className="text-lg font-semibold text-white mr-auto">{tab === 'compare' ? 'Compare' : tab === 'video' ? 'Make a video' : source ? 'Change a picture' : 'Draw a picture'}</h2>
         <div role="tablist" aria-label="Draw or compare" className="flex p-1 rounded-2xl bg-white/5 border border-hairline">
-          {([['draw', 'Draw', <Sparkles key="d" size={15} />], ['compare', 'Compare', <Columns3 key="c" size={15} />]] as const).map(([id, label, icon]) => (
+          {([['draw', 'Draw', <Sparkles key="d" size={15} />], ['video', 'Video', <Clapperboard key="v" size={15} />], ['compare', 'Compare', <Columns3 key="c" size={15} />]] as const).map(([id, label, icon]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
               className={`h-11 px-4 rounded-xl text-[14px] font-semibold flex items-center gap-1.5 transition-colors ${
                 tab === id ? 'bg-pink-500/25 text-white border border-pink-400/40' : 'text-white/55 border border-transparent'}`}>
@@ -606,7 +607,9 @@ export default function ImageExpanded({
         </div>
       )}
 
-      {tab === 'compare' ? (
+      {tab === 'video' ? (
+        <VideoTab />
+      ) : tab === 'compare' ? (
         <CompareView
           styles={styles}
           images={images}

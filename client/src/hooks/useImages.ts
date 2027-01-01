@@ -261,6 +261,8 @@ export interface ImageStyle {
   upscales?: boolean
   /** True for an animator (AniSora): a picture in, a short clip out. Never a drawing style. */
   animates?: boolean
+  /** Can make a clip from words alone, with no first frame. */
+  textVideo?: boolean
 }
 
 /**
@@ -310,6 +312,43 @@ export function animatorStyles(): Promise<string[]> {
       .then(ids => { if (!ids.length) animatorPromise = null; return ids })
   }
   return animatorPromise
+}
+
+/** The installed models that make a clip from words alone (no first frame). Asked like animatorStyles(). */
+let textVideoPromise: Promise<string[]> | null = null
+export function textVideoStyles(): Promise<string[]> {
+  if (!textVideoPromise) {
+    textVideoPromise = fetch('/api/image/models')
+      .then(r => (r.ok ? r.json() as Promise<StylesResponse> : null))
+      .then(j => (j?.styles ?? []).filter(st => st.textVideo && !(st.missing?.length)).map(st => st.id))
+      .catch(() => [] as string[])
+      .then(ids => { if (!ids.length) textVideoPromise = null; return ids })
+  }
+  return textVideoPromise
+}
+
+/** The three shapes a video from words can take, as a size the server fits to the model. */
+export const VIDEO_SHAPES = {
+  landscape: { width: 1152, height: 768, label: 'Wide' },
+  portrait:  { width: 768,  height: 1152, label: 'Tall' },
+  square:    { width: 1024, height: 1024, label: 'Square' },
+} as const
+export type VideoShape = keyof typeof VIDEO_SHAPES
+
+/** Queue a clip made from words alone. Returns the job id. */
+export async function makeVideo(prompt: string, style: string, seconds: number, shape: VideoShape, improve = false): Promise<string> {
+  const { width, height } = VIDEO_SHAPES[shape]
+  const res = await fetch('/api/image/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt: prompt.trim(), model: style, seconds, width, height, improve }),
+  })
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({})) as { error?: string }
+    throw new Error(j.error ?? `HTTP ${res.status}`)
+  }
+  const j = await res.json() as { id: string }
+  return j.id
 }
 
 /** Queue a clip made from a gallery picture. Returns the job id. */

@@ -1430,13 +1430,15 @@ export async function composeKontextInstruction(
  * the reason, so a dead model costs a better prompt and never the clip. It
  * thinks in notes first and answers between <prompt> tags, like the improver.
  */
-export async function composeAnimatePrompt(image: Buffer, motion: string, style: StyleFacts): Promise<Improvement> {
+export async function composeAnimatePrompt(image: Buffer | null, motion: string, style: StyleFacts): Promise<Improvement> {
   const started = Date.now()
   let model = animateModel()
   let used: Answered | undefined
-  const system = buildSystemPrompt(readPrompter().animateTemplate, style) + ANSWER_FORMAT_MOTION
-  const user = animateUserMessage(motion)
-  const turns: AiTurn[] = [turn('system', system), turn('user', user, { picture: true })]
+  // From text alone (Draw's Video mode) there is no first frame: the user's
+  // instructions stay as they are and one step is appended after them.
+  const system = buildSystemPrompt(readPrompter().animateTemplate, style) + (image ? '' : NO_FIRST_FRAME) + ANSWER_FORMAT_MOTION
+  const user = image ? animateUserMessage(motion) : `Video the user asked for: ${motion}`
+  const turns: AiTurn[] = [turn('system', system), turn('user', user, image ? { picture: true } : undefined)]
   const give = (changed: boolean, text: string, why: string, notes = ''): Improvement => ({
     prompt: text, original: motion, changed, model, ms: Date.now() - started, why, notes,
     conversation: { ...backupOf(used), purpose: 'Looking at the first frame and writing the motion', model, turns },
@@ -1458,7 +1460,7 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
         think: false,
         messages: [
           { role: 'system', content: system },
-          { role: 'user', content: user, images: [image.toString('base64')] },
+          image ? { role: 'user', content: user, images: [image.toString('base64')] } : { role: 'user', content: user },
         ],
         // Unloaded at once: the animator needs the whole card and most of the RAM.
         keep_alive: 0,
@@ -1479,7 +1481,9 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
     const text = unwrap(prompt).replace(/\s+/g, ' ').trim()
     if (!text) return give(false, motion, `${model} returned an empty answer`)
     if (looksLikeRefusal(text)) return give(false, motion, `${model} refused to write this motion`)
-    if (text.length > 600) return give(false, motion, `the motion came back ${text.length} characters long`)
+    // A whole scene from text alone needs room for who, where and the sound.
+    const cap = image ? 600 : 1500
+    if (text.length > cap) return give(false, motion, `the motion came back ${text.length} characters long`)
     if (text.length < 12) return give(false, motion, 'the motion came back too short to be a prompt')
     return give(text !== motion, text, '', notes)
   } catch (err) {
@@ -1490,6 +1494,11 @@ export async function composeAnimatePrompt(image: Buffer, motion: string, style:
     clearTimeout(timer)
   }
 }
+
+/** Appended after the user's Animate instructions when there is no picture: a clip from text alone. */
+const NO_FIRST_FRAME = `
+
+THERE IS NO FIRST FRAME THIS TIME. The video is made from your words alone, so the prompt must also say what is in the shot: who or what (for a named character: the full name and the series, their look only when you are certain), what they wear, the setting, the light and the art style (for anime: 2D anime, clean cel shading). Keep it to one shot and one clear action, step by step, then the camera, then the sound. Follow the video model's own format given above.`
 
 /** Animate's answer format: a few notes, then the motion between tags. */
 const ANSWER_FORMAT_MOTION = `
