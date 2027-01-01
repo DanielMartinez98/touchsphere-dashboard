@@ -376,6 +376,14 @@ async function main(): Promise<void> {
     const dasG = graphs.find(g => modelOf(g).startsWith('dasiwa_'))
     const dasPick = dasG && Object.values(dasG).find(n => n.class_type === 'KSamplerSelect')
     check('DaSiWa samples with euler', dasPick?.inputs['sampler_name'] === 'euler', JSON.stringify(dasPick?.inputs))
+    const eb = await api<Board & { error?: string }>('/api/image/compare', {
+      body: { kind: 'video', source: src.id, seconds: 4, prompts: ['she waves'], styles: ['wf:minimax-h3-fast', 'wf:minimax-h3-eros'], seeds: 1, improve: false },
+    })
+    const edone = await waitFor(eb.json.id, b => b.status === 'done', 120_000)
+    const eroG = sent.map(x => x.graph).find(g => modelOf(g) === '10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors')
+    const eroOf = (t: string) => eroG && Object.values(eroG).find(n => n.class_type === t)?.inputs
+    check('10Eros-Max draws a clip with euler at 8 steps', edone.cells.every(c => c.status === 'ready')
+      && eroOf('KSamplerSelect')?.['sampler_name'] === 'euler' && eroOf('BasicScheduler')?.['steps'] === 8, JSON.stringify([eroOf('KSamplerSelect'), eroOf('BasicScheduler')]))
     const clipRes = await fetch(`${base}/api/image/file/${vcells[0]!.video}`)
     check('a clip cell\'s video is served', clipRes.ok, String(clipRes.status))
 

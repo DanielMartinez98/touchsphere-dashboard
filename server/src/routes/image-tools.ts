@@ -14,7 +14,7 @@
 
 import {
   imagesEnabled, listImages, pendingJobs, selectedModel, startImage, styleEdits, stylePromptStyle,
-  segmentationCached, listWorkflowStyles, styleAnimates, styleNeeds, missingFiles, styleTextVideo, lastTextVideoStyle,
+  segmentationCached, listWorkflowStyles, styleAnimates, styleNeeds, missingFiles, styleTextVideo, lastTextVideoStyle, styleIsAdult,
   type ImageJob, type StoredImage,
 } from '../image'
 import type { BrowseToolResult, DisplayPayload } from './browse'
@@ -619,7 +619,7 @@ function showLast(about: string): BrowseToolResult {
 /** The installed animating style, or '' when none is on the GPU box. */
 export async function animatorStyle(): Promise<string> {
   for (const w of listWorkflowStyles()) {
-    if (!styleAnimates(w.id)) continue
+    if (!styleAnimates(w.id) || styleIsAdult(w.id)) continue
     const missing = await missingFiles(styleNeeds(w.id)).catch(() => styleNeeds(w.id))
     if (missing.length === 0) return w.id
   }
@@ -664,7 +664,7 @@ async function animate(prompt: string, about: string, seconds: number | undefine
 /** The model a spoken text-to-video uses: the one last picked in Draw's Video mode, else the first installed. */
 export async function textVideoStyle(): Promise<string> {
   // H3 first: the strongest measured, and Kandinsky Pro may not fit a box with 28 GB of RAM.
-  const ids = listWorkflowStyles().map(w => w.id).filter(styleTextVideo)
+  const ids = listWorkflowStyles().map(w => w.id).filter(id => styleTextVideo(id) && !styleIsAdult(id))
     .sort((a, b) => Number(b.startsWith('wf:minimax-h3')) - Number(a.startsWith('wf:minimax-h3')))
   const order = lastTextVideoStyle() && ids.includes(lastTextVideoStyle()) ? [lastTextVideoStyle(), ...ids] : ids
   for (const id of order) {

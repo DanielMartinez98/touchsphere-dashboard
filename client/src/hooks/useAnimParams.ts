@@ -68,6 +68,7 @@ export function animatorLabel(id: string): string {
   if (id === 'wf:minimax-h3-turbo') return 'H3 Turbo'
   if (id === 'wf:minimax-h3-fast') return 'FastH3'
   if (id === 'wf:minimax-h3-dasiwa') return 'DaSiWa'
+  if (id === 'wf:minimax-h3-eros') return '10Eros-Max'
   if (id === 'wf:kandinsky6-pro') return 'Kandinsky 6 Pro'
   if (id === 'wf:kandinsky6-lite') return 'Kandinsky 6 Lite'
   return id.replace(/^wf:/, '')
