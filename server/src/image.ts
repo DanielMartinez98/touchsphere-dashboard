@@ -3183,13 +3183,14 @@ const H3_GUIDE =
   'Bigger moves and camera moves work. Do not describe what the picture already shows. End with ' +
   '"No text, subtitles, logos or watermarks."'
 
-type H3Variant = 'base' | 'turbo' | 'fast' | 'dasiwa'
+type H3Variant = 'base' | 'turbo' | 'fast' | 'dasiwa' | 'eros'
 
 const H3_UNET: Record<H3Variant, string> = {
   base:   'minimax_h3_fl2va_pruned_int8_convrot.safetensors',
   turbo:  'minimax_h3_fl2va_pruned_int8_convrot.safetensors',
   fast:   'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors',
   dasiwa: 'dasiwa_minimax_h3_ref2va_v5xs_pruned_graviton_turbo_int8_row-wise_convrot_runtime_mixed.safetensors',
+  eros:   '10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors',
 }
 const H3_TURBO_LORA = 'minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors'
 
@@ -3198,6 +3199,7 @@ const H3_LABEL: Record<H3Variant, string> = {
   turbo:  'MiniMax H3 Turbo (sound)',
   fast:   'FastH3 V2 (sound)',
   dasiwa: 'DaSiWa H3 v5 Turbo (sound)',
+  eros:   '10Eros-Max v1.0 (sound)',
 }
 
 function h3Style(variant: H3Variant) {
@@ -3214,7 +3216,8 @@ function h3Style(variant: H3Variant) {
     // Base and Turbo: Comfy-Org/MiniMax-H3 (the 24 GB build); the turbo LoRA is
     // lightx2v's, mirrored there. FastH3: FastVideo/FastVideo-FastH3-Comfy.
     // DaSiWa: the community merge (Civitai 2877206, the GXS v5 Turbo file, also
-    // mirrored byte for byte at brurpo/DaSiWa-MiniMax-H3-Hybrid). All of them
+    // mirrored byte for byte at brurpo/DaSiWa-MiniMax-H3-Hybrid).
+    // 10Eros-Max: TenStrip/10Eros-Max. All of them
     // share H3's encoder and VAEs, and all are under the MiniMax H3 Community
     // License: see minimaxH3Graph.
     needs: [
@@ -3365,7 +3368,7 @@ export function textOnlyClip(graph: ComfyGraph): ComfyGraph {
  * nvfp4 Qwen3-VL 32B encoder (16 GB) and the int8 video VAE. 20 steps of
  * res_multistep through a BasicGuider (no cfg), as the template runs.
  *
- * The other three are the same graph with another transformer and 8 steps:
+ * The others are the same graph with another transformer and 8 steps:
  *  - `turbo` adds lightx2v's 8-step LoRA to the base transformer.
  *  - `fast` is FastVideo's FastH3 8-Step V2, a DMD2-distilled H3 trained with
  *    Video Sparse Attention. Wired as ComfyUI's own `video_fastvideo_fasth3_i2v`
@@ -3376,6 +3379,11 @@ export function textOnlyClip(graph: ComfyGraph): ComfyGraph {
  *  - `dasiwa` is DaSiWa GXS v5 Turbo, a community merge of H3 with a turbo
  *    built in (its card: euler, 4 or 8 steps, shifts 6-12 / 3-5, so the
  *    model's own 12 / 3 stand). Same timing; louder ambience than the rest.
+ *  - `eros` is TenStrip's 10Eros-Max v1.0 8-step Turbo, a fine-tune aimed at
+ *    ADULT motion and anatomy, so the voice tools never pick it. Its card:
+ *    euler/simple, 8 steps, shifts 12 / 3 (the model's own). The `hybrid` file
+ *    is the FL2VA-based one, which is the half that starts from a first frame;
+ *    its `ref2va` siblings are for reference pictures.
  */
 function minimaxH3Graph(variant: H3Variant): ComfyGraph {
   const turbo = variant === 'turbo'
@@ -3391,7 +3399,7 @@ function minimaxH3Graph(variant: H3Variant): ComfyGraph {
       clip: ['3', 0], vae: ['4', 0], prompt: '', width: 768, height: 1152, length: 124, first_frame: ['1', 0],
     } },
     '7':  { class_type: 'RandomNoise', inputs: { noise_seed: 0 } },
-    '8':  { class_type: 'KSamplerSelect', inputs: { sampler_name: variant === 'dasiwa' ? 'euler' : 'res_multistep' } },
+    '8':  { class_type: 'KSamplerSelect', inputs: { sampler_name: variant === 'dasiwa' || variant === 'eros' ? 'euler' : 'res_multistep' } },
     '9':  { class_type: 'BasicScheduler', inputs: { model, scheduler: 'simple', steps: variant === 'base' ? 20 : 8, denoise: 1 } },
     '10': { class_type: 'BasicGuider', inputs: { model, conditioning: ['6', 0] } },
     '11': { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['7', 0], guider: ['10', 0], sampler: ['8', 0], sigmas: ['9', 0], latent_image: ['6', 1] } },
@@ -4890,6 +4898,7 @@ const BUILTIN_WORKFLOWS: Record<string, {
   'minimax-h3-turbo': h3Style('turbo'),
   'minimax-h3-fast': h3Style('fast'),
   'minimax-h3-dasiwa': h3Style('dasiwa'),
+  'minimax-h3-eros': h3Style('eros'),
   'kandinsky6-pro': kandinskyStyle('pro'),
   'kandinsky6-lite': kandinskyStyle('lite'),
   'ultrasharp-v2': {
@@ -5572,6 +5581,9 @@ function drawsSmallAndEnlarges(job: ImageJob): boolean {
   const native = styleNativePixels(job.model)
   return !!native && !job.source && job.width * job.height > native * NATIVE_SLACK
 }
+
+/** A model tuned for adult clips: only ever chosen by hand, never by the voice tools. */
+export function styleIsAdult(style: string): boolean { return style === 'wf:minimax-h3-eros' }
 
 /** The built-in animating style's id (whether or not its files are installed). */
 export function animatorStyleId(): string {
