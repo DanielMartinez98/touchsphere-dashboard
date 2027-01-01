@@ -241,7 +241,7 @@ async function main(): Promise<void> {
   }
 
   try {
-    const models = await api<{ styles: { id: string; label: string; missing: string[]; edits?: boolean; upscales?: boolean; animates?: boolean }[] }>('/api/image/models')
+    const models = await api<{ styles: { id: string; label: string; missing: string[]; edits?: boolean; upscales?: boolean; animates?: boolean; textVideo?: boolean }[] }>('/api/image/models')
     const painters = models.json.styles.filter(s => !s.missing.length && !s.edits && !s.upscales && !s.animates)
     check('the fake box offers several drawing styles', painters.length >= 4, `${painters.length}`)
     const pick3 = painters.slice(0, 3).map(s => s.id)
@@ -378,6 +378,36 @@ async function main(): Promise<void> {
     check('DaSiWa samples with euler', dasPick?.inputs['sampler_name'] === 'euler', JSON.stringify(dasPick?.inputs))
     const clipRes = await fetch(`${base}/api/image/file/${vcells[0]!.video}`)
     check('a clip cell\'s video is served', clipRes.ok, String(clipRes.status))
+
+    console.log('\nA video board from words: no picture')
+    const tv = models.json.styles.filter(s => !s.missing.length && s.animates && s.textVideo).map(s => s.id)
+    const picOnly = animators.filter(a => !tv.includes(a))
+    check('the models list marks which animators work from words', tv.includes('wf:minimax-h3-fast') && tv.includes('wf:minimax-h3-dasiwa') && !tv.includes('wf:anisora-v3.2'), tv.join(', '))
+    if (picOnly.length) {
+      const refused = await api<{ error?: string }>('/api/image/compare', { body: { kind: 'text-video', prompts: ['a fox in snow'], styles: [picOnly[0], tv[0]], seeds: 1 } })
+      check('a words board refuses an animator that needs a picture', refused.status === 400, `${refused.status} ${refused.json.error ?? ''}`)
+    }
+    const empty = await api<{ error?: string }>('/api/image/compare', { body: { kind: 'text-video', prompts: [], styles: tv.slice(0, 2), seeds: 1 } })
+    check('…and needs words to start from', empty.status === 400 && /say what/.test(empty.json.error ?? ''), `${empty.status} ${empty.json.error ?? ''}`)
+    const tvBefore = sent.length
+    const tb = await api<Board & { kind?: string; source?: string; seconds?: number; width: number; height: number; error?: string }>('/api/image/compare', {
+      body: { kind: 'text-video', seconds: 4, orientation: 'portrait', width: 768, height: 1152, prompts: ['a red fox trots through snow'], styles: ['wf:minimax-h3-fast', 'wf:minimax-h3-dasiwa'], seeds: 1, improve: false },
+    })
+    check('POST /compare makes a words board in the shape asked for',
+      tb.status === 202 && tb.json.kind === 'text-video' && !tb.json.source && tb.json.seconds === 4 && tb.json.width === 768 && tb.json.height === 1152,
+      `${tb.status} ${tb.json.error ?? ''} ${tb.json.kind} ${tb.json.width}x${tb.json.height}`)
+    const tdone = await waitFor(tb.json.id, b => b.status === 'done', 120_000)
+    const tcells = tdone.cells as (Cell & { video?: string })[]
+    check('every clip from words lands with its video', tcells.length === 2 && tcells.every(c => c.status === 'ready' && /\.mp4$/.test(c.video ?? '')), JSON.stringify(tcells.map(c => [c.status, c.video, c.error])))
+    const tgraphs = sent.slice(tvBefore).map(x => x.graph).filter(g => Object.values(g).some(n => n.class_type === 'MiniMaxH3ImageToVideo'))
+    const tin = tgraphs.map(g => Object.values(g).find(n => n.class_type === 'MiniMaxH3ImageToVideo')!.inputs)
+    check('no clip is given a first frame, and all share one seed', tgraphs.length === 2 && new Set(tgraphs.map(seedOf)).size === 1
+      && tin.every(x => !('first_frame' in x)) && !tgraphs.some(g => Object.values(g).some(n => n.class_type === 'LoadImage')), `${tgraphs.length} graphs, ${JSON.stringify(tin.map(x => Object.keys(x)))}`)
+    check('…made at the board\'s 768x1152 and 4 s', tin.every(x => x['width'] === 768 && x['height'] === 1152 && x['length'] === 107), JSON.stringify(tin.map(x => [x['width'], x['height'], x['length']])))
+    if (picOnly.length) {
+      const add = await api<{ error?: string }>(`/api/image/compare/${tb.json.id}/styles`, { body: { styles: [picOnly[0]] } })
+      check('a words board will not take on an animator that needs a picture', add.status === 400, `${add.status} ${add.json.error ?? ''}`)
+    }
   } finally {
     if (!SERVE) server.kill()
   }

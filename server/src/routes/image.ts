@@ -481,7 +481,7 @@ router.post('/compare', async (req: Request, res: Response) => {
   const o = body?.['orientation']
   try {
     const b = await createBoard({
-      ...(body?.['kind'] === 'video' ? { kind: 'video' as const } : {}),
+      ...(body?.['kind'] === 'video' || body?.['kind'] === 'text-video' ? { kind: body['kind'] } : {}),
       ...(typeof body?.['source'] === 'string' && /^[a-f0-9]{32}$/.test(body['source']) ? { source: body['source'] } : {}),
       ...(num('seconds') !== undefined ? { seconds: num('seconds')! } : {}),
       prompts: strList(body?.['prompts'], 6),

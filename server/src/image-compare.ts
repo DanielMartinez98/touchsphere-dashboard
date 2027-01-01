@@ -29,7 +29,7 @@ import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import {
-  forgetImage, getJob, listImages, listWorkflowStyles, missingFiles, queueSpace, startImage, styleAnimates, styleLabel,
+  forgetImage, getJob, listImages, listWorkflowStyles, missingFiles, queueSpace, startImage, styleAnimates, styleLabel, styleTextVideo,
   styleNeeds, cancelJob, type ImageJob,
 } from './image'
 import { usableDrawStyles } from './image-plan'
@@ -75,7 +75,7 @@ export interface Comparison {
    * with the same motion, length and seed. Absent on every board made before
    * videos could be compared, which were all pictures.
    */
-  kind?: 'picture' | 'video'
+  kind?: BoardKind
   /** A video board's first frame: a gallery id. */
   source?: string
   /** A video board's clip length. */
@@ -106,6 +106,14 @@ const MAX_BOARDS = 30
 const MAX_CELLS = 64
 /** A clip takes minutes, not seconds: 16 is already over an hour of the GPU. */
 const MAX_CLIPS = 16
+
+/**
+ * 'picture' draws, 'video' animates one picture, 'text-video' makes clips from
+ * words alone (every model gets the same prompt, length, shape and seed).
+ */
+export type BoardKind = 'picture' | 'video' | 'text-video'
+/** A board of clips, from a picture or from words. */
+export const isClipBoard = (b: { kind?: BoardKind }): boolean => b.kind === 'video' || b.kind === 'text-video'
 /** A clip's length when the board does not say. */
 const VIDEO_SECONDS = 5
 /** What a clip takes before there is any history for its animator: H3's ~5 min for 5 s. */
@@ -195,7 +203,7 @@ function typicalMs(style: string): number {
 }
 
 export interface CompareRequest {
-  kind?: 'picture' | 'video'
+  kind?: BoardKind
   /** For a video board: the picture every animator starts from. */
   source?: string
   seconds?: number
@@ -232,19 +240,24 @@ export async function usableAnimateStyles(): Promise<{ id: string; label: string
 }
 
 /** The styles a board of this kind may hold, by id. */
-async function usableFor(kind: 'picture' | 'video'): Promise<Map<string, { id: string; label: string }>> {
-  const list = kind === 'video' ? await usableAnimateStyles() : await usableDrawStyles()
+async function usableFor(kind: BoardKind): Promise<Map<string, { id: string; label: string }>> {
+  const list = kind === 'video' ? await usableAnimateStyles()
+    : kind === 'text-video' ? (await usableAnimateStyles()).filter(s => styleTextVideo(s.id))
+    : await usableDrawStyles()
   return new Map(list.map(s => [s.id, s]))
 }
 
 export async function createBoard(req: CompareRequest): Promise<Comparison> {
-  const video = req.kind === 'video'
+  const kind: BoardKind = req.kind === 'video' || req.kind === 'text-video' ? req.kind : 'picture'
+  const video = kind === 'video'
+  const fromWords = kind === 'text-video'
+  const clips = video || fromWords
   const prompts = req.prompts.map(p => p.trim()).filter(Boolean).slice(0, MAX_PROMPTS)
   // A clip's motion may be left empty, as in the Animate sheet: the animator
   // then gets the same gentle default every time.
   if (prompts.length === 0) {
     if (video) prompts.push('gentle natural motion')
-    else throw new Error('write at least one prompt')
+    else throw new Error(fromWords ? 'say what the video should show' : 'write at least one prompt')
   }
   const seeds = Math.max(1, Math.min(MAX_SEEDS, Math.round(req.seeds || 1)))
   let source: { id: string; width: number; height: number } | undefined
@@ -256,14 +269,18 @@ export async function createBoard(req: CompareRequest): Promise<Comparison> {
   }
   // Only styles that can run right now. A model whose files are missing would
   // fail every one of its cells, and an editor has nothing to edit.
-  const byId = await usableFor(video ? 'video' : 'picture')
+  const byId = await usableFor(kind)
   const chosen = [...new Set(req.styles)].filter(id => byId.has(id))
-  if (chosen.length < 2) throw new Error(video ? 'pick at least two animators to compare' : 'pick at least two drawing styles to compare')
+  if (chosen.length < 2) {
+    throw new Error(video ? 'pick at least two animators to compare'
+      : fromWords ? 'pick at least two video models that work from words'
+      : 'pick at least two drawing styles to compare')
+  }
   if (chosen.length > LETTERS.length) throw new Error(`at most ${LETTERS.length} styles at once`)
   const total = prompts.length * seeds * chosen.length
-  const cap = video ? MAX_CLIPS : MAX_CELLS
+  const cap = clips ? MAX_CLIPS : MAX_CELLS
   if (total > cap) {
-    throw new Error(video
+    throw new Error(clips
       ? `that is ${total} clips; a video board holds ${cap}, which is already over an hour of the GPU`
       : `that is ${total} pictures; a board holds ${cap} — fewer models, prompts or pictures each`)
   }
@@ -285,11 +302,8 @@ export async function createBoard(req: CompareRequest): Promise<Comparison> {
   const improve = req.improve !== false
   const b: Comparison = {
     id: crypto.randomBytes(8).toString('hex'),
-    ...(source ? {
-      kind: 'video' as const,
-      source: source.id,
-      seconds: Math.max(1, Math.min(20, Math.round(req.seconds ?? VIDEO_SECONDS))),
-    } : {}),
+    ...(source ? { kind: 'video' as const, source: source.id } : fromWords ? { kind: 'text-video' as const } : {}),
+    ...(clips ? { seconds: Math.max(1, Math.min(20, Math.round(req.seconds ?? VIDEO_SECONDS))) } : {}),
     name: (req.name ?? '').trim().slice(0, 80) || prompts[0]!.slice(0, 80),
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -299,10 +313,12 @@ export async function createBoard(req: CompareRequest): Promise<Comparison> {
     cells,
     orientation: req.orientation ?? 'portrait',
     // A clip is the shape of its first frame, so a video board is too.
-    width: source?.width ?? req.width ?? 832,
-    height: source?.height ?? req.height ?? 1216,
+    // A clip from words has no picture to take a shape from; 1152x768 is the
+    // Video tab's "Wide".
+    width: source?.width ?? req.width ?? (fromWords ? 1152 : 832),
+    height: source?.height ?? req.height ?? (fromWords ? 768 : 1216),
     improve,
-    ...(req.promptOption && !source ? { promptOption: req.promptOption } : {}),
+    ...(req.promptOption && !clips ? { promptOption: req.promptOption } : {}),
     blind,
     revealed: !blind,
     picks: {},
@@ -385,9 +401,12 @@ async function execute(b: Comparison): Promise<void> {
           compare: b.id,
           // A clip: the board's picture is the first frame (its size comes
           // from there), the same length for every animator.
+          // A clip from words: no first frame, the board's shape and length.
           ...(b.kind === 'video'
             ? { source: b.source!, seconds: b.seconds ?? VIDEO_SECONDS }
-            : { width: b.width, height: b.height, ...(b.promptOption ? { promptOption: b.promptOption } : {}) }),
+            : b.kind === 'text-video'
+              ? { width: b.width, height: b.height, seconds: b.seconds ?? VIDEO_SECONDS }
+              : { width: b.width, height: b.height, ...(b.promptOption ? { promptOption: b.promptOption } : {}) }),
         })
         next.jobId = job.id
         next.status = 'queued'
@@ -467,12 +486,12 @@ async function followStragglers(b: Comparison): Promise<void> {
 export async function addStyles(id: string, styleIds: string[]): Promise<Comparison> {
   const b = boards.get(id)
   if (!b) throw new Error('no such comparison')
-  const video = b.kind === 'video'
-  const byId = await usableFor(video ? 'video' : 'picture')
+  const clips = isClipBoard(b)
+  const byId = await usableFor(b.kind ?? 'picture')
   const fresh = [...new Set(styleIds)].filter(s => byId.has(s) && !b.styles.some(x => x.id === s))
   if (fresh.length === 0) throw new Error('those styles are already on this board, or cannot draw')
-  const cap = video ? MAX_CLIPS : MAX_CELLS
-  if (b.cells.length + fresh.length * b.rows.length > cap) throw new Error(`a board holds ${cap} ${video ? 'clips' : 'pictures'}`)
+  const cap = clips ? MAX_CLIPS : MAX_CELLS
+  if (b.cells.length + fresh.length * b.rows.length > cap) throw new Error(`a board holds ${cap} ${clips ? 'clips' : 'pictures'}`)
   if (b.styles.length + fresh.length > LETTERS.length) throw new Error(`at most ${LETTERS.length} styles on one board`)
   for (const sid of fresh) {
     const letter = LETTERS[b.styles.length]!
