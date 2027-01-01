@@ -27,10 +27,13 @@ export interface CompareCell {
   error?: string
   ms?: number
 }
+export type BoardKind = 'picture' | 'video' | 'text-video'
+
 export interface Comparison {
   id: string
-  /** 'video' compares animators on one picture. Absent means pictures. */
-  kind?: 'picture' | 'video'
+  /** 'video' compares animators on one picture, 'text-video' video models on
+   *  words alone. Absent means pictures. */
+  kind?: BoardKind
   /** A video board's first frame (a gallery id) and clip length. */
   source?: string
   seconds?: number
@@ -54,7 +57,7 @@ export interface Comparison {
 }
 
 export interface CompareRequest {
-  kind?: 'picture' | 'video'
+  kind?: BoardKind
   source?: string
   seconds?: number
   prompts: string[]
@@ -83,7 +86,9 @@ async function call<T>(path: string, method = 'POST', body?: unknown): Promise<T
 export const cellUrl = (c: CompareCell): string | null => c.imageId ? `/api/image/file/${c.imageId}.png` : null
 /** A clip cell's video; its `cellUrl` is then the poster (the first frame). */
 export const cellVideoUrl = (c: CompareCell): string | null => c.video ? `/api/image/file/${c.video}` : null
-export const isVideoBoard = (b: Comparison): boolean => b.kind === 'video'
+/** A board of clips, from a picture or from words. */
+export const isVideoBoard = (b: Comparison): boolean => b.kind === 'video' || b.kind === 'text-video'
+export const boardKind = (b: Comparison): BoardKind => b.kind ?? 'picture'
 
 /** Wins per style across the rows that have a pick, most first. */
 export function tally(b: Comparison): { style: CompareStyle; wins: number }[] {
