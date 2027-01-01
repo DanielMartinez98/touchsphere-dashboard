@@ -40,7 +40,11 @@ function when(iso: string): string {
 
 /** How many things want doing: the number the toast and the headline count. */
 export function needsCount(r: CheckupReport | null): number {
-  return r ? r.sections.flatMap(s => s.items).filter(i => i.level === 'error' || i.level === 'warn').length : 0
+  // An item whose every fix is already done is waiting for the re-check, not
+  // for the person, so it no longer counts.
+  return r ? r.sections.flatMap(s => s.items)
+    .filter(i => (i.level === 'error' || i.level === 'warn') && !(i.fixes.length > 0 && i.fixes.every(f => f.done)))
+    .length : 0
 }
 
 function FixButton({ fix, danger }: { fix: CheckFix; danger: boolean }) {
@@ -193,7 +197,10 @@ export function CheckupOverlay() {
       <div className="max-w-[1100px] mx-auto px-5 pt-6 pb-16">
         <div className="flex items-center gap-3 mb-5 pr-14">
           <span className="w-11 h-11 rounded-xl bg-cyan-500/20 text-cyan-100 flex items-center justify-center"><Stethoscope size={22} /></span>
-          <h2 className="text-[24px] font-semibold text-white">Server check-up</h2>
+          <div className="min-w-0">
+            <h2 className="text-[24px] font-semibold text-white">Server check-up</h2>
+            <p className="text-[13px] text-white/45">Close it any time: whatever is left stays under To do at the bottom of the screen until it is fixed.</p>
+          </div>
         </div>
         <CheckupView wide />
       </div>

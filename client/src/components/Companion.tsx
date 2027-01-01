@@ -18,8 +18,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Fragment } from 'react'
 import { inWrappedSeason, openWrapped, wrappedYear } from '../hooks/useWrapped'
-import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail, Asterisk, ChevronRight, Sofa } from 'lucide-react'
+import { Clapperboard, Brush, ListChecks, Settings, Pause, Play, Square, Tv, WifiOff, Radio, Sparkles, Lock, Briefcase, Moon, SendHorizontal, ClipboardCheck, ChartColumn, Mail, Asterisk, ChevronRight, Sofa, Stethoscope } from 'lucide-react'
 import { openCouch, useCouchNow } from '../hooks/useCouch'
+import { openCheckup, useCheckup } from '../hooks/useCheckup'
+import { needsCount } from './Checkup'
 import { TouchInput } from './TouchInput'
 import { TodayCard } from './widgets/TimeWidget/TodayCard'
 import { glassStyle } from './widgets/glass'
@@ -139,6 +141,10 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
 }) {
   const [typed, setTyped] = useState('')
   const online = useOnline()
+  const checkupReport = useCheckup().report
+  const checkupTodo = needsCount(checkupReport)
+  // The first thing that wants doing, not the headline (which is the count again).
+  const checkupHeadline = checkupReport?.sections.find(x => x.level === 'error' || x.level === 'warn')?.summary ?? ''
   const clock = useClock()
   const { now, kiosks, refresh } = useKioskNow()
   const [queued, setQueued] = useState<number>(0)
@@ -256,6 +262,19 @@ export function Companion({ open, setOpen, plexStatus, plexSummary, mailUnread, 
             )}
           </div>
         </div>
+        {/* What the server check-up still wants done: stays here until it is
+            fixed, so closing the report by mistake never loses it. */}
+        {checkupTodo > 0 && (
+          <button type="button" onClick={openCheckup}
+            className="h-14 px-4 rounded-2xl bg-amber-500/15 border border-amber-400/45 flex items-center gap-3 text-left active:scale-[0.98]">
+            <Stethoscope size={22} className="text-amber-200 shrink-0" />
+            <span className="flex-1 min-w-0">
+              <span className="block text-[16px] font-bold leading-tight text-amber-50">{checkupTodo} {checkupTodo === 1 ? 'thing needs' : 'things need'} you</span>
+              <span className="block text-[13px] text-amber-100/70 leading-tight truncate">Server check-up · {checkupHeadline}</span>
+            </span>
+            <ChevronRight size={20} className="text-amber-100/70 shrink-0" />
+          </button>
+        )}
         {/* The year in review, around New Year only. */}
         {inWrappedSeason() && (
           <button type="button" onClick={() => openWrapped()}
