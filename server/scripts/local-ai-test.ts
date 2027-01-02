@@ -483,6 +483,17 @@ async function main(): Promise<void> {
       row = (dbg.body['devices'] as Array<{ id: string; source: string; box: string | null }>).find(d => d.id === 'stt')
       check('…and the debug table says so', row?.source === 'device')
 
+      // Selecting a box means everything runs there: the pick is dropped.
+      const reselect = await post('/api/ai-box', { selected: 'beta' })
+      check('selecting an AI box is accepted with a device picked', reselect.status === 200 && reselect.body['selected'] === 'beta')
+      r = await stt(s.port)
+      check('selecting an AI box moves a picked service to it', r.status === 200 && r.body['text'] === 'heard on beta', JSON.stringify(r.body))
+      const after = await get(s.port, '/api/ai-devices')
+      check('…by clearing the pick, keeping the device', Object.keys(after.body['assign'] as object).length === 0 && (after.body['devices'] as unknown[]).length === 1, JSON.stringify(after.body).slice(0, 300))
+      await post('/api/ai-devices/assign', { service: 'stt', deviceId: (add.body['device'] as { id: string }).id })
+      r = await stt(s.port)
+      check('a machine can still be picked again afterwards', r.status === 200 && r.body['text'] === 'heard on the desk', JSON.stringify(r.body))
+
       await post('/api/ai-devices/assign', { service: 'stt', deviceId: '' })
       r = await stt(s.port)
       check('unpicking hands voice in back to the AI box', r.status === 200 && r.body['text'] === 'heard on beta', JSON.stringify(r.body))

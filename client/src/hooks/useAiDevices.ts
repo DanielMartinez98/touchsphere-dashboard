@@ -78,6 +78,13 @@ export function useAiDevices() {
     return () => { cancelled = true }
   }, [])
 
+  // A box selected under Settings → AI box drops every pick made here.
+  useEffect(() => {
+    const onSelected = () => { void load() }
+    window.addEventListener('ai-box-selected', onSelected)
+    return () => window.removeEventListener('ai-box-selected', onSelected)
+  }, [load])
+
   const mutate = useCallback(async (path: string, init: RequestInit) => {
     setBusy(true)
     try {

@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express'
 import { aiBoxView, aiBoxesEnabled, probeAll, refreshAgentsIfStale, setAiBoxChoice, setBoxPower } from '../ai-box'
+import { clearDevicePicks } from '../ai-devices'
 
 // Settings → AI box: which GPU box the local AI services go to. See ai-box.ts.
 // 404s without AI_BOXES, so the tab is absent rather than empty — the rule the
@@ -19,12 +20,15 @@ router.get('/', async (_req: Request, res: Response) => {
   res.json(aiBoxView())
 })
 
-// POST /api/ai-box { selected: 'auto' | <box id> }
+// POST /api/ai-box { selected: 'auto' | <box id> } — also clears per-service device picks
 router.post('/', (req: Request, res: Response) => {
   const selected = (req.body as { selected?: unknown } | undefined)?.selected
   if (typeof selected !== 'string') { res.status(400).json({ error: 'selected is required' }); return }
   try {
     setAiBoxChoice(selected)
+    // Selecting a box sends every service to it, including any that was
+    // picked for a single device under Settings → Devices.
+    clearDevicePicks()
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) })
     return

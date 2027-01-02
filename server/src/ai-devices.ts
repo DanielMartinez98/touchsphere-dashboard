@@ -396,6 +396,24 @@ export function upsertDevice(input: UpsertInput): AiDevice {
   return device
 }
 
+/**
+ * Hand every service back to the AI box: called when a box is selected under
+ * Settings → AI box, because choosing a box means "run everything there". A
+ * machine picked here for one service used to keep winning over that choice,
+ * which is how the language model stayed on loklo-pc after lokloComputer was
+ * selected, and failed as soon as loklo-pc was switched off. The devices
+ * themselves are kept, so a pick is one tap away again. Returns the services
+ * that were moved.
+ */
+export function clearDevicePicks(): AiService[] {
+  const store = readDevices()
+  const moved = SERVICE_ORDER.filter(s => !!store.assign[s])
+  if (moved.length === 0) return []
+  writeDevices({ devices: store.devices, assign: {} })
+  console.log(`[ai-devices] AI box selected: ${moved.join(', ')} now follow it instead of a picked device`)
+  return moved
+}
+
 export function removeDevice(id: string): boolean {
   const store = readDevices()
   const before = store.devices.length
