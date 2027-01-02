@@ -113,7 +113,12 @@ export function useAiBox() {
     }
   }, [])
 
-  const select = useCallback((selected: AiBoxChoice) => post('/api/ai-box', { selected }, 'select'), [post])
+  // Selecting a box also clears the per-service device picks on the server,
+  // so the Devices section is told to reload rather than show stale picks.
+  const select = useCallback(async (selected: AiBoxChoice) => {
+    await post('/api/ai-box', { selected }, 'select')
+    window.dispatchEvent(new Event('ai-box-selected'))
+  }, [post])
   const check = useCallback(() => post('/api/ai-box/check', {}, 'check'), [post])
   const power = useCallback((id: string, on: boolean) =>
     post(`/api/ai-box/${encodeURIComponent(id)}/power`, { on }, `power:${id}`), [post])
