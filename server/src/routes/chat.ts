@@ -29,6 +29,7 @@
 //                           (default: https://ollama.com/api/web_search)
 
 import { chosenModel } from '../model-choices'
+import { hostedSearchKey, localOllama } from '../no-cloud'
 import { Router, type Request, type Response } from 'express'
 import { DASHBOARD_TOOLS, MUTATING_TOOLS, TOOL_SLICE, runDashboardTool } from './dashboard-tools'
 import { BROWSE_TOOLS, runBrowseTool, type DisplayPayload } from './browse'
@@ -61,7 +62,7 @@ const router = Router()
 // The env value, kept for the fallback comparison below. Calls go to
 // ollamaUrlFor('chat'): the language-model device picked in Settings → AI devices,
 // else this through the AI box, resolved per request.
-const OLLAMA_URL     = process.env['OLLAMA_URL']    ?? 'http://host.docker.internal:11434'
+const OLLAMA_URL     = localOllama(process.env['OLLAMA_URL'] ?? 'http://host.docker.internal:11434')
 const OLLAMA_MODEL   = process.env['OLLAMA_MODEL']  ?? 'gemma3'
 const OLLAMA_API_KEY = process.env['OLLAMA_API_KEY'] ?? ''
 // A second model to answer with when the first cannot. Ollama's cloud service
@@ -72,7 +73,7 @@ const OLLAMA_API_KEY = process.env['OLLAMA_API_KEY'] ?? ''
 // is retried there — same messages, same tools — and the log says so.
 //   OLLAMA_FALLBACK_URL=http://<gpu-box>:11434
 //   OLLAMA_FALLBACK_MODEL=qwen3.5:9b   (picked the right tool 35/36 times where qwen3:8b got 30/36, 2026-11-17)
-const OLLAMA_FALLBACK_URL   = process.env['OLLAMA_FALLBACK_URL']   ?? ''
+const OLLAMA_FALLBACK_URL   = localOllama(process.env['OLLAMA_FALLBACK_URL'] ?? '')
 const OLLAMA_FALLBACK_MODEL = process.env['OLLAMA_FALLBACK_MODEL'] ?? process.env['OLLAMA_MODEL'] ?? ''
 // The model chosen for the conversation in Settings → Prompts, else OLLAMA_MODEL.
 // Read per request (model-choices.ts) so a pick reaches the next turn.
@@ -114,7 +115,7 @@ const WEB_SEARCH_ENABLED = (() => {
   // model to be Ollama's cloud service, which silently took web_search and
   // web_fetch away the day chat moved to the local GPU box: the assistant
   // could not look anything up and nothing said why.
-  return OLLAMA_API_KEY.length > 0 || (process.env['SEARXNG_URL'] ?? '').length > 0
+  return hostedSearchKey().length > 0 || (process.env['SEARXNG_URL'] ?? '').length > 0
 })()
 
 // Everything after the persona is identical across assistants. The persona

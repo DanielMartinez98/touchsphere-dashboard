@@ -34,6 +34,7 @@ import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 import { aiBoxDown, boxNameFor, boxUrl, boxUrlSettled, onAiBoxChange } from './ai-box'
+import { localOllama } from './no-cloud'
 
 export type AiService = 'chat' | 'image' | 'tts' | 'rvc' | 'stt'
 
@@ -202,7 +203,9 @@ export function deviceBase(device: AiDevice, service: AiService): string {
 
 function envUrlFor(service: AiService): string {
   const spec = SERVICES[service]
-  return (process.env[spec.env] ?? spec.defaultUrl).replace(/\/+$/, '')
+  const url = (process.env[spec.env] ?? spec.defaultUrl).replace(/\/+$/, '')
+  // Never Ollama's cloud: see no-cloud.ts.
+  return service === 'chat' ? localOllama(url) : url
 }
 
 /** The device picked for a service, as a URL. null when none is (or it was deleted). */
@@ -316,7 +319,7 @@ function ollamaEnv(kind: 'chat' | 'guide' | 'image'): string {
   const specific = kind === 'guide' ? process.env['OLLAMA_GUIDE_URL']
     : kind === 'image' ? process.env['OLLAMA_IMAGE_URL']
     : undefined
-  if (specific !== undefined && specific.trim() !== '') return specific.replace(/\/+$/, '')
+  if (specific !== undefined && specific.trim() !== '') return localOllama(specific.replace(/\/+$/, ''))
   return envUrlFor('chat')
 }
 
