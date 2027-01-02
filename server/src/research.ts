@@ -14,6 +14,7 @@
 // A guide needs several full pages of structured input, so it goes straight at
 // the sources instead of through the conversation.
 
+import { hostedSearchKey } from './no-cloud'
 import {
   extractReadable,
   fetchText,
@@ -23,7 +24,8 @@ import {
   siteOf,
 } from './routes/browse'
 
-const OLLAMA_API_KEY = process.env['OLLAMA_API_KEY'] ?? ''
+// Hosted search and fetch only when the cloud is allowed: see no-cloud.ts.
+const OLLAMA_API_KEY = hostedSearchKey()
 const WEB_SEARCH_URL = process.env['OLLAMA_WEB_SEARCH_URL'] ?? 'https://ollama.com/api/web_search'
 const WEB_FETCH_URL  = process.env['OLLAMA_WEB_FETCH_URL']  ?? 'https://ollama.com/api/web_fetch'
 /** A SearXNG instance (docker-compose.yml's `searxng` service): keyless, unlimited, ~1 s. */
